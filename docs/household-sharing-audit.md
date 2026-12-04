@@ -24,9 +24,9 @@ recipient invitations and the correctness of multiple household workspaces.
 
 ## Remaining independent work
 
-- Persist shared task deletion and completion-undo tombstones. Existing CloudKit
-  union reconciliation can resurrect a locally deleted record. A durable remote
-  deletion contract and backward-compatible schema deployment are required.
+- Replace full-zone pulls with zone-change tokens (or `CKSyncEngine`). Deletions
+  already propagate (see "Sync model" in `docs/cloudkit-sharing.md`), but every
+  foreground still fetches the whole zone.
 - Preserve consistency-bonus metadata in the CloudKit completion contract so
   undo on a second device can reverse the exact original bonus.
 - Embed the existing widget extension in the iOS app and extend the archive/export

@@ -37,6 +37,12 @@ struct Household: Identifiable, Codable {
     /// changed back to household scope. Persisting this retry state prevents a
     /// failed/offline transition from being lost across app launches.
     var pendingPersonalTaskReleases: Set<UUID>
+    /// Task and completion record ids this device has seen in the zone. One
+    /// that later goes missing from a full fetch was deleted by someone.
+    var cloudSeenRecordIDs: Set<UUID> = []
+    /// Tasks deleted and completions undone here whose CloudKit records
+    /// still need deleting. Kept across launches so offline deletes retry.
+    var pendingCloudDeletions: Set<UUID> = []
 
     var ownerIsCurrentUser: Bool {
         if case .owned = ownership { return true }
@@ -139,6 +145,7 @@ struct Household: Identifiable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, createdAt, members, shareRecordName, ownership, zoneName, personalTaskIDs, cloudPersonalTaskIDs, pendingPersonalTaskReleases
+        case cloudSeenRecordIDs, pendingCloudDeletions
         // Schema-v3 compatibility. `ownership` is authoritative; these
         // shadow fields are dual-written so older synced clients still load.
         case ownerIsCurrentUser, ownerUserRecordName, inviterName
@@ -155,6 +162,8 @@ struct Household: Identifiable, Codable {
         personalTaskIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .personalTaskIDs) ?? []
         cloudPersonalTaskIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .cloudPersonalTaskIDs) ?? []
         pendingPersonalTaskReleases = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingPersonalTaskReleases) ?? []
+        cloudSeenRecordIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .cloudSeenRecordIDs) ?? []
+        pendingCloudDeletions = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingCloudDeletions) ?? []
 
         let legacyOwnerIsCurrentUser = try container.decodeIfPresent(Bool.self, forKey: .ownerIsCurrentUser) ?? true
         let legacyOwnerUserRecordName = try container.decodeIfPresent(String.self, forKey: .ownerUserRecordName)
@@ -183,6 +192,8 @@ struct Household: Identifiable, Codable {
         try container.encode(personalTaskIDs, forKey: .personalTaskIDs)
         try container.encode(cloudPersonalTaskIDs, forKey: .cloudPersonalTaskIDs)
         try container.encode(pendingPersonalTaskReleases, forKey: .pendingPersonalTaskReleases)
+        try container.encode(cloudSeenRecordIDs, forKey: .cloudSeenRecordIDs)
+        try container.encode(pendingCloudDeletions, forKey: .pendingCloudDeletions)
         // Dual-write schema-v3 ownership keys while household indexes sync
         // through iCloud to devices that may still run an older app build.
         switch ownership {

@@ -410,6 +410,25 @@ final class DataStoreTests: XCTestCase {
         XCTAssertEqual(personal?.tasks.isEmpty, true)
     }
 
+    func testRemoteDeletionNeedsACompleteFetchAndSkipsPrivateTasks() {
+        let kept = UUID(), deleted = UUID(), personal = UUID()
+        let seen: Set<UUID> = [kept, deleted, personal]
+        XCTAssertEqual(DataStore.remotelyDeletedIDs(seen: seen, fetched: [kept], privateTaskIDs: [personal]), [deleted])
+        // Without a complete fetch nothing counts as deleted.
+        XCTAssertEqual(DataStore.remotelyDeletedIDs(seen: seen, fetched: nil, privateTaskIDs: []), [])
+        // First pull after updating: nothing seen yet, nothing deleted.
+        XCTAssertEqual(DataStore.remotelyDeletedIDs(seen: [], fetched: [kept], privateTaskIDs: []), [])
+    }
+
+    func testHouseholdKeepsCloudDeletionStateAcrossSaves() throws {
+        var household = Household.newLocal(name: "Home", members: [UserProfile()])
+        household.cloudSeenRecordIDs = [UUID()]
+        household.pendingCloudDeletions = [UUID()]
+        let decoded = try JSONDecoder().decode(Household.self, from: JSONEncoder().encode(household))
+        XCTAssertEqual(decoded.cloudSeenRecordIDs, household.cloudSeenRecordIDs)
+        XCTAssertEqual(decoded.pendingCloudDeletions, household.pendingCloudDeletions)
+    }
+
     func testCompleterIdentifiesMemberAndTreatsLegacyAsSelf() {
         let dataStore = DataStore()
         let task = makeTask()

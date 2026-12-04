@@ -352,6 +352,14 @@ final class CloudKitSync: ObservableObject {
         return await saveRecords([record], in: database(for: household))
     }
 
+    /// Delete task and completion records (by id) in one request.
+    func deleteRecords(_ ids: Set<UUID>, household: Household) async -> Bool {
+        guard isAvailable else { return false }
+        let zoneID = zoneID(for: household)
+        return await saveRecords([], deleting: ids.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) },
+                                 in: database(for: household))
+    }
+
     /// New completions in one batched request.
     func pushCompletions(_ completions: [TaskCompletion], household: Household) async -> Bool {
         guard isAvailable else { return false }
@@ -671,7 +679,8 @@ final class CloudKitSync: ObservableObject {
                 failures.append("delete \(recordID.recordName): no result returned")
                 continue
             }
-            if case .failure(let error) = result {
+            // A record that's already gone is already deleted.
+            if case .failure(let error) = result, !isMissingCloudKitObject(error) {
                 failures.append("delete \(recordID.recordName): \(cloudKitErrorDetails(error))")
             }
         }
@@ -759,7 +768,8 @@ final class CloudKitSync: ObservableObject {
                 completions: c.compactMap { TaskCompletion(from: $0) },
                 profiles:    decodedProfiles,
                 inviterName: inviterName,
-                personalTaskIDs: personalTaskIDs
+                personalTaskIDs: personalTaskIDs,
+                recordIDs: Set((t + c).compactMap { UUID(uuidString: $0.recordID.recordName) })
             )
             logger.info("☁️ Pulled \(payload.tasks.count) tasks, \(payload.completions.count) completions, \(payload.profiles.count) profiles and \(payload.personalTaskIDs.count) personal task markers from \(household.zoneName, privacy: .private)")
             return payload
@@ -1083,6 +1093,10 @@ struct CloudKitPayload {
     let profiles: [UserProfile]
     let inviterName: String?
     let personalTaskIDs: Set<UUID>
+    /// Every task and completion record in the zone, decodable or not, from
+    /// a complete fetch. A record this device saw before that is missing
+    /// here was deleted. Nil when the payload isn't a full zone fetch.
+    var recordIDs: Set<UUID>? = nil
 }
 
 // MARK: - Errors
