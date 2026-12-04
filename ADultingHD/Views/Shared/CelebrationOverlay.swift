@@ -25,12 +25,15 @@ enum CelebrationType: Equatable {
         previousLevel: Int,
         newLevel: Int,
         newAchievementName: String?,
+        previousStreak: Int,
         streak: Int
     ) -> [CelebrationType] {
         var types: [CelebrationType] = [.taskComplete(xp: xpGained)]
         if newLevel > previousLevel { types.append(.levelUp(newLevel)) }
         if let newAchievementName { types.append(.achievement(newAchievementName)) }
-        if streakMilestones.contains(streak) { types.append(.streakMilestone(streak)) }
+        // Only the completion that reached the milestone, not every later
+        // one that day.
+        if streak != previousStreak, streakMilestones.contains(streak) { types.append(.streakMilestone(streak)) }
         return types
     }
 

@@ -113,34 +113,6 @@ final class DataStoreTests: XCTestCase {
         XCTAssertEqual(merged.first?.lastCompleted, utcDate(2024, 3, 10))
     }
 
-    // `completeTask`'s daily/weekly/monthly consistency bonuses gate on
-    // "already awarded" flags in the real `UserDefaults.standard` (there's
-    // no injectable store), keyed by today's/this week's/this month's date —
-    // so a flag left over from an earlier test run *today* would silently
-    // suppress a bonus this run expects, and a bonus this run awards would
-    // leak into a later run today. Clear them before and after every test in
-    // this file so completeTask/uncompleteTask coverage is deterministic
-    // regardless of when or how many times the suite has already run today.
-    override func setUp() {
-        super.setUp()
-        clearPeriodBonusFlags()
-    }
-
-    override func tearDown() {
-        clearPeriodBonusFlags()
-        super.tearDown()
-    }
-
-    // `nonisolated` because it only touches `UserDefaults.standard` (thread-safe,
-    // no actor affinity), letting `setUp()`/`tearDown()` call it synchronously
-    // from XCTestCase's nonisolated hooks without hopping onto the main actor.
-    private nonisolated func clearPeriodBonusFlags() {
-        let defaults = UserDefaults.standard
-        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("bonus_awarded_") {
-            defaults.removeObject(forKey: key)
-        }
-    }
-
     func testUpdateTaskClearsOverrideWhenRecurrenceRuleChanges() async {
         let dataStore = DataStore()
         let original = makeTask()
@@ -448,11 +420,17 @@ final class DataStoreTests: XCTestCase {
 
     func testCelebrationsQueueToastThenBiggerMomentsInOrder() {
         XCTAssertEqual(
-            CelebrationType.sequence(xpGained: 25, previousLevel: 4, newLevel: 5, newAchievementName: "Tidy", streak: 7),
+            CelebrationType.sequence(xpGained: 25, previousLevel: 4, newLevel: 5, newAchievementName: "Tidy", previousStreak: 6, streak: 7),
             [.taskComplete(xp: 25), .levelUp(5), .achievement("Tidy"), .streakMilestone(7)]
         )
         XCTAssertEqual(
-            CelebrationType.sequence(xpGained: 10, previousLevel: 4, newLevel: 4, newAchievementName: nil, streak: 2),
+            CelebrationType.sequence(xpGained: 10, previousLevel: 4, newLevel: 4, newAchievementName: nil, previousStreak: 2, streak: 2),
+            [.taskComplete(xp: 10)]
+        )
+        // A later completion on the day a milestone was reached doesn't
+        // celebrate it again.
+        XCTAssertEqual(
+            CelebrationType.sequence(xpGained: 10, previousLevel: 4, newLevel: 4, newAchievementName: nil, previousStreak: 3, streak: 3),
             [.taskComplete(xp: 10)]
         )
     }

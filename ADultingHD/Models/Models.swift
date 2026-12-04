@@ -181,8 +181,7 @@ enum Weekday: Int, CaseIterable, Identifiable {
 extension Calendar {
     /// The calendar week (per this calendar's `.weekOfYear` boundary)
     /// containing `date`. The single source of truth for "this week" —
-    /// shared by `DataStore`'s weekly consistency bonus
-    /// (`earnedWeeklyConsistencyBonus`/`bonusPeriodKey`) and
+    /// shared by `RewardEngine`'s weekly consistency bonus and
     /// `WeeklyLeaderboard`'s XP aggregation — so both agree on where a week
     /// starts and ends.
     func weekInterval(containing date: Date) -> DateInterval? {
@@ -772,11 +771,10 @@ struct TaskCompletion: Codable, Identifiable {
 
     /// Daily/weekly/monthly consistency bonus XP this completion happened to
     /// trigger, keyed by period name ("daily"/"weekly"/"monthly") — see
-    /// `DataStore.applyPeriodBonusesIfEarned`. nil for legacy data or a
-    /// completion that triggered no period bonus. Recorded so
-    /// `DataStore.uncompleteTask` can reverse exactly the bonus this specific
-    /// completion earned (and only this one — the award is a first-completion-
-    /// in-the-period gate, so no other completion in the same period carries it).
+    /// `RewardEngine.periodBonuses`. nil for legacy data or a completion that
+    /// triggered no period bonus. It is also the "already awarded" record:
+    /// a period is paid once per user, to the first completion that earns
+    /// it, so undoing that completion lets the period be earned again.
     var periodBonuses: [String: Int]?
 
     /// The one-time due date cleared by this completion, retained so undo can
@@ -1011,7 +1009,7 @@ struct Achievement: Identifiable, Hashable {
             return grouped.values.map(\.count).max() ?? 0
         case "early_bird":
             return profile.unlockedAchievements.contains("early_bird") ? 1 : 0
-        case "all_kitchen", "all_bathroom":
+        case "room_sweep":
             return profile.unlockedAchievements.contains(id) ? 1 : 0
         default:
             return 0
@@ -1040,8 +1038,7 @@ let allAchievements: [Achievement] = [
     Achievement(id: "level_5", name: "Leveling Up", description: "Reach level 5", icon: "arrow.up.circle", requirement: "Reach level 5", flavorText: "Level 5! You've graduated from 'figuring it out.'", targetValue: 5),
     Achievement(id: "level_10", name: "Double Digits", description: "Reach level 10", icon: "arrow.up.circle.fill", requirement: "Reach level 10", flavorText: "Double digits. The neighbors are impressed.", targetValue: 10),
     Achievement(id: "level_25", name: "Quarter Century", description: "Reach level 25", icon: "crown", requirement: "Reach level 25", flavorText: "Level 25. You practically run this house.", targetValue: 25),
-    Achievement(id: "all_kitchen", name: "Kitchen King", description: "Complete all kitchen tasks in one day", icon: "fork.knife", requirement: "All kitchen tasks in a day", flavorText: "The kitchen has never been this clean. Ever.", targetValue: 1),
-    Achievement(id: "all_bathroom", name: "Bathroom Boss", description: "Complete all bathroom tasks in one day", icon: "shower", requirement: "All bathroom tasks in a day", flavorText: "Sparkling from tile to toilet. Respect.", targetValue: 1),
+    Achievement(id: "room_sweep", name: "Room Sweep", description: "Finish every due task in one room in a day", icon: "sparkles", requirement: "Clear a room's due tasks (at least two) in a day", flavorText: "One room, spotless. The rest of the house is jealous.", targetValue: 1),
     Achievement(id: "early_bird", name: "Early Bird", description: "Complete a task before it's due", icon: "sunrise", requirement: "Complete a task early", flavorText: "Ahead of schedule? Who even are you?", targetValue: 1),
     Achievement(id: "five_in_day", name: "Productive Day", description: "Complete 5 tasks in one day", icon: "sparkles", requirement: "5 tasks in one day", flavorText: "Five in a day! That's a power session.", targetValue: 5),
     Achievement(id: "xp_1000", name: "XP Collector", description: "Earn 1,000 total XP", icon: "bitcoinsign.circle", requirement: "1,000 total XP", flavorText: "A thousand points of clean.", targetValue: 1000),

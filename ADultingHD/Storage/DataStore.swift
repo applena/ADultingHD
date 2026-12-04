@@ -116,9 +116,6 @@ final class DataStore {
         let currentName: String
     }
 
-    private let dailyClearBonusXP = 25
-    private let weeklyConsistencyBonusXP = 75
-    private let monthlyConsistencyBonusXP = 150
 
     private let store: TaskStore
     private let householdWorkspaceStore: HouseholdWorkspaceStore
@@ -243,7 +240,9 @@ final class DataStore {
             .reduce(0) { $0 + $1.totalXP }
     }
 
-    private var personalCompletions: [TaskCompletion] {
+    /// This user's own completions; achievements and their progress bars
+    /// read these, never a housemate's.
+    var personalCompletions: [TaskCompletion] {
         completions.filter { $0.isBy(profile.id) }
     }
 
@@ -625,18 +624,20 @@ final class DataStore {
 
     private func completeTaskWhileSerialized(_ task: HouseholdTask, notes: String?) async {
         refreshStreakState()
+        let now = Date()
+        let calendar = Calendar.current
         let previousLevel = profile.level
-        let previousAchievements = profile.unlockedAchievements
-        let completedTaskWasScheduled = task.nextOccurrence() != nil
-        let completedTaskWasRecurring = task.frequency != .unscheduled
-        let streakBonus = UserProfile.streakBonusXP(for: profile.currentStreak)
-        let xpEarned = task.xpReward
+        let previousStreak = profile.currentStreak
+        let earlierOwnCompletions = personalCompletions
+        let timing = RewardEngine.timing(of: task, at: now, calendar: calendar)
+        let completedTaskWasScheduled = task.nextOccurrence(calendar: calendar) != nil
+        let (xpEarned, streakBonus) = RewardEngine.completionXP(for: task, timing: timing, streak: profile.currentStreak)
 
-        let completion = TaskCompletion(
+        var completion = TaskCompletion(
             id: UUID(),
             taskId: task.id,
             taskName: task.name,
-            completedAt: Date(),
+            completedAt: now,
             xpEarned: xpEarned,
             streakBonus: streakBonus,
             notes: notes,
@@ -652,13 +653,8 @@ final class DataStore {
             oneTimeDueDate: task.scheduledOverrideDate
         )
 
-        completions.insert(completion, at: 0)
-        profile.totalXP += xpEarned + streakBonus
-        profile.coins += xpEarned + streakBonus
-        profile.totalTasksCompleted += 1
-
         if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
-            tasks[idx].lastCompleted = Date()
+            tasks[idx].lastCompleted = now
             // A completion resolves any manual reschedule — the next
             // occurrence goes back to being computed from the recurring
             // schedule, anchored to this completion, like any other task.
@@ -666,35 +662,50 @@ final class DataStore {
             notificationManager?.scheduleTaskReminder(for: tasks[idx])
         }
 
-        let periodBonuses = applyPeriodBonusesIfEarned(
-            at: completion.completedAt,
+        // Recorded on the completion itself (not just added to
+        // `profile.totalXP`) so undo reverses exactly this bonus, and so the
+        // same period is never paid twice — see `RewardEngine.alreadyAwarded`.
+        let periodBonuses = RewardEngine.periodBonuses(
+            timing: timing,
             completedTaskWasScheduled: completedTaskWasScheduled,
-            completedTaskWasRecurring: completedTaskWasRecurring
+            tasks: tasks,
+            householdCompletions: activeHouseholdCompletions + [completion],
+            ownCompletions: earlierOwnCompletions,
+            now: now,
+            calendar: calendar
         )
         let periodBonusTotal = periodBonuses.values.reduce(0, +)
         if periodBonusTotal > 0 {
-            profile.totalXP += periodBonusTotal
-            // Recorded on the completion itself (not just applied to
-            // `profile.totalXP`) so `uncompleteTask` can reverse exactly
-            // this bonus later — see `TaskCompletion.periodBonuses`.
-            if let completionIdx = completions.firstIndex(where: { $0.id == completion.id }) {
-                completions[completionIdx].periodBonuses = periodBonuses
-            }
+            completion.periodBonuses = periodBonuses
             logger.info("Applied consistency bonus: +\(periodBonusTotal)XP")
         }
 
+        completions.insert(completion, at: 0)
+        profile.totalXP += xpEarned + streakBonus + periodBonusTotal
+        profile.coins += xpEarned + streakBonus
+        profile.totalTasksCompleted += 1
+
         refreshStreakState()
-        checkAchievements()
+        let newAchievements = RewardEngine.newAchievements(
+            profile: profile,
+            ownCompletions: personalCompletions,
+            completedTask: task,
+            timing: timing,
+            tasks: tasks,
+            now: now,
+            calendar: calendar
+        )
+        profile.unlockedAchievements.append(contentsOf: newAchievements)
 
         // Celebrate: the XP toast first, then any bigger moment it caused.
-        let newAchievementName = profile.unlockedAchievements
-            .first { !previousAchievements.contains($0) }
+        let newAchievementName = newAchievements.first
             .map { id in allAchievements.first { $0.id == id }?.name ?? "Achievement" }
         let types = CelebrationType.sequence(
             xpGained: xpEarned + streakBonus,
             previousLevel: previousLevel,
             newLevel: profile.level,
             newAchievementName: newAchievementName,
+            previousStreak: previousStreak,
             streak: profile.currentStreak
         )
         celebrationQueue.append(contentsOf: types.map { Celebration(type: $0) })
@@ -745,9 +756,6 @@ final class DataStore {
         // as the simplest safe behavior for what should be a rare window.
         profile.coins = max(0, profile.coins - completion.totalXP)
         profile.totalTasksCompleted = max(0, profile.totalTasksCompleted - 1)
-        for period in completion.periodBonuses?.keys ?? [String: Int]().keys {
-            revokeAward(for: period, at: completion.completedAt)
-        }
 
         if let taskIdx = tasks.firstIndex(where: { $0.id == completion.taskId }) {
             let lastRemaining = completions.lazy.filter { $0.taskId == completion.taskId }.map(\.completedAt).max()
@@ -1171,48 +1179,6 @@ final class DataStore {
         notificationManager?.syncStreakReminder(streak: profile.currentStreak, lastActiveDate: profile.lastActiveDate)
     }
 
-    // MARK: - Achievements
-
-    private func checkAchievements() {
-        var newAchievements = profile.unlockedAchievements
-
-        // Task count achievements
-        if profile.totalTasksCompleted >= 1 { newAchievements.appendIfNew("first_task") }
-        if profile.totalTasksCompleted >= 10 { newAchievements.appendIfNew("ten_tasks") }
-        if profile.totalTasksCompleted >= 50 { newAchievements.appendIfNew("fifty_tasks") }
-        if profile.totalTasksCompleted >= 100 { newAchievements.appendIfNew("hundred_tasks") }
-
-        // Streak achievements
-        if profile.currentStreak >= 3 { newAchievements.appendIfNew("streak_3") }
-        if profile.currentStreak >= 7 { newAchievements.appendIfNew("streak_7") }
-        if profile.currentStreak >= 14 { newAchievements.appendIfNew("streak_14") }
-        if profile.currentStreak >= 30 { newAchievements.appendIfNew("streak_30") }
-        if profile.currentStreak >= 100 { newAchievements.appendIfNew("streak_100") }
-
-        // Level achievements
-        if profile.level >= 5 { newAchievements.appendIfNew("level_5") }
-        if profile.level >= 10 { newAchievements.appendIfNew("level_10") }
-        if profile.level >= 25 { newAchievements.appendIfNew("level_25") }
-
-        // XP achievements
-        if profile.totalXP >= 1000 { newAchievements.appendIfNew("xp_1000") }
-        if profile.totalXP >= 10000 { newAchievements.appendIfNew("xp_10000") }
-
-        // Daily productivity
-        if personalCompletions.filter({ Calendar.current.isDateInToday($0.completedAt) }).count >= 5 {
-            newAchievements.appendIfNew("five_in_day")
-        }
-
-        // Early bird - completed before due
-        if let lastCompletion = completions.first,
-           let task = tasks.first(where: { $0.id == lastCompletion.taskId }),
-           !task.isDue {
-            newAchievements.appendIfNew("early_bird")
-        }
-
-        profile.unlockedAchievements = newAchievements
-    }
-
     // MARK: - Persistence
 
     /// Persist the active workspace while `HouseholdWorkspaceStore` owns the
@@ -1475,100 +1441,6 @@ final class DataStore {
             nextTaskName: dueTasks.first?.name
         )
         WidgetCenter.shared.reloadAllTimelines()
-    }
-
-    // MARK: - Consistency Bonuses
-
-    /// Returns the period bonuses newly earned by the completion at `date`,
-    /// keyed by period name — empty when none fired. Returning the breakdown
-    /// (rather than just a total) lets the caller attribute it to the
-    /// triggering `TaskCompletion` via `TaskCompletion.periodBonuses`, which
-    /// `uncompleteTask` needs to reverse this exactly later.
-    private func applyPeriodBonusesIfEarned(
-        at date: Date,
-        completedTaskWasScheduled: Bool,
-        completedTaskWasRecurring: Bool
-    ) -> [String: Int] {
-        var bonuses: [String: Int] = [:]
-
-        if completedTaskWasScheduled && dueTasks.isEmpty {
-            let xp = awardIfFirst(for: "daily", at: date, xp: dailyClearBonusXP)
-            if xp > 0 { bonuses["daily"] = xp }
-        }
-
-        if completedTaskWasRecurring && earnedWeeklyConsistencyBonus(at: date) {
-            let xp = awardIfFirst(for: "weekly", at: date, xp: weeklyConsistencyBonusXP)
-            if xp > 0 { bonuses["weekly"] = xp }
-        }
-
-        if completedTaskWasRecurring && earnedMonthlyConsistencyBonus(at: date) {
-            let xp = awardIfFirst(for: "monthly", at: date, xp: monthlyConsistencyBonusXP)
-            if xp > 0 { bonuses["monthly"] = xp }
-        }
-
-        return bonuses
-    }
-
-    private func earnedWeeklyConsistencyBonus(at date: Date) -> Bool {
-        let calendar = Calendar.current
-        guard let interval = calendar.weekInterval(containing: date) else { return false }
-        let completedTaskIDs = Set(
-            completions
-                .filter { interval.contains($0.completedAt) }
-                .map(\.taskId)
-        )
-        let requiredTaskIDs = Set(recurringActiveTasks.map(\.id))
-        return !requiredTaskIDs.isEmpty && requiredTaskIDs.isSubset(of: completedTaskIDs)
-    }
-
-    private func earnedMonthlyConsistencyBonus(at date: Date) -> Bool {
-        let calendar = Calendar.current
-        guard let interval = calendar.dateInterval(of: .month, for: date) else { return false }
-        let completedTaskIDs = Set(
-            completions
-                .filter { interval.contains($0.completedAt) }
-                .map(\.taskId)
-        )
-        let requiredTaskIDs = Set(recurringActiveTasks.map(\.id))
-        return !requiredTaskIDs.isEmpty && requiredTaskIDs.isSubset(of: completedTaskIDs)
-    }
-
-    private func awardIfFirst(for period: String, at date: Date, xp: Int) -> Int {
-        let key = bonusPeriodKey(period: period, date: date)
-        let defaults = UserDefaults.standard
-        guard !defaults.bool(forKey: key) else { return 0 }
-        defaults.set(true, forKey: key)
-        return xp
-    }
-
-    /// Clears the "already awarded" flag `awardIfFirst` set for `period` at
-    /// `date` — the paired action `uncompleteTask` calls when undoing the
-    /// specific completion that earned that period's bonus, so the bonus can
-    /// genuinely be re-earned if the period is completed for real afterward.
-    /// Safe to call unconditionally: only the one completion that won the
-    /// award ever carries it in `periodBonuses`, so this never fires for a
-    /// period this undo didn't actually earn.
-    private func revokeAward(for period: String, at date: Date) {
-        UserDefaults.standard.removeObject(forKey: bonusPeriodKey(period: period, date: date))
-    }
-
-    private func bonusPeriodKey(period: String, date: Date) -> String {
-        let calendar = Calendar.current
-        let anchorDate: Date
-        switch period {
-        case "weekly":
-            anchorDate = calendar.weekInterval(containing: date)?.start ?? date
-        case "monthly":
-            anchorDate = calendar.dateInterval(of: .month, for: date)?.start ?? date
-        default:
-            anchorDate = calendar.startOfDay(for: date)
-        }
-        let formatter = DateFormatter()
-        formatter.locale = .init(identifier: "en_US_POSIX")
-        formatter.timeZone = .current
-        formatter.dateFormat = "yyyy-MM-dd"
-        let stamp = formatter.string(from: anchorDate)
-        return "bonus_awarded_\(period)_\(stamp)"
     }
 
     // MARK: - Multi-household management

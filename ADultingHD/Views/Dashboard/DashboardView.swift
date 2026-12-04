@@ -11,8 +11,8 @@ struct GameTip {
 
     static let all: [GameTip] = [
         GameTip(text: "Clear all your due tasks in a day to earn a 25 XP bonus!"),
-        GameTip(text: "Complete every active task in a week for a 75 XP consistency bonus."),
-        GameTip(text: "Hit every task in a month and you'll earn a 150 XP bonus."),
+        GameTip(text: "Finish every chore due this week for a 75 XP consistency bonus."),
+        GameTip(text: "Finish every chore due this month and you'll earn a 150 XP bonus."),
         GameTip(text: "Keep your streak alive! Each streak day adds bonus XP per task, up to +50."),
         GameTip(text: "When completing a task, expand the description to see exactly what's involved."),
         GameTip(text: "Add notes when you complete a task to track what you did."),
@@ -709,6 +709,11 @@ struct CompleteTaskSheet: View {
     @State private var checkedStepIds: Set<UUID> = []
     @State private var expandedStepId: UUID?
 
+    /// Already done this cycle: completing again earns only a little.
+    private var isRepeat: Bool {
+        RewardEngine.timing(of: task, at: Date(), calendar: .current) == .repeated
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -722,10 +727,15 @@ struct CompleteTaskSheet: View {
                         HStack(spacing: 4) {
                             Image(systemName: "star.fill")
                                 .font(.caption)
-                            Text("+\(task.xpReward) XP")
+                            Text("+\(isRepeat ? RewardEngine.repeatCompletionXP : task.xpReward) XP")
                                 .font(.subheadline.bold())
                         }
                         .foregroundStyle(Theme.hearthGold)
+                    }
+                    if isRepeat {
+                        Text("Already done this cycle, so this counts for \(RewardEngine.repeatCompletionXP) XP. Full XP returns when it's due again.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
 
                     if !task.description.isEmpty {
