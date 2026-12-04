@@ -37,7 +37,7 @@ final class DerivedTaskStateTests: XCTestCase {
 
         XCTAssertEqual(state.due.map(\.name), ["Monday", "Wednesday"])
         XCTAssertEqual(state.overdue.map(\.name), ["Monday"])
-        XCTAssertNil(state.occurrences[paused.id])
+        XCTAssertFalse(state.active.contains { $0.id == paused.id })
     }
 
     func testRowStatusMatchesTheListsDay() {

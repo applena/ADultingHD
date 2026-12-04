@@ -182,7 +182,7 @@ final class DataStore {
 
     // MARK: - Derived State
 
-    var activeTasks: [HouseholdTask] { tasks.filter(\.isActive) }
+    var activeTasks: [HouseholdTask] { derivedTaskState.active }
 
     /// Active tasks due on or before `currentDay`, longest-missed first.
     var dueTasks: [HouseholdTask] { derivedTaskState.due }

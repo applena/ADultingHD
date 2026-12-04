@@ -481,15 +481,6 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
     /// date, computed from one `nextOccurrence()` lookup. Prefer this over
     /// calling the three separately when a view needs more than one of
     /// them — e.g. a row that shows both an overdue badge and a day count.
-    func dueStatus(on referenceDate: Date = Date(), calendar: Calendar = .current) -> (isDue: Bool, isOverdue: Bool, daysOverdue: Int) {
-        guard let occurrence = nextOccurrence(calendar: calendar) else { return (false, false, 0) }
-        return (
-            Recurrence.isDue(occurrence: occurrence, on: referenceDate, calendar: calendar),
-            Recurrence.isOverdue(occurrence: occurrence, on: referenceDate, calendar: calendar),
-            Recurrence.daysOverdue(occurrence: occurrence, on: referenceDate, calendar: calendar)
-        )
-    }
-
     /// The stored fields that fully determine `Recurrence.nextOccurrence`'s
     /// schedule — everything except `lastCompleted`/`createdAt`. Equal
     /// values mean two tasks (or a task before/after an edit) compute the

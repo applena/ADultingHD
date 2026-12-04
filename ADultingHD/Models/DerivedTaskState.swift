@@ -6,14 +6,15 @@ import Foundation
 struct DerivedTaskState {
     let day: Date
     let calendar: Calendar
-    /// Next occurrence of each active scheduled task.
+    /// Next occurrence of each scheduled task, paused ones included.
     let occurrences: [UUID: Date]
     /// Active tasks due on or before `day`, longest-missed first.
     let due: [HouseholdTask]
     /// The subset of `due` whose occurrence has passed.
     let overdue: [HouseholdTask]
 
-    private let active: [HouseholdTask]
+    /// Tasks that aren't paused, in list order.
+    let active: [HouseholdTask]
 
     init(tasks: [HouseholdTask], day: Date, calendar: Calendar = .current) {
         let day = calendar.startOfDay(for: day)
@@ -21,7 +22,7 @@ struct DerivedTaskState {
         self.calendar = calendar
         active = tasks.filter(\.isActive)
         var occurrences: [UUID: Date] = [:]
-        for task in active {
+        for task in tasks {
             if let occurrence = task.nextOccurrence(calendar: calendar) { occurrences[task.id] = occurrence }
         }
         self.occurrences = occurrences
@@ -40,6 +41,7 @@ struct DerivedTaskState {
 
     /// Due, overdue, and days overdue for `task` as of `day`. `task` is
     /// expected to be current: its cached occurrence is used when it has one.
+    /// A task added since this state was built is computed on the spot.
     func status(of task: HouseholdTask) -> (isDue: Bool, isOverdue: Bool, daysOverdue: Int) {
         let occurrence = occurrences[task.id] ?? task.nextOccurrence(calendar: calendar)
         guard let occurrence else { return (false, false, 0) }
