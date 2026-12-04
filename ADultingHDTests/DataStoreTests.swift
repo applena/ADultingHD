@@ -389,6 +389,28 @@ final class DataStoreTests: XCTestCase {
         XCTAssertNil(dataStore.completer(of: completion(by: UUID())))
     }
 
+    func testCelebrationsQueueToastThenBiggerMomentsInOrder() {
+        XCTAssertEqual(
+            CelebrationType.sequence(xpGained: 25, previousLevel: 4, newLevel: 5, newAchievementName: "Tidy", streak: 7),
+            [.taskComplete(xp: 25), .levelUp(5), .achievement("Tidy"), .streakMilestone(7)]
+        )
+        XCTAssertEqual(
+            CelebrationType.sequence(xpGained: 10, previousLevel: 4, newLevel: 4, newAchievementName: nil, streak: 2),
+            [.taskComplete(xp: 10)]
+        )
+    }
+
+    func testCompletionQueuesCelebrationAndDismissRemovesIt() async throws {
+        let dataStore = DataStore()
+        let task = makeTask(frequency: .daily)
+        dataStore.tasks = [task]
+        await dataStore.completeTask(task)
+        let first = try XCTUnwrap(dataStore.currentCelebration)
+        XCTAssertTrue(first.type.isToast)
+        dataStore.dismissCelebration(first.id)
+        XCTAssertNotEqual(dataStore.currentCelebration?.id, first.id)
+    }
+
     func testDoubleTapCompletesOnce() async throws {
         let dataStore = DataStore()
         let task = makeTask(frequency: .daily)

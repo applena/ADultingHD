@@ -343,31 +343,31 @@ final class NewFeatureTests: XCTestCase {
     // MARK: - Idea 10: Celebration Types
 
     func testCelebrationTypeTitles() {
-        let levelUp = CelebrationOverlay.CelebrationType.levelUp(5)
+        let levelUp = CelebrationType.levelUp(5)
         XCTAssertEqual(levelUp.title, "Level 5!")
 
-        let achievement = CelebrationOverlay.CelebrationType.achievement("First Steps")
+        let achievement = CelebrationType.achievement("First Steps")
         XCTAssertEqual(achievement.title, "First Steps")
 
-        let streak = CelebrationOverlay.CelebrationType.streakMilestone(7)
+        let streak = CelebrationType.streakMilestone(7)
         XCTAssertEqual(streak.title, "7-Day Streak!")
 
-        let done = CelebrationOverlay.CelebrationType.taskComplete
-        XCTAssertEqual(done.title, "Done!")
+        let done = CelebrationType.taskComplete(xp: 25)
+        XCTAssertEqual(done.title, "+25 XP")
     }
 
-    func testCelebrationTypeConfetti() {
-        XCTAssertTrue(CelebrationOverlay.CelebrationType.levelUp(5).showConfetti)
-        XCTAssertTrue(CelebrationOverlay.CelebrationType.achievement("Test").showConfetti)
-        XCTAssertTrue(CelebrationOverlay.CelebrationType.streakMilestone(7).showConfetti)
-        XCTAssertFalse(CelebrationOverlay.CelebrationType.taskComplete.showConfetti)
+    func testOnlyPlainCompletionIsAToast() {
+        XCTAssertFalse(CelebrationType.levelUp(5).isToast)
+        XCTAssertFalse(CelebrationType.achievement("Test").isToast)
+        XCTAssertFalse(CelebrationType.streakMilestone(7).isToast)
+        XCTAssertTrue(CelebrationType.taskComplete(xp: 10).isToast)
     }
 
     func testCelebrationTypeIcons() {
-        XCTAssertFalse(CelebrationOverlay.CelebrationType.levelUp(1).icon.isEmpty)
-        XCTAssertFalse(CelebrationOverlay.CelebrationType.achievement("Test").icon.isEmpty)
-        XCTAssertFalse(CelebrationOverlay.CelebrationType.streakMilestone(7).icon.isEmpty)
-        XCTAssertFalse(CelebrationOverlay.CelebrationType.taskComplete.icon.isEmpty)
+        XCTAssertFalse(CelebrationType.levelUp(1).icon.isEmpty)
+        XCTAssertFalse(CelebrationType.achievement("Test").icon.isEmpty)
+        XCTAssertFalse(CelebrationType.streakMilestone(7).icon.isEmpty)
+        XCTAssertFalse(CelebrationType.taskComplete(xp: 10).icon.isEmpty)
     }
 
     // MARK: - Test Data Population

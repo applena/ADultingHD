@@ -50,7 +50,23 @@ final class DataStore {
         schemaVersion: HouseholdIndex.currentSchemaVersion
     )
 
-    var celebrationType: CelebrationOverlay.CelebrationType?
+    /// Pending celebrations, shown one at a time in order.
+    var celebrationQueue: [Celebration] = []
+    var currentCelebration: Celebration? { celebrationQueue.first }
+
+    func dismissCelebration(_ id: Celebration.ID) {
+        celebrationQueue.removeAll { $0.id == id }
+    }
+
+    /// A celebration can be on screen twice (root and an open sheet); only
+    /// the first to appear speaks it to VoiceOver.
+    @ObservationIgnored private var announcedCelebrationID: Celebration.ID?
+
+    func claimCelebrationAnnouncement(_ id: Celebration.ID) -> Bool {
+        guard announcedCelebrationID != id else { return false }
+        announcedCelebrationID = id
+        return true
+    }
     var householdActivityFeed: [HouseholdActivity] = []
 
     /// Set after joining a shared household when the current profile's display
@@ -654,26 +670,23 @@ final class DataStore {
         refreshStreakState()
         checkAchievements()
 
-        // Trigger celebrations
-        let newLevel = profile.level
-        if newLevel > previousLevel {
-            celebrationType = .levelUp(newLevel)
-
-            FeedbackManager.levelUp()
-        } else if profile.unlockedAchievements.count > previousAchievements.count {
-            let newId = profile.unlockedAchievements.first { !previousAchievements.contains($0) }
-            let name = allAchievements.first { $0.id == newId }?.name ?? "Achievement"
-            celebrationType = .achievement(name)
-
-            FeedbackManager.achievementUnlocked()
-        } else if [3, 7, 14, 30, 100].contains(profile.currentStreak) {
-            celebrationType = .streakMilestone(profile.currentStreak)
-
-            FeedbackManager.streakMilestone()
-        } else {
-            celebrationType = .taskComplete
-
-            FeedbackManager.taskCompleted()
+        // Celebrate: the XP toast first, then any bigger moment it caused.
+        let newAchievementName = profile.unlockedAchievements
+            .first { !previousAchievements.contains($0) }
+            .map { id in allAchievements.first { $0.id == id }?.name ?? "Achievement" }
+        let types = CelebrationType.sequence(
+            xpGained: xpEarned + streakBonus,
+            previousLevel: previousLevel,
+            newLevel: profile.level,
+            newAchievementName: newAchievementName,
+            streak: profile.currentStreak
+        )
+        celebrationQueue.append(contentsOf: types.map { Celebration(type: $0) })
+        switch types.last {
+        case .levelUp: FeedbackManager.levelUp()
+        case .achievement: FeedbackManager.achievementUnlocked()
+        case .streakMilestone: FeedbackManager.streakMilestone()
+        default: FeedbackManager.taskCompleted()
         }
 
         await saveCurrentWorkspaceWhileSerialized()
@@ -1351,7 +1364,7 @@ final class DataStore {
             tasks = loadedTasks
             supplyStock = loadedStock
             householdActivityFeed = []
-            celebrationType = nil
+            celebrationQueue = []
             detectNameClashInJoinedHouseholds()
             updateWidgetData()
         }
@@ -2408,7 +2421,7 @@ final class DataStore {
         tasks = preparedTasks
         supplyStock = preparedStock
         householdActivityFeed = []
-        celebrationType = nil
+        celebrationQueue = []
         updateWidgetData()
         if let removedBootstrap { await store.deleteHouseholdDirectory(removedBootstrap.id) }
         return JoinedHouseholdRegistration(joined: joined, removedBootstrap: removedBootstrap)

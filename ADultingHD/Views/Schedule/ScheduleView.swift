@@ -518,6 +518,8 @@ struct PowerHourView: View {
                 }
             }
         }
+        // The sheet covers the root overlay; celebrate here too.
+        .celebrationOverlay()
     }
 
     private var progressHeader: some View {

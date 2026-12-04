@@ -58,9 +58,7 @@ struct ContentView: View {
                     IOSContentView()
                     #endif
                 }
-                .celebrationOverlay(type: dataStore.celebrationType, onDismiss: {
-                    dataStore.celebrationType = nil
-                })
+                .celebrationOverlay()
             }
         }
         .sheet(item: Binding(
