@@ -227,7 +227,7 @@ struct TaskDetailView: View {
                 Text("Personal task · Not counted on the household leaderboard")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else {
+            } else if dataStore.hasMultipleAssignees {
                 VStack(alignment: .leading, spacing: 8) {
                     DetailItem(label: "Assignees", value: assigneeDisplay(for: task), icon: "person.crop.circle")
                     ViewThatFits(in: .horizontal) {
@@ -339,6 +339,7 @@ struct TaskDetailView: View {
                         Text(completion.completedAt, style: .time)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        CompletedByLabel(completion: completion)
                         Spacer()
                         Text("+\(completion.xpEarned + completion.streakBonus) XP")
                             .font(.caption.bold())

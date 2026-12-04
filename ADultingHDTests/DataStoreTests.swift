@@ -336,6 +336,18 @@ final class DataStoreTests: XCTestCase {
         XCTAssertEqual(dataStore.tasks.first?.isDoneOneTime, true)
     }
 
+    func testCompleterIdentifiesMemberAndTreatsLegacyAsSelf() {
+        let dataStore = DataStore()
+        let task = makeTask()
+        func completion(by id: UUID?) -> TaskCompletion {
+            TaskCompletion(id: UUID(), taskId: task.id, taskName: task.name, completedAt: Date(),
+                           xpEarned: 10, streakBonus: 0, notes: nil, profileId: id)
+        }
+        XCTAssertEqual(dataStore.completer(of: completion(by: nil))?.id, dataStore.profile.id)
+        XCTAssertEqual(dataStore.completer(of: completion(by: dataStore.profile.id))?.id, dataStore.profile.id)
+        XCTAssertNil(dataStore.completer(of: completion(by: UUID())))
+    }
+
     func testDoubleTapCompletesOnce() async throws {
         let dataStore = DataStore()
         let task = makeTask(frequency: .daily)

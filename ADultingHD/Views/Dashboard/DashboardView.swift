@@ -34,6 +34,7 @@ struct DashboardView: View {
     @State private var selectedTask: HouseholdTask?
     @State private var selectedRoom: String?
     @State private var showAllDue = false
+    @State private var showOnlyMine = false
     private static let collapsedDueCount = 10
 
     private var seasonalSectionVisible: Bool { storeManager.isPro && showSeasonalSection }
@@ -196,6 +197,12 @@ struct DashboardView: View {
     }
 
     private func inSelectedRoom(_ tasks: [HouseholdTask]) -> [HouseholdTask] {
+        var tasks = tasks
+        if showOnlyMine && dataStore.hasMultipleAssignees {
+            // "Mine" includes unassigned chores anyone can pick up.
+            let me = dataStore.profile.id
+            tasks = tasks.filter { $0.matches(.mine, currentProfileId: me) || $0.matches(.unassigned, currentProfileId: me) }
+        }
         guard let selectedRoom else { return tasks }
         return tasks.filter { HouseholdTask.roomIdentity($0.room) == HouseholdTask.roomIdentity(selectedRoom) }
     }
@@ -205,7 +212,18 @@ struct DashboardView: View {
 
     private var questFilterRow: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Today’s quests").font(.title3.weight(.bold))
+            HStack {
+                Text("Today’s quests").font(.title3.weight(.bold))
+                Spacer()
+                if dataStore.hasMultipleAssignees {
+                    Picker("Show", selection: $showOnlyMine) {
+                        Text("Everyone").tag(false)
+                        Text("Mine").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     roomFilterChip("All", room: nil, icon: "square.grid.2x2.fill")
@@ -649,6 +667,7 @@ struct CompletedTaskRow: View {
                     Text(completion.completedAt, style: .time)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                    CompletedByLabel(completion: completion)
                 }
             }
 

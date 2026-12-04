@@ -165,7 +165,9 @@ struct TaskListView: View {
     private var myTasksList: some View {
         List {
             roomFilter
-            assigneeFilterRow
+            if dataStore.hasMultipleAssignees {
+                assigneeFilterRow
+            }
 
             if !TaskDuplicates.groups(in: dataStore.tasks).isEmpty {
                 Section {
@@ -399,7 +401,9 @@ struct TaskListView: View {
         Picker("Assignee", selection: $assigneeFilter) {
             Text("All").tag(AssigneeFilter.all)
             Text("Mine").tag(AssigneeFilter.mine)
-            ForEach(dataStore.householdProfiles.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { member in
+            ForEach(dataStore.householdProfiles
+                .filter { $0.id != dataStore.profile.id }
+                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { member in
                 Text(member.name).tag(AssigneeFilter.member(member.id))
             }
             Text("Unassigned").tag(AssigneeFilter.unassigned)
@@ -491,9 +495,11 @@ struct TaskRow: View {
                                     .foregroundStyle(Theme.overdueRed)
                             }
                         }
-                        Label(assigneeName, systemImage: "person")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if dataStore.hasMultipleAssignees {
+                            Label(assigneeName, systemImage: "person")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     Spacer(minLength: 4)

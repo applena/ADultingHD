@@ -23,9 +23,30 @@ private struct StatsAggregates {
 struct StatsView: View {
     @Environment(DataStore.self) private var dataStore
     @Environment(StoreManager.self) private var storeManager
+    @State private var showHousehold = false
+
+    /// Charts cover the active household only; in a shared household the
+    /// user picks between their own work and everyone's.
+    private var scopedCompletions: [TaskCompletion] {
+        let completions = dataStore.activeHouseholdCompletions
+        guard !(showHousehold && dataStore.hasMultipleAssignees) else { return completions }
+        let me = dataStore.profile.id
+        return completions.filter { $0.profileId == nil || $0.profileId == me }
+    }
+
+    @ViewBuilder
+    private var scopePicker: some View {
+        if dataStore.hasMultipleAssignees {
+            Picker("Show stats for", selection: $showHousehold) {
+                Text("Me").tag(false)
+                Text("Household").tag(true)
+            }
+            .pickerStyle(.segmented)
+        }
+    }
 
     var body: some View {
-        let aggregates = StatsAggregates(completions: dataStore.completions, tasks: dataStore.tasks)
+        let aggregates = StatsAggregates(completions: scopedCompletions, tasks: dataStore.tasks)
         ZStack {
             ScreenBackground()
             ScrollView {
@@ -35,6 +56,7 @@ struct StatsView: View {
                 VStack(spacing: Theme.sectionSpacing) {
                     statsHeader
                     superstarSection
+                    scopePicker
                     if storeManager.isPro {
                         xpPerDayChart(aggregates: aggregates)
                         completionTrendChart(aggregates: aggregates)
@@ -57,6 +79,7 @@ struct StatsView: View {
         VStack(spacing: Theme.sectionSpacing) {
             statsHeader
             superstarSection
+            scopePicker
             if storeManager.isPro {
                 HStack(alignment: .top, spacing: Theme.sectionSpacing) {
                     xpPerDayChart(aggregates: aggregates).frame(maxWidth: .infinity)

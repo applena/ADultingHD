@@ -115,31 +115,31 @@ struct HouseholdView: View {
                 }
             }
 
-            // Recent Activity
-            if !dataStore.householdActivityFeed.isEmpty {
+            // Recent Activity, from stored completions so it survives relaunch.
+            if dataStore.hasMultipleAssignees, !contributions.isEmpty {
                 Section("Recent Activity") {
-                    ForEach(dataStore.householdActivityFeed.prefix(10)) { activity in
+                    ForEach(contributions.prefix(10)) { completion in
+                        let member = dataStore.completer(of: completion)
                         HStack(spacing: 10) {
-                            CompactAvatarView(
-                                avatarState: activity.avatarState,
-                                size: 28,
-                                isCurrentUser: activity.profileId == dataStore.profile.id
-                            )
-
+                            if let member {
+                                CompactAvatarView(
+                                    avatarState: member.avatarState,
+                                    size: 28,
+                                    isCurrentUser: member.id == dataStore.profile.id
+                                )
+                            }
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(activity.displayTitle)
+                                Text("\(member.map { $0.id == dataStore.profile.id ? "You" : $0.name } ?? "Someone") completed \(completion.taskName)")
                                     .font(.subheadline)
                                     .fixedSize(horizontal: false, vertical: true)
-                                Text(activity.timestamp, style: .relative)
+                                Text(completion.completedAt, style: .relative)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
-
                             Spacer()
-
-                            Image(systemName: activity.systemImage)
-                                .font(.caption)
-                                .foregroundStyle(activityColor(activity))
+                            Text("+\(completion.totalXP) XP")
+                                .font(.caption.bold())
+                                .foregroundStyle(Theme.xpGold)
                         }
                         .padding(.vertical, 2)
                     }
@@ -159,13 +159,4 @@ struct HouseholdView: View {
         .rootTabScrollClearance()
     }
 
-    private func activityColor(_ activity: HouseholdActivity) -> Color {
-        switch activity.event {
-        case .joinedHousehold: Theme.successGreen
-        case .completedTask: Theme.successGreen
-        case .leveledUp: Theme.levelPurple
-        case .achievementUnlocked: Theme.xpGold
-        case .passedYou: Theme.streakOrange
-        }
-    }
 }

@@ -203,12 +203,17 @@ final class DataStore {
             .map(\.task)
     }
 
-    var todayCompletions: [TaskCompletion] {
+    /// Every member's completions in the active household (legacy
+    /// completions without a household count when their task is here).
+    var activeHouseholdCompletions: [TaskCompletion] {
         let taskIDs = Set(tasks.map(\.id))
         return completions.filter {
-            Calendar.current.isDateInToday($0.completedAt)
-                && ($0.householdId == activeHouseholdId || ($0.householdId == nil && taskIDs.contains($0.taskId)))
+            $0.householdId == activeHouseholdId || ($0.householdId == nil && taskIDs.contains($0.taskId))
         }
+    }
+
+    var todayCompletions: [TaskCompletion] {
+        activeHouseholdCompletions.filter { Calendar.current.isDateInToday($0.completedAt) }
     }
 
     var todayXP: Int {
@@ -270,6 +275,13 @@ final class DataStore {
     /// source of truth for gating assignee pickers/filters, since solo
     /// households have only one possible assignee.
     var hasMultipleAssignees: Bool { householdProfiles.count > 1 }
+
+    /// Who recorded a completion. Legacy completions without a profile are
+    /// the device user's own.
+    func completer(of completion: TaskCompletion) -> UserProfile? {
+        guard let id = completion.profileId, id != profile.id else { return profile }
+        return householdProfiles.first { $0.id == id }
+    }
 
     var leaderboard: [UserProfile] {
         householdProfiles.sorted { $0.totalXP > $1.totalXP }
