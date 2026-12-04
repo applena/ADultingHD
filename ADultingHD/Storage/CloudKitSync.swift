@@ -253,23 +253,20 @@ final class CloudKitSync: ObservableObject {
         }
     }
 
-    enum OwnedShareState { case none, unsent, shared }
-
-    /// Whether an owned household's share exists and has anyone in it
-    /// besides the owner. Throws when CloudKit can't tell.
-    func ownedShareState(for household: Household) async throws -> OwnedShareState {
+    /// Whether an owned household's recorded share exists and has anyone
+    /// in it besides the owner. Throws when CloudKit can't tell.
+    func ownedShareHasParticipants(for household: Household) async throws -> Bool {
         guard isAvailable else {
             throw CloudKitSyncError.iCloudUnavailable(status: syncError ?? "unknown")
         }
-        guard household.ownerIsCurrentUser else { return .shared }
+        guard let shareRecordName = household.shareRecordName else { return false }
         do {
-            let root = try await privateDB.record(for: rootRecordID(for: household))
-            guard let reference = root.share,
-                  let share = try await privateDB.record(for: reference.recordID) as? CKShare else { return .none }
-            return share.participants.contains { $0.role != .owner } ? .shared : .unsent
+            let shareID = CKRecord.ID(recordName: shareRecordName, zoneID: zoneID(for: household))
+            let share = try await privateDB.record(for: shareID) as? CKShare
+            return share?.participants.contains { $0.role != .owner } ?? false
         } catch {
             guard isMissingCloudKitObject(error) else { throw error }
-            return .none
+            return false
         }
     }
 

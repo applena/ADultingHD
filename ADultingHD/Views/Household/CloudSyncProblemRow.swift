@@ -12,7 +12,7 @@ struct CloudSyncProblemRow: View {
                 Image(systemName: "exclamationmark.icloud")
                     .foregroundStyle(Theme.warningRed)
                     .accessibilityHidden(true)
-                Text(problem)
+                Text(problem.message)
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)

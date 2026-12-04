@@ -405,3 +405,34 @@ private struct MacCloudShareButton: NSViewRepresentable {
 }
 
 #endif
+
+extension View {
+    /// Presents `presentation`'s share sheet. If it closes without an invite
+    /// being sent, or sharing was stopped, the household's shared state is
+    /// rechecked so an empty share doesn't leave it marked as shared.
+    func householdShareSheet(_ presentation: HouseholdSharePresentation) -> some View {
+        modifier(HouseholdShareSheetHost(presentation: presentation))
+    }
+}
+
+private struct HouseholdShareSheetHost: ViewModifier {
+    @Environment(DataStore.self) private var dataStore
+    let presentation: HouseholdSharePresentation
+    @State private var inviteSent = false
+
+    func body(content: Content) -> some View {
+        content.sheet(item: presentation.payloadBinding, onDismiss: {
+            if !inviteSent { Task { await dataStore.reconcileShareAfterInvite() } }
+            inviteSent = false
+        }) { payload in
+            CloudShareSheet(
+                share: payload.share,
+                container: payload.container,
+                householdName: payload.householdName,
+                onShareSaved: { inviteSent = true },
+                onShareInvalidated: { inviteSent = false },
+                onDismiss: presentation.dismiss
+            )
+        }
+    }
+}
