@@ -205,7 +205,7 @@ struct StatsView: View {
         let grouped = aggregates.completionsByDay
         return (0..<14).reversed().compactMap { offset -> (Date, Int)? in
             guard let date = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
-            let dayXP = (grouped[date] ?? []).reduce(0) { $0 + $1.xpEarned + $1.streakBonus }
+            let dayXP = (grouped[date] ?? []).reduce(0) { $0 + $1.totalXP }
             return (date, dayXP)
         }
     }

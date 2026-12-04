@@ -156,11 +156,7 @@ final class HouseholdWorkspaceStore {
         in index: inout HouseholdIndex
     ) -> Bool {
         var household = household
-        if let memberIndex = household.members.firstIndex(where: { $0.id == profile.id }) {
-            household.members[memberIndex] = profile
-        } else {
-            household.members.append(profile)
-        }
+        household.upsertMember(profile)
 
         if let householdIndex = index.households.firstIndex(where: { $0.id == household.id }) {
             index.households[householdIndex] = household
@@ -176,11 +172,7 @@ final class HouseholdWorkspaceStore {
         householdID: UUID
     ) {
         guard let householdIndex = index.households.firstIndex(where: { $0.id == householdID }) else { return }
-        if let memberIndex = index.households[householdIndex].members.firstIndex(where: { $0.id == profile.id }) {
-            index.households[householdIndex].members[memberIndex] = profile
-        } else {
-            index.households[householdIndex].members.append(profile)
-        }
+        index.households[householdIndex].upsertMember(profile)
     }
 
     private func seedEmptyWorkspace(for householdID: UUID) async {

@@ -110,11 +110,7 @@ final class CloudKitSync: ObservableObject {
     nonisolated static var runtimeSupportsCloudKit: Bool {
         guard signingExpected(Bundle.main.object(forInfoDictionaryKey: "CloudKitSigningExpected")) else { return false }
         let environment = ProcessInfo.processInfo.environment
-        let runningTests = environment["XCTestConfigurationFilePath"] != nil
-            || environment["XCTestBundlePath"] != nil
-            || NSClassFromString("XCTestCase") != nil
-            || NSClassFromString("XCTest.XCTestCase") != nil
-        guard !runningTests || environment["CLOUDKIT_INTEGRATION_TESTS"] == "1" else { return false }
+        guard !ProcessInfo.processInfo.isRunningUnitTests || environment["CLOUDKIT_INTEGRATION_TESTS"] == "1" else { return false }
         #if os(macOS)
         guard let task = SecTaskCreateFromSelf(nil) else { return false }
         let services = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-services" as CFString, nil) as? [String]
@@ -374,7 +370,6 @@ final class CloudKitSync: ObservableObject {
         tasks: [HouseholdTask],
         profile: UserProfile,
         completions: [TaskCompletion],
-        members _: [UserProfile],
         personalTaskIDs: Set<UUID> = [],
         deletingPersonalTaskIDs: Set<UUID> = [],
         personalCompletionCleanupHouseholds: [Household] = [],
@@ -499,7 +494,7 @@ final class CloudKitSync: ObservableObject {
                     saveResults: results.saveResults,
                     deleteResults: results.deleteResults
                 )
-                if batchFailures.contains(where: containsAtomicFailure) {
+                if batchFailures.contains(where: Self.containsAtomicFailure) {
                     failures = await retryRecordsIndividually(
                         saving: saves,
                         deleting: deletes,
@@ -510,7 +505,7 @@ final class CloudKitSync: ObservableObject {
                     failures = batchFailures
                 }
             } catch {
-                if isAtomicCloudKitFailure(error) {
+                if Self.isAtomicCloudKitFailure(error) {
                     logger.error(
                         "☁️ Atomic batch failure; retrying \(saves.count) saves and \(deletes.count) deletes individually"
                     )
@@ -565,7 +560,7 @@ final class CloudKitSync: ObservableObject {
                 saveResults: results.saveResults,
                 deleteResults: results.deleteResults
             )
-            if batchFailures.contains(where: containsAtomicFailure) {
+            if batchFailures.contains(where: Self.containsAtomicFailure) {
                 logger.error(
                     "☁️ Atomic initial-upload failure; retrying \(records.count) saves and \(recordIDs.count) deletes individually"
                 )
@@ -579,7 +574,7 @@ final class CloudKitSync: ObservableObject {
                 failures = batchFailures
             }
         } catch {
-            if isAtomicCloudKitFailure(error) {
+            if Self.isAtomicCloudKitFailure(error) {
                 logger.error(
                     "☁️ Atomic initial-upload failure; retrying \(records.count) saves and \(recordIDs.count) deletes individually"
                 )
@@ -688,7 +683,7 @@ final class CloudKitSync: ObservableObject {
     /// atomic custom-zone failure. Keep the localized-string check as a
     /// compatibility fallback for older OS releases that surface only the
     /// server's "Atomic failure" text.
-    private func isAtomicCloudKitFailure(_ error: Error) -> Bool {
+    nonisolated static func isAtomicCloudKitFailure(_ error: Error) -> Bool {
         if let cloudKitError = error as? CKError {
             if cloudKitError.code == .partialFailure || cloudKitError.code == .batchRequestFailed {
                 return true
@@ -706,7 +701,7 @@ final class CloudKitSync: ObservableObject {
         return containsAtomicFailure(error.localizedDescription)
     }
 
-    private func containsAtomicFailure(_ details: String) -> Bool {
+    private nonisolated static func containsAtomicFailure(_ details: String) -> Bool {
         details.localizedCaseInsensitiveContains("atomic failure")
             || details.localizedCaseInsensitiveContains("batch request failed")
     }
@@ -1100,7 +1095,7 @@ struct CloudKitPayload {
 
 enum CloudKitSyncError: Error, LocalizedError {
     case shareCreationFailed(underlying: Error? = nil, detail: String? = nil)
-    case householdCleanupFailed(underlying: Error? = nil, detail: String? = nil)
+    case householdCleanupFailed(underlying: Error)
     case zoneNotFound
     case iCloudUnavailable(status: String)
     case invalidShareURL
@@ -1112,10 +1107,8 @@ enum CloudKitSyncError: Error, LocalizedError {
             if let detail { return "Share creation failed: \(detail)" }
             if let underlying { return "Share creation failed: \(underlying.localizedDescription)" }
             return "Share creation failed (no detail)"
-        case .householdCleanupFailed(let underlying, let detail):
-            if let detail { return "Household cleanup failed: \(detail)" }
-            if let underlying { return "Household cleanup failed: \(underlying.localizedDescription)" }
-            return "Household cleanup failed (no detail)"
+        case .householdCleanupFailed(let underlying):
+            return "Household cleanup failed: \(underlying.localizedDescription)"
         case .zoneNotFound:
             return "CloudKit zone not found"
         case .iCloudUnavailable(let status):
@@ -1130,30 +1123,14 @@ enum CloudKitSyncError: Error, LocalizedError {
     /// The CloudKit error a share or cleanup failure wraps, if any.
     var underlyingCKError: CKError? {
         switch self {
-        case .shareCreationFailed(let underlying, _), .householdCleanupFailed(let underlying, _):
+        case .shareCreationFailed(let underlying, _):
+            underlying as? CKError
+        case .householdCleanupFailed(let underlying):
             underlying as? CKError
         default:
             nil
         }
     }
-}
-
-/// CloudKit uses `batchRequestFailed` for records that were rejected only
-/// because a different item in the same request failed. Its localized text is
-/// usually just "Atomic failure", which is not the underlying cause.
-func isCloudKitBatchRequestFailure(_ error: Error) -> Bool {
-    let nsError = error as NSError
-    return nsError.domain == CKErrorDomain
-        && nsError.code == CKError.Code.batchRequestFailed.rawValue
-}
-
-/// Preserve the readable server message while also including the numeric
-/// CloudKit code. The latter remains useful when CloudKit supplies a vague or
-/// localized description that does not name the rejected field.
-func cloudKitFailureDetails(_ error: Error) -> String {
-    let nsError = error as NSError
-    guard nsError.domain == CKErrorDomain else { return error.localizedDescription }
-    return "\(error.localizedDescription) [CKError \(nsError.code)]"
 }
 
 // MARK: - CKDatabase convenience

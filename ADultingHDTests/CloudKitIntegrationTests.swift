@@ -40,9 +40,6 @@ final class CloudKitIntegrationTests: XCTestCase {
                 "Add CLOUDKIT_INTEGRATION_TESTS=1 to the scheme's environment variables to enable."
             )
         }
-        guard Features.cloudKitSharing else {
-            throw XCTSkip("Features.cloudKitSharing is false — flip the flag and rebuild first")
-        }
         let s = CloudKitSync.shared
         await s.setup()
         guard s.isAvailable else {

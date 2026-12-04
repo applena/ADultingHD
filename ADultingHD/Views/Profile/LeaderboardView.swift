@@ -39,7 +39,7 @@ struct LeaderboardView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("leaderboard-root-header")
 
-                if Features.cloudKitSharing, dataStore.activeHousehold.ownerIsCurrentUser {
+                if dataStore.activeHousehold.ownerIsCurrentUser {
                     HouseholdInviteButton(sharePresentation: sharePresentation)
                 }
             }

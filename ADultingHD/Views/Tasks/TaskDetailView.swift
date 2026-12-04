@@ -352,7 +352,7 @@ struct TaskDetailView: View {
                             .foregroundStyle(.secondary)
                         CompletedByLabel(completion: completion)
                         Spacer()
-                        Text("+\(completion.xpEarned + completion.streakBonus) XP")
+                        Text("+\(completion.totalXP) XP")
                             .font(.caption.bold())
                             .foregroundStyle(Theme.xpGold)
                     }

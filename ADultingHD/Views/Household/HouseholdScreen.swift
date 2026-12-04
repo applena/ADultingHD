@@ -31,9 +31,7 @@ struct HouseholdScreen: View {
                 }
             }
 
-            if Features.cloudKitSharing {
-                inviteSection(for: active)
-            }
+            inviteSection(for: active)
 
             Section {
                 if active.ownerIsCurrentUser {

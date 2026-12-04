@@ -25,9 +25,8 @@ struct TaskListView: View {
     @State private var taskToDelete: HouseholdTask?
     @State private var showDoneTasks = false
 
-    init(initialTab: TaskTab = .myTasks, initialRoom: String? = nil) {
+    init(initialTab: TaskTab = .myTasks) {
         _selectedTab = State(initialValue: initialTab)
-        _selectedRoom = State(initialValue: initialRoom)
     }
 
     private var canCreateCustomTask: Bool {

@@ -120,6 +120,18 @@ struct Household: Identifiable, Codable {
         return household
     }
 
+    /// Replaces the member with `profile`'s id, or adds it. Returns true
+    /// when it was added.
+    @discardableResult
+    mutating func upsertMember(_ profile: UserProfile) -> Bool {
+        if let index = members.firstIndex(where: { $0.id == profile.id }) {
+            members[index] = profile
+            return false
+        }
+        members.append(profile)
+        return true
+    }
+
     /// The name of a household nobody has named yet.
     static let defaultName = "My Household"
 

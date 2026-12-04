@@ -154,15 +154,10 @@ final class DataStore {
     @ObservationIgnored
     private var dayRolloverObserverTokens: [NSObjectProtocol] = []
 
-    /// True only when the compile-time `Features.cloudKitSharing` is on AND the
-    /// user has explicitly opted into sharing. The compile-time gate matters
-    /// because `CKContainer(identifier:)` traps at launch if the container
-    /// isn't deployed to Production on CloudKit Console — which is the case
-    /// until the prerequisites listed in `Features.cloudKitSharing` are met.
-    /// Persisted flags from older builds (where the UI was reachable without
-    /// the compile gate) would otherwise still trigger that trap here.
+    /// The user has opted into sharing on this device. The `CKContainer`
+    /// trap on unsigned builds is guarded in `CloudKitSync.runtimeSupportsCloudKit`.
     private var isHouseholdSharingEnabled: Bool {
-        Features.cloudKitSharing && UserDefaults.standard.bool(forKey: PrefKey.householdSharingEnabled)
+        UserDefaults.standard.bool(forKey: PrefKey.householdSharingEnabled)
     }
 
     func configure(notificationManager: NotificationManager) {
@@ -226,11 +221,6 @@ final class DataStore {
 
     var todayCompletions: [TaskCompletion] {
         activeHouseholdCompletions.filter { Calendar.current.isDateInToday($0.completedAt) }
-    }
-
-    var todayXP: Int {
-        personalCompletions.filter { Calendar.current.isDateInToday($0.completedAt) }
-            .reduce(0) { $0 + $1.totalXP }
     }
 
     /// This user's own completions; achievements and their progress bars
@@ -322,12 +312,6 @@ final class DataStore {
     /// Current-week task XP, scoped to shared household contributions.
     var weeklyLeaderboard: [WeeklyXPEntry] {
         WeeklyLeaderboard.entries(members: householdProfiles, completions: householdContributions)
-    }
-
-    /// This week's "superstar" (highest weekly XP), or `nil` when there's no
-    /// clear leader — see `WeeklyLeaderboard.superstar`.
-    var weeklySuperstar: WeeklyXPEntry? {
-        WeeklyLeaderboard.superstar(among: weeklyLeaderboard)
     }
 
     // MARK: - Load
@@ -432,10 +416,7 @@ final class DataStore {
         var indexNeedsSave = false
         if let householdPosition = finalIndex.households.firstIndex(where: { $0.id == activeId }) {
             let loadedProfile = loadedWorkspace.1
-            if let memberPosition = finalIndex.households[householdPosition].members.firstIndex(where: { $0.id == loadedProfile.id }) {
-                finalIndex.households[householdPosition].members[memberPosition] = loadedProfile
-            } else {
-                finalIndex.households[householdPosition].members.append(loadedProfile)
+            if finalIndex.households[householdPosition].upsertMember(loadedProfile) {
                 indexNeedsSave = true
             }
 
@@ -1122,13 +1103,6 @@ final class DataStore {
         }
     }
 
-    func unequipAvatarItem(slot: AvatarSlot) async {
-        await householdWorkspaceStore.withSerializedAccess {
-            profile.avatarState.unequip(slot: slot)
-            await store.saveProfile(profile)
-        }
-    }
-
     // MARK: - Supply Stock
 
     /// Counts and shopping list for exactly the supplies the Supplies screen
@@ -1406,11 +1380,7 @@ final class DataStore {
 
     private func syncDeviceUser(_ profile: UserProfile, into householdID: UUID) {
         guard let hIdx = householdIndex.households.firstIndex(where: { $0.id == householdID }) else { return }
-        if let mIdx = householdIndex.households[hIdx].members.firstIndex(where: { $0.id == profile.id }) {
-            householdIndex.households[hIdx].members[mIdx] = profile
-        } else {
-            householdIndex.households[hIdx].members.append(profile)
-        }
+        householdIndex.households[hIdx].upsertMember(profile)
     }
 
     private func updateWidgetData() {
@@ -1472,7 +1442,7 @@ final class DataStore {
     /// The active household is someone else's and there is another one to
     /// bring chores from.
     var canBringChoresIntoActiveHousehold: Bool {
-        Features.cloudKitSharing && !activeHousehold.ownerIsCurrentUser
+        !activeHousehold.ownerIsCurrentUser
             && !householdMergeSources(excluding: activeHouseholdId).isEmpty
     }
 
@@ -1647,7 +1617,6 @@ final class DataStore {
     /// touch CloudKit itself, so it's worth testing without needing a live
     /// `ckSync.setup()` call, which traps on an unsigned test build.
     func householdCloudKitCleanupTargets(from households: [Household]) -> (confirmed: [Household], ambiguous: [Household]) {
-        guard Features.cloudKitSharing else { return ([], []) }
         var confirmed: [Household] = []
         var ambiguous: [Household] = []
         for household in households {
@@ -1764,7 +1733,7 @@ final class DataStore {
         // report a sync that hasn't happened yet; wait it out first.
         while isReloading { try? await Task.sleep(for: .milliseconds(100)) }
         await load()
-        guard Features.cloudKitSharing, isHouseholdSharingEnabled, activeHousehold.isCloudBacked else { return true }
+        guard isHouseholdSharingEnabled, activeHousehold.isCloudBacked else { return true }
         await ckSync.setup()
         guard ckSync.isAvailable else {
             cloudSyncProblem = .iCloudUnavailable
@@ -1845,14 +1814,8 @@ final class DataStore {
             if let inviterName = payload.inviterName {
                 householdIndex.households[hIdx].inviterName = inviterName
             }
-            for cloudProfile in payload.profiles {
-                if cloudProfile.id == profile.id {
-                    continue
-                } else if let mIdx = householdIndex.households[hIdx].members.firstIndex(where: { $0.id == cloudProfile.id }) {
-                    householdIndex.households[hIdx].members[mIdx] = cloudProfile
-                } else {
-                    householdIndex.households[hIdx].members.append(cloudProfile)
-                }
+            for cloudProfile in payload.profiles where cloudProfile.id != profile.id {
+                householdIndex.households[hIdx].upsertMember(cloudProfile)
             }
         }
 
@@ -2032,9 +1995,6 @@ final class DataStore {
     }
 
     private func prepareHouseholdShareWhileSerialized() async throws -> PreparedHouseholdShare {
-        guard Features.cloudKitSharing else {
-            throw CloudKitSyncError.shareCreationFailed(detail: "cloudKitSharing feature flag is off")
-        }
         guard activeHousehold.ownerIsCurrentUser else {
             throw CloudKitSyncError.shareCreationFailed(detail: "cannot share a household joined from someone else")
         }
@@ -2062,7 +2022,6 @@ final class DataStore {
             tasks: tasks,
             profile: profile,
             completions: shareableCompletions,
-            members: householdProfiles,
             personalTaskIDs: personalTaskIDs,
             deletingPersonalTaskIDs: releasedPersonalTaskIDs,
             personalCompletionCleanupHouseholds: householdIndex.households,
@@ -2178,7 +2137,7 @@ final class DataStore {
     /// Resume an existing membership after launch, foregrounding, or a switch.
     /// The signed-runtime check lives in CloudKitSync, before container creation.
     func resumeHouseholdSharing() async {
-        guard isLoaded, Features.cloudKitSharing,
+        guard isLoaded,
               householdIndex.households.contains(where: \.isCloudBacked) else { return }
         await ckSync.setup()
         guard ckSync.isAvailable else {
@@ -2397,8 +2356,7 @@ final class DataStore {
     /// there are no collaborators. Joining already requires CloudKit; use that
     /// same online session for a read-only share check before replacement.
     private func replaceableOnboardingBootstrap(withID bootstrapID: UUID?) async -> Household? {
-        guard Features.cloudKitSharing,
-              let bootstrapID,
+        guard let bootstrapID,
               let household = householdIndex.households.first(where: { $0.id == bootstrapID }),
               isLocallyPristineOnboardingBootstrap(household) else {
             return nil
@@ -2465,7 +2423,6 @@ final class DataStore {
         mergeFrom sourceID: UUID? = nil,
         existingHouseholdID: UUID? = nil
     ) async throws {
-        guard Features.cloudKitSharing else { throw IncomingHouseholdShareError.sharingUnavailable }
         try await invitationClient.prepare()
         // Serialize from source selection through commit, including network
         // suspension. A concurrent switch/edit cannot redirect a merge.
@@ -2569,11 +2526,7 @@ final class DataStore {
             removedBootstrap = bootstrap
             index.households.removeAll { $0.id == expectedID }
         }
-        if let member = joined.members.firstIndex(where: { $0.id == profile.id }) {
-            joined.members[member] = profile
-        } else {
-            joined.members.append(profile)
-        }
+        joined.upsertMember(profile)
         if let position = index.households.firstIndex(where: { $0.id == joined.id }) {
             index.households[position] = joined
         } else {

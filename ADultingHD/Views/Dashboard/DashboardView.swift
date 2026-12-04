@@ -306,27 +306,6 @@ struct DashboardView: View {
         }
     }
 
-    // MARK: - Hero Section
-
-    /// Just the greeting header — the avatar/level/XP recap that used to
-    /// live here was redundant with `statsRow` and the Profile tab, and
-    /// made the dashboard feel busy (issue #16). Total XP and level detail
-    /// still live in Profile.
-    private var heroSection: some View {
-        let hasDueTasks = !dataStore.dueTasks.isEmpty
-        let hasOverdueTasks = !dataStore.overdueTasks.isEmpty
-        return LandingHeader(
-            eyebrow: nil,
-            title: greeting,
-            subtitle: subtitle,
-            icon: hasDueTasks ? "clock.badge.exclamationmark.fill" : "checkmark.seal.fill",
-            color: !hasDueTasks
-                ? Theme.onTwilightSuccess
-                : (hasOverdueTasks ? Theme.coral : Theme.hearthGold)
-        )
-        .accessibilityIdentifier("home-root-header")
-    }
-
     // MARK: - Tip Banner
 
     private var tipBanner: some View {
@@ -342,79 +321,6 @@ struct DashboardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .twilightPanel(padding: 12, cornerRadius: Theme.chipCornerRadius)
-    }
-
-    // MARK: - Stats Row
-
-    private var statsRow: some View {
-        HStack(spacing: 12) {
-            StatCard(
-                title: "Streak",
-                value: "\(dataStore.profile.currentStreak)d",
-                icon: "flame.fill",
-                color: dataStore.profile.currentStreak > 0 ? Theme.hearthGold : .secondary
-            )
-            StatCard(
-                title: "XP Today",
-                value: "+\(dataStore.todayXP)",
-                icon: "star.fill",
-                color: Theme.hearthGold
-            )
-        }
-    }
-
-    @ViewBuilder
-    private var roomSummaryRow: some View {
-        let rooms = HouseholdTask.distinctRooms(dataStore.activeTasks.map(\.room))
-
-        if !rooms.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Rooms in your rotation")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    NavigationLink("See all", destination: TaskListView())
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.onTwilightAccent)
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(rooms, id: \.self) { room in
-                            let category = TaskCategory.legacyFallback(for: room)
-                            let dueCount = dataStore.dueTasks.filter {
-                                HouseholdTask.roomIdentity($0.room) == HouseholdTask.roomIdentity(room)
-                            }.count
-                            NavigationLink {
-                                TaskListView(initialRoom: room)
-                            } label: {
-                                HStack(spacing: 7) {
-                                    Image(systemName: category.icon)
-                                        .font(.caption.weight(.semibold))
-                                    Text(room)
-                                        .font(.caption.weight(.semibold))
-                                    if dueCount > 0 {
-                                        Text("\(dueCount)")
-                                            .font(.caption2.weight(.bold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 3)
-                                            .background(Theme.coral.opacity(0.18), in: Capsule())
-                                    }
-                                }
-                                .foregroundStyle(Theme.roomColor(room))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 9)
-                                .background(.background, in: Capsule())
-                                .overlay {
-                                    Capsule().strokeBorder(Theme.roomColor(room).opacity(0.24))
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private var canCreateCustomTask: Bool {
