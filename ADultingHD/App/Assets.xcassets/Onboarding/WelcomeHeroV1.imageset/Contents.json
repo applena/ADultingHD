@@ -1,17 +1,17 @@
 {
   "images" : [
     {
-      "filename" : "welcome-hero-compact-v1.png",
+      "filename" : "welcome-hero-compact-v1.jpg",
       "idiom" : "iphone",
       "scale" : "1x"
     },
     {
-      "filename" : "welcome-hero-v1.png",
+      "filename" : "welcome-hero-v1.jpg",
       "idiom" : "ipad",
       "scale" : "1x"
     },
     {
-      "filename" : "welcome-hero-wide-v1.png",
+      "filename" : "welcome-hero-wide-v1.jpg",
       "idiom" : "mac",
       "scale" : "1x"
     }

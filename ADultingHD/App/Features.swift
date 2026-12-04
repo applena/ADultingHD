@@ -30,7 +30,6 @@ enum PrefKey {
     static let hasCompletedOnboarding = "hasCompletedOnboarding"
     static let lastKnownPro = "lastKnownPro"
     static let taskDueAlertsEnabled = "taskDueAlertsEnabled"
-    static let onboardingHouseholdName = "onboardingHouseholdName"
     static let onboardingPlayerName = "onboardingPlayerName"
     static let householdsLayoutMigratedV2 = "householdsLayoutMigratedV2"
     static let defaultHouseholdId = "defaultHouseholdId"

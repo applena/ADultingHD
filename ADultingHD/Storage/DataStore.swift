@@ -490,8 +490,7 @@ final class DataStore {
     }
 
     private func makeFreshDefaultIndex() -> HouseholdIndex {
-        let name = UserDefaults.standard.string(forKey: PrefKey.onboardingHouseholdName) ?? "My Household"
-        let household = Household.newLocal(name: name, members: [profile])
+        let household = Household.newLocal(name: "My Household", members: [profile])
         return HouseholdIndex(
             households: [household],
             activeHouseholdId: household.id,
@@ -532,7 +531,7 @@ final class DataStore {
         defaults.set(defaultIdString, forKey: PrefKey.defaultHouseholdId)
         let defaultId = UUID(uuidString: defaultIdString) ?? UUID()
 
-        let householdName = defaults.string(forKey: PrefKey.onboardingHouseholdName) ?? "My Household"
+        let householdName = "My Household"
 
         // Load current profile so the device user is always in the household's
         // member list even if legacy household.json didn't include them.
@@ -1112,14 +1111,6 @@ final class DataStore {
         await householdWorkspaceStore.withSerializedAccess {
             guard profile.coins >= item.cost else { return }
             profile.coins -= item.cost
-            await grantAvatarItemWhileSerialized(item)
-        }
-    }
-
-    /// Onboarding's companion picker only offers free items.
-    func selectStarterAvatar(id: String) async {
-        await householdWorkspaceStore.withSerializedAccess {
-            guard let item = avatarItem(byId: id), item.cost == 0 else { return }
             await grantAvatarItemWhileSerialized(item)
         }
     }
@@ -2660,7 +2651,6 @@ final class DataStore {
         defaults.removeObject(forKey: PrefKey.householdsLayoutMigratedV2)
         defaults.removeObject(forKey: PrefKey.defaultHouseholdId)
         defaults.removeObject(forKey: PrefKey.hasCompletedOnboarding)
-        defaults.removeObject(forKey: PrefKey.onboardingHouseholdName)
         defaults.removeObject(forKey: PrefKey.onboardingPlayerName)
         defaults.removeObject(forKey: PrefKey.householdSharingEnabled)
         tasks = []

@@ -45,7 +45,6 @@ struct ADultingHDApp: App {
                     if ProcessInfo.processInfo.arguments.contains("-onboarding") {
                         let defaults = UserDefaults.standard
                         defaults.set(false, forKey: PrefKey.hasCompletedOnboarding)
-                        defaults.removeObject(forKey: PrefKey.onboardingHouseholdName)
                         defaults.removeObject(forKey: PrefKey.onboardingPlayerName)
                     }
                     #endif

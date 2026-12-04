@@ -320,18 +320,6 @@ final class ModelTests: XCTestCase {
         }
     }
 
-    /// Onboarding is the only path that seeds a new household, so an offered
-    /// room with no recommendations would strand a user on an empty list.
-    func testEveryOnboardingRoomHasRecommendations() {
-        XCTAssertFalse(onboardingRooms.isEmpty)
-        for room in onboardingRooms {
-            XCTAssertFalse(
-                onboardingRecommendedCatalogTasks(for: [room]).isEmpty,
-                "\(room.rawValue) is offered during onboarding but recommends nothing"
-            )
-        }
-    }
-
     func testEveryHomeLocationHasScopedCatalogSuggestions() {
         XCTAssertEqual(
             Set(HomeLocation.allCases.map(\.id)).count,
@@ -363,50 +351,17 @@ final class ModelTests: XCTestCase {
     }
 
     func testOnboardingRecommendationsAreFocusedAndScopedToSelectedRooms() {
-        let requestedRooms: Set<TaskCategory> = [.kitchen, .bathroom, .general]
-        let recommendations = onboardingRecommendedCatalogTasks(for: requestedRooms)
+        let requested: Set<HomeLocation> = [.kitchen, .bathroom]
+        let recommendations = onboardingRecommendedCatalogTasks(for: requested)
 
         XCTAssertFalse(recommendations.isEmpty)
-        XCTAssertTrue(recommendations.allSatisfy { requestedRooms.contains($0.category) })
         XCTAssertEqual(recommendations.count, Set(recommendations.map(\.name)).count)
-
-        for category in requestedRooms {
-            XCTAssertLessThanOrEqual(recommendations.filter { $0.category == category }.count, 3)
+        for location in requested {
+            let inRoom = recommendations.filter { task in task.suggestedRoom.map { location.matches(taskRoom: $0) } ?? false }
+            XCTAssertFalse(inRoom.isEmpty)
+            XCTAssertLessThanOrEqual(inRoom.count, 3)
         }
-
         XCTAssertEqual(recommendations.first?.name, "Wash dishes")
-        XCTAssertTrue(recommendations.contains { $0.name == "Take out trash and recycling" })
-    }
-
-    func testOnboardingCatalogSearchRanksNameMatchesAndLimitsResults() {
-        let matches = onboardingCatalogMatches(for: "  DISH  ", limit: 2)
-
-        XCTAssertLessThanOrEqual(matches.count, 2)
-        XCTAssertFalse(matches.isEmpty)
-        XCTAssertEqual(matches.first?.name, "Wash dishes")
-        XCTAssertTrue(matches.allSatisfy {
-            $0.name.localizedCaseInsensitiveContains("dish")
-                || $0.description.localizedCaseInsensitiveContains("dish")
-        })
-    }
-
-    func testOnboardingCatalogSearchFindsExactRecord() {
-        XCTAssertEqual(onboardingCatalogTask(named: "  wash dishes ")?.name, "Wash dishes")
-        XCTAssertNil(onboardingCatalogTask(named: "polish the moon"))
-    }
-
-    func testOnboardingLocationFilterKeepsWholeHomeTasksAvailable() {
-        let selectedLocations: Set<HomeLocation> = [.garage]
-
-        XCTAssertEqual(
-            onboardingCatalogTask(named: "sweep garage floor", in: selectedLocations)?.name,
-            "Sweep garage floor"
-        )
-        XCTAssertNil(onboardingCatalogTask(named: "wash dishes", in: selectedLocations))
-        XCTAssertEqual(
-            onboardingCatalogTask(named: "take out trash and recycling", in: selectedLocations)?.name,
-            "Take out trash and recycling"
-        )
     }
 
     func testOnboardingCustomTaskRequiresOnlyAName() throws {

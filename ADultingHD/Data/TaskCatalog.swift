@@ -52,51 +52,6 @@ struct CatalogTask: Identifiable {
     }
 }
 
-private func normalizedOnboardingSearchText(_ value: String) -> String {
-    value
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-        .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-}
-
-/// Returns catalog records that match an onboarding search, with exact and
-/// name-prefix matches ahead of broader description matches. When locations
-/// are supplied, room-specific templates are scoped to those spaces while
-/// whole-home templates (templates without a room) remain available.
-func onboardingCatalogMatches(
-    for query: String,
-    in locations: Set<HomeLocation>? = nil,
-    limit: Int = 8
-) -> [CatalogTask] {
-    let normalizedQuery = normalizedOnboardingSearchText(query)
-    guard !normalizedQuery.isEmpty, limit > 0 else { return [] }
-
-    let matches = taskCatalog.filter { task in
-        guard matchesOnboardingLocations(task, in: locations) else { return false }
-        let name = normalizedOnboardingSearchText(task.name)
-        let description = normalizedOnboardingSearchText(task.description)
-        return name.contains(normalizedQuery) || description.contains(normalizedQuery)
-    }
-
-    return Array(matches.sorted { lhs, rhs in
-        let lhsName = normalizedOnboardingSearchText(lhs.name)
-        let rhsName = normalizedOnboardingSearchText(rhs.name)
-        let lhsRank = lhsName == normalizedQuery ? 0 : (lhsName.hasPrefix(normalizedQuery) ? 1 : 2)
-        let rhsRank = rhsName == normalizedQuery ? 0 : (rhsName.hasPrefix(normalizedQuery) ? 1 : 2)
-        if lhsRank != rhsRank { return lhsRank < rhsRank }
-        return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-    }.prefix(limit))
-}
-
-/// Finds the catalog record that exactly matches a user's search text.
-func onboardingCatalogTask(named name: String, in locations: Set<HomeLocation>? = nil) -> CatalogTask? {
-    let normalizedName = normalizedOnboardingSearchText(name)
-    guard !normalizedName.isEmpty else { return nil }
-    return taskCatalog.first {
-        matchesOnboardingLocations($0, in: locations)
-            && normalizedOnboardingSearchText($0.name) == normalizedName
-    }
-}
-
 /// Creates a lightweight custom task from the onboarding search composer.
 /// Users can refine its schedule and details from the task editor later.
 func makeOnboardingCustomTask(named name: String) -> HouseholdTask? {
@@ -116,13 +71,6 @@ func makeOnboardingCustomTask(named name: String) -> HouseholdTask? {
     ).withDefaultSchedule()
 }
 
-/// Legacy room vocabulary represented in the optional template library.
-/// This overload remains useful to existing catalog screens and tests; the
-/// onboarding map uses the `HomeLocation` overload below.
-let onboardingRooms: [TaskCategory] = TaskCategory.allCases.filter {
-    onboardingRecommendationNames[$0]?.isEmpty == false
-}
-
 private let onboardingRecommendationNames: [TaskCategory: [String]] = [
     .kitchen: ["Wash dishes", "Wipe kitchen counters", "Scrub the kitchen sink"],
     .bathroom: ["Wipe bathroom sink and mirror", "Scrub the toilet", "Swap out bathroom towels"],
@@ -134,23 +82,6 @@ private let onboardingRecommendationNames: [TaskCategory: [String]] = [
     .office: ["Clear the desk", "Organize cables and chargers", "Sort paperwork"],
     .general: ["Take out trash and recycling", "Wipe light switches and door handles", "Clean entry area and front door"],
 ]
-
-/// Returns a deterministic, intentionally small recommendation set for the
-/// onboarding picker. Empty legacy groups are omitted from the template list.
-func onboardingRecommendedCatalogTasks(for categories: Set<TaskCategory>) -> [CatalogTask] {
-    TaskCategory.allCases
-        .filter { categories.contains($0) }
-        .flatMap { category in
-            let preferredNames = onboardingRecommendationNames[category] ?? []
-            let preferred = preferredNames.compactMap { preferredName in
-                taskCatalog.first { $0.category == category && $0.name == preferredName }
-            }
-            let fallback = taskCatalog.filter {
-                $0.category == category && !preferredNames.contains($0.name)
-            }
-            return Array((preferred + fallback).prefix(3))
-        }
-}
 
 private let onboardingRecommendationNamesByLocation: [HomeLocation: [String]] = [
     .entryway: ["Tidy the entryway", "Clean the front door", "Sort shoes and bags"],
@@ -204,12 +135,6 @@ func onboardingRecommendedCatalogTasks(for locations: Set<HomeLocation>) -> [Cat
     }
 
     return recommendations
-}
-
-private func matchesOnboardingLocations(_ task: CatalogTask, in locations: Set<HomeLocation>?) -> Bool {
-    guard let locations, !locations.isEmpty else { return true }
-    guard let suggestedRoom = task.suggestedRoom else { return true }
-    return locations.contains { $0.matches(taskRoom: suggestedRoom) }
 }
 
 // ~70 cleaning and maintenance tasks for someone setting up their first home.
