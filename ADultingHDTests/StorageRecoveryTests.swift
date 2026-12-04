@@ -312,4 +312,25 @@ final class StorageRecoveryTests: XCTestCase {
         let loaded = await store.loadTasks(for: id)
         XCTAssertEqual(loaded.map(\.id), [task.id])
     }
+
+    func testUnchangedSaveDoesNotRewriteLocalOrCloudCopies() async throws {
+        let root = try temporaryDirectory()
+        let local = root.appendingPathComponent("local")
+        let cloud = root.appendingPathComponent("cloud")
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        let index = makeIndex(named: "Home")
+        await store.saveHouseholdIndex(index)
+
+        let files = [local, cloud].map { $0.appendingPathComponent("households.json") }
+        let past = Date(timeIntervalSince1970: 1_000_000)
+        for file in files {
+            try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: file.path)
+        }
+        await store.saveHouseholdIndex(index)
+
+        for file in files {
+            let modified = try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+            XCTAssertEqual(modified, past, file.path)
+        }
+    }
 }
