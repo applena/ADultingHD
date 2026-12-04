@@ -23,9 +23,31 @@ private struct StatsAggregates {
 struct StatsView: View {
     @Environment(DataStore.self) private var dataStore
     @Environment(StoreManager.self) private var storeManager
+    @State private var showHousehold = false
+    @ScaledMetric(relativeTo: .caption2) private var heatmapCell: CGFloat = 12
+
+    /// Charts cover the active household only; in a shared household the
+    /// user picks between their own work and everyone's.
+    private var scopedCompletions: [TaskCompletion] {
+        let completions = dataStore.activeHouseholdCompletions
+        guard !(showHousehold && dataStore.hasMultipleAssignees) else { return completions }
+        let me = dataStore.profile.id
+        return completions.filter { $0.isBy(me) }
+    }
+
+    @ViewBuilder
+    private var scopePicker: some View {
+        if dataStore.hasMultipleAssignees {
+            Picker("Show stats for", selection: $showHousehold) {
+                Text("Me").tag(false)
+                Text("Household").tag(true)
+            }
+            .pickerStyle(.segmented)
+        }
+    }
 
     var body: some View {
-        let aggregates = StatsAggregates(completions: dataStore.completions, tasks: dataStore.tasks)
+        let aggregates = StatsAggregates(completions: scopedCompletions, tasks: dataStore.tasks)
         ZStack {
             ScreenBackground()
             ScrollView {
@@ -35,6 +57,7 @@ struct StatsView: View {
                 VStack(spacing: Theme.sectionSpacing) {
                     statsHeader
                     superstarSection
+                    scopePicker
                     if storeManager.isPro {
                         xpPerDayChart(aggregates: aggregates)
                         completionTrendChart(aggregates: aggregates)
@@ -57,6 +80,7 @@ struct StatsView: View {
         VStack(spacing: Theme.sectionSpacing) {
             statsHeader
             superstarSection
+            scopePicker
             if storeManager.isPro {
                 HStack(alignment: .top, spacing: Theme.sectionSpacing) {
                     xpPerDayChart(aggregates: aggregates).frame(maxWidth: .infinity)
@@ -138,7 +162,7 @@ struct StatsView: View {
             Text("\(rank)")
                 .font(.headline)
                 .foregroundStyle(isSuperstar ? Theme.xpGold : .secondary)
-                .frame(width: 20)
+                .frame(minWidth: 20)
 
             CompactAvatarView(
                 avatarState: entry.profile.avatarState,
@@ -324,28 +348,6 @@ struct StatsView: View {
         aggregates.completionsByDay.mapValues(\.count)
     }
 
-    private var calendarWeeks: [[Date]] {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-        // Go back 12 weeks (84 days)
-        guard let start = calendar.date(byAdding: .day, value: -83, to: today) else { return [] }
-
-        var weeks: [[Date]] = []
-        var current = start
-        var week: [Date] = []
-
-        while current <= today {
-            week.append(current)
-            if week.count == 7 {
-                weeks.append(week)
-                week = []
-            }
-            current = calendar.date(byAdding: .day, value: 1, to: current) ?? today
-        }
-        if !week.isEmpty { weeks.append(week) }
-        return weeks
-    }
-
     private func heatColor(count: Int) -> Color {
         switch count {
         case 0: return Color.secondary.opacity(0.1)
@@ -357,56 +359,57 @@ struct StatsView: View {
     }
 
     private func streakCalendar(aggregates: StatsAggregates) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let calendar = Calendar.current
+        let data = streakData(aggregates: aggregates)
+        let weeks = ActivityHeatmap.weeks(endingOn: Date(), calendar: calendar)
+        let days = weeks.joined().compactMap { $0 }
+        let total = days.reduce(0) { $0 + (data[$1] ?? 0) }
+        let activeDays = days.filter { (data[$0] ?? 0) > 0 }.count
+        return VStack(alignment: .leading, spacing: 8) {
             Label("Activity (Last 12 Weeks)", systemImage: "square.grid.3x3.fill")
                 .font(.headline)
 
-            let data = streakData(aggregates: aggregates)
             HStack(spacing: 3) {
-                // Day labels
                 VStack(spacing: 3) {
-                    ForEach(["M", "T", "W", "T", "F", "S", "S"], id: \.self) { day in
+                    ForEach(Array(ActivityHeatmap.weekdayLabels(calendar: calendar).enumerated()), id: \.offset) { _, day in
                         Text(day)
-                            .font(.system(size: 8))
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
-                            .frame(width: 12, height: 12)
+                            .frame(width: heatmapCell, height: heatmapCell)
                     }
                 }
 
-                // Weeks grid
-                ForEach(Array(calendarWeeks.enumerated()), id: \.offset) { _, week in
+                ForEach(Array(weeks.enumerated()), id: \.offset) { _, week in
                     VStack(spacing: 3) {
-                        ForEach(week, id: \.self) { date in
-                            let count = data[date] ?? 0
+                        ForEach(Array(week.enumerated()), id: \.offset) { _, date in
+                            let count = date.map { data[$0] ?? 0 } ?? 0
                             RoundedRectangle(cornerRadius: 2)
-                                .fill(heatColor(count: count))
-                                .frame(width: 12, height: 12)
-                                .help("\(count) tasks on \(date.formatted(.dateTime.month().day()))")
-                        }
-                        // Pad incomplete weeks
-                        ForEach(0..<(7 - week.count), id: \.self) { _ in
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(Color.clear)
-                                .frame(width: 12, height: 12)
+                                .fill(date == nil ? Color.clear : heatColor(count: count))
+                                .frame(width: heatmapCell, height: heatmapCell)
+                                .help(date.map { "\(count) tasks on \($0.formatted(.dateTime.month().day()))" } ?? "")
                         }
                     }
                 }
             }
+            // One spoken summary instead of 84 unlabeled squares.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Activity over the last 12 weeks")
+            .accessibilityValue("\(total) tasks on \(activeDays) days")
 
-            // Legend
             HStack(spacing: 4) {
                 Text("Less")
-                    .font(.system(size: 9))
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
                 ForEach([0, 1, 3, 5, 8], id: \.self) { count in
                     RoundedRectangle(cornerRadius: 2)
                         .fill(heatColor(count: count))
-                        .frame(width: 12, height: 12)
+                        .frame(width: heatmapCell, height: heatmapCell)
                 }
                 Text("More")
-                    .font(.system(size: 9))
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+            .accessibilityHidden(true)
         }
         .card()
     }
@@ -419,5 +422,29 @@ struct StatsView: View {
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity)
             .frame(height: 120)
+    }
+}
+
+/// The 12-week activity grid: columns are weeks starting on the calendar's
+/// first weekday, so the row labels are right on every day and in every locale.
+enum ActivityHeatmap {
+    /// Each week holds seven days in order; days after today are nil.
+    static func weeks(endingOn now: Date, count: Int = 12, calendar: Calendar) -> [[Date?]] {
+        let today = calendar.startOfDay(for: now)
+        guard let thisWeek = calendar.dateInterval(of: .weekOfYear, for: today)?.start,
+              let firstWeek = calendar.date(byAdding: .weekOfYear, value: -(count - 1), to: thisWeek) else { return [] }
+        return (0..<count).map { week in
+            (0..<7).map { day in
+                guard let date = calendar.date(byAdding: .day, value: week * 7 + day, to: firstWeek),
+                      date <= today else { return nil }
+                return date
+            }
+        }
+    }
+
+    static func weekdayLabels(calendar: Calendar) -> [String] {
+        let symbols = calendar.veryShortWeekdaySymbols
+        let first = calendar.firstWeekday - 1
+        return Array(symbols[first...] + symbols[..<first])
     }
 }

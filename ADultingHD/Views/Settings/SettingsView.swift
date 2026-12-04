@@ -276,21 +276,10 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Stats") {
-                LabeledContent("Tasks Completed", value: "\(dataStore.profile.totalTasksCompleted)")
-                LabeledContent("Total XP", value: "\(dataStore.profile.totalXP)")
-                LabeledContent("Level", value: "\(dataStore.profile.level) — \(dataStore.profile.levelTitle)")
-                LabeledContent("Active / Total Tasks", value: "\(dataStore.activeTasks.count) / \(dataStore.tasks.count)")
-                if let joinDate = dataStore.profile.joinDate as Date? {
-                    LabeledContent("Member Since") { Text(joinDate, style: .date) }
-                }
-            }
+            dataSection
 
-            Section("Task Management") {
-                NavigationLink { ManageTasksView() } label: {
-                    Label("Manage Active Tasks", systemImage: "checklist")
-                }
-                if storeManager.isPro {
+            if storeManager.isPro {
+                Section("Task Management") {
                     Toggle("Seasonal Task Suggestions", isOn: $showSeasonalSection)
                     Text("Show a dashboard card suggesting tasks for the current season.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -299,6 +288,39 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    /// Backup, restore, and reset live together in one place.
+    private var dataSection: some View {
+        Section("Data") {
+            if storeManager.isPro {
+                Button { exportData() } label: {
+                    Label(isExporting ? "Preparing Backup…" : "Export Backup", systemImage: "square.and.arrow.up")
+                }
+                .disabled(isExporting)
+                .accessibilityIdentifier("export-backup")
+                Button { showImportPicker = true } label: {
+                    Label("Import Backup", systemImage: "square.and.arrow.down")
+                }
+                if let importOutcome {
+                    Label(importOutcome.message, systemImage: importOutcome.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(importOutcome.isSuccess ? Theme.successGreen : Theme.warningRed)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Button { showProUpgrade = true } label: {
+                    Label("Backup & Restore (Pro)", systemImage: "crown.fill")
+                        .foregroundStyle(Theme.xpGold)
+                }
+            }
+            Button(role: .destructive) {
+                showResetConfirm = true
+            } label: {
+                Label("Reset All Data", systemImage: "trash")
+                    .foregroundStyle(Theme.warningRed)
+            }
+        }
     }
 
     // MARK: - Household Tab
@@ -311,14 +333,6 @@ struct SettingsView: View {
 
             Section("Current") {
                 LabeledContent("Active Household", value: dataStore.activeHousehold.name)
-            }
-
-            Section("Members") {
-                NavigationLink {
-                    HouseholdView()
-                } label: {
-                    Label("Members & Leaderboard", systemImage: "person.3.fill")
-                }
             }
 
             if storeManager.isPro {
@@ -392,9 +406,6 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Backup") {
-                    ProPromptCard(title: "Data Export & Import", icon: "square.and.arrow.up")
-                }
             }
 
         }
@@ -503,36 +514,6 @@ struct SettingsView: View {
                 }
                 Link(destination: Self.termsURL) {
                     Label("Terms of Use", systemImage: "doc.text")
-                }
-            }
-
-            Section("Data") {
-                if storeManager.isPro {
-                    Button { exportData() } label: {
-                        Label(isExporting ? "Preparing Backup…" : "Export Backup", systemImage: "square.and.arrow.up")
-                    }
-                    .disabled(isExporting)
-                    .accessibilityIdentifier("export-backup")
-                    Button { showImportPicker = true } label: {
-                        Label("Import Backup", systemImage: "square.and.arrow.down")
-                    }
-                    if let importOutcome {
-                        Label(importOutcome.message, systemImage: importOutcome.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(importOutcome.isSuccess ? Theme.successGreen : Theme.warningRed)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
-                    Button { showProUpgrade = true } label: {
-                        Label("Backup & Restore (Pro)", systemImage: "crown.fill")
-                            .foregroundStyle(Theme.xpGold)
-                    }
-                }
-                Button(role: .destructive) {
-                    showResetConfirm = true
-                } label: {
-                    Label("Reset All Data", systemImage: "trash")
-                        .foregroundStyle(Theme.warningRed)
                 }
             }
         }
@@ -694,28 +675,3 @@ private struct BackupShareSheet: UIViewControllerRepresentable {
 }
 #endif
 
-// MARK: - Manage Tasks View
-
-struct ManageTasksView: View {
-    @Environment(DataStore.self) private var dataStore
-
-    var body: some View {
-        List {
-            Section {
-                ForEach(dataStore.tasks.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { task in
-                    Toggle(isOn: Binding(
-                        get: { task.isActive },
-                        set: { _ in Task { await dataStore.toggleTask(task) } }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(task.name).font(.subheadline)
-                            Text("\(task.frequency.rawValue) · \(task.roomDisplayName) · \(task.estimatedMinutes)m")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-        }
-        .navigationTitle("Manage Tasks")
-    }
-}

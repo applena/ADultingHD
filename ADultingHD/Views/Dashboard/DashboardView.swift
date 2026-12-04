@@ -33,6 +33,9 @@ struct DashboardView: View {
     @State private var showProUpgrade = false
     @State private var selectedTask: HouseholdTask?
     @State private var selectedRoom: String?
+    @State private var showAllDue = false
+    @State private var showOnlyMine = false
+    private static let collapsedDueCount = 10
 
     private var seasonalSectionVisible: Bool { storeManager.isPro && showSeasonalSection }
 
@@ -67,11 +70,7 @@ struct DashboardView: View {
             Theme.onboardingTwilightBackground
                 .ignoresSafeArea()
             ScrollView {
-                #if os(macOS)
-                macOSLayout
-                #else
-                iOSLayout
-                #endif
+                homeContent
             }
             .rootTabScrollClearance()
         }
@@ -95,42 +94,38 @@ struct DashboardView: View {
         }
     }
 
-    // MARK: - Layouts
+    // MARK: - Layout
 
-    #if os(iOS)
-    private var iOSLayout: some View {
+    private var homeContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             homeHeader
             householdMembersIndicator
             progressCard
-            questFilterRow
-            homeQuestList
+            questSection
             addTaskButton
             completedTasksSection
             tipBanner
             if seasonalSectionVisible { seasonalSection }
         }
-        .padding()
-    }
-    #endif
-
-    #if os(macOS)
-    private var macOSLayout: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            homeHeader
-            householdMembersIndicator
-            progressCard
-            questFilterRow
-            homeQuestList
-            addTaskButton
-            completedTasksSection
-            tipBanner
-            if seasonalSectionVisible { seasonalSection }
-        }
+        #if os(macOS)
         .frame(maxWidth: 680)
         .padding(20)
+        #else
+        .padding()
+        #endif
     }
-    #endif
+
+    /// Reads the due and anytime lists once per render; both are derived
+    /// from every task's next occurrence.
+    @ViewBuilder
+    private var questSection: some View {
+        let due = dataStore.dueTasks
+        let anytime = dataStore.anytimeTasks
+        // Chips come from the tasks Home actually lists, so every chip
+        // leads to at least one task.
+        questFilterRow(rooms: HouseholdTask.distinctRooms((due + anytime).map(\.room)))
+        homeQuestList(due: applyingHomeFilters(due), anytime: applyingHomeFilters(anytime))
+    }
 
     private var homeHeader: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -187,24 +182,36 @@ struct DashboardView: View {
         .background(Theme.twilightSurface, in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private var availableRooms: [String] {
-        HouseholdTask.distinctRooms(dataStore.activeTasks.map(\.room))
-    }
-
-    private var filteredDueTasks: [HouseholdTask] {
-        guard let selectedRoom else { return dataStore.dueTasks }
-        return dataStore.dueTasks.filter {
-            HouseholdTask.roomIdentity($0.room) == HouseholdTask.roomIdentity(selectedRoom)
+    /// The Mine/Everyone and room filters.
+    private func applyingHomeFilters(_ tasks: [HouseholdTask]) -> [HouseholdTask] {
+        var tasks = tasks
+        if showOnlyMine && dataStore.hasMultipleAssignees {
+            // "Mine" includes unassigned chores anyone can pick up.
+            let me = dataStore.profile.id
+            tasks = tasks.filter { $0.matches(.mine, currentProfileId: me) || $0.matches(.unassigned, currentProfileId: me) }
         }
+        guard let selectedRoom else { return tasks }
+        return tasks.filter { HouseholdTask.roomIdentity($0.room) == HouseholdTask.roomIdentity(selectedRoom) }
     }
 
-    private var questFilterRow: some View {
+    private func questFilterRow(rooms: [String]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Today’s quests").font(.title3.weight(.bold))
+            HStack {
+                Text("Today’s quests").font(.title3.weight(.bold))
+                Spacer()
+                if dataStore.hasMultipleAssignees {
+                    Picker("Show", selection: $showOnlyMine) {
+                        Text("Everyone").tag(false)
+                        Text("Mine").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     roomFilterChip("All", room: nil, icon: "square.grid.2x2.fill")
-                    ForEach(availableRooms, id: \.self) { room in
+                    ForEach(rooms, id: \.self) { room in
                         roomFilterChip(room, room: room, icon: TaskCategory.legacyFallback(for: room).icon)
                     }
                 }
@@ -221,6 +228,7 @@ struct DashboardView: View {
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 11)
                 .padding(.vertical, 8)
+                .frame(minHeight: 44)
                 .foregroundStyle(selected ? Theme.adventureBlue : Theme.cream.opacity(0.86))
                 .background(selected ? Theme.cream : Theme.twilightSurface, in: Capsule())
         }
@@ -228,17 +236,37 @@ struct DashboardView: View {
     }
 
     @ViewBuilder
-    private var homeQuestList: some View {
+    private func homeQuestList(due: [HouseholdTask], anytime: [HouseholdTask]) -> some View {
         if dataStore.tasks.isEmpty {
             emptyTasksContent
                 .twilightPanel()
-        } else if filteredDueTasks.isEmpty {
-            caughtUpContent
-                .twilightPanel()
         } else {
-            VStack(spacing: 9) {
-                ForEach(filteredDueTasks.prefix(10)) { task in
-                    HomeQuestRow(task: task) { selectedTask = task }
+            if due.isEmpty {
+                caughtUpContent
+                    .twilightPanel()
+            } else {
+                let hiddenCount = showAllDue ? 0 : max(0, due.count - Self.collapsedDueCount)
+                VStack(spacing: 9) {
+                    ForEach(due.prefix(due.count - hiddenCount)) { task in
+                        HomeQuestRow(task: task) { selectedTask = task }
+                    }
+                    if hiddenCount > 0 {
+                        Button("Show \(hiddenCount) more") {
+                            withAnimation { showAllDue = true }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            if !anytime.isEmpty {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("Anytime").font(.headline)
+                        .padding(.top, 4)
+                    ForEach(anytime) { task in
+                        HomeQuestRow(task: task) { selectedTask = task }
+                    }
                 }
             }
         }
@@ -378,50 +406,6 @@ struct DashboardView: View {
 
     // MARK: - Today's Tasks
 
-    /// Everything currently due, always under one clearly-labeled card —
-    /// the "very clear Today's Tasks section" from issue #16. Checking a
-    /// task off here (`DueTaskRow`) advances its next occurrence past
-    /// today, so it naturally drops out of this list and reappears in
-    /// `completedTasksSection` below without any extra bookkeeping.
-    private var todaysTasksSection: some View {
-        let dueTasks = dataStore.dueTasks
-        let overdueCount = dataStore.overdueTasks.count
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("Today's Tasks", systemImage: "checklist")
-                    .font(.headline)
-                Spacer()
-                if overdueCount > 0 {
-                    Text("\(overdueCount) overdue")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.coral)
-                }
-                if !dueTasks.isEmpty {
-                    Text("\(dueTasks.count)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if dataStore.tasks.isEmpty {
-                emptyTasksContent
-            } else if dueTasks.isEmpty {
-                caughtUpContent
-            } else {
-                ForEach(dueTasks.prefix(10)) { task in
-                    DueTaskRow(task: task) { selectedTask = task }
-                }
-                if dueTasks.count > 10 {
-                    Text("+ \(dueTasks.count - 10) more...")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 4)
-                }
-            }
-        }
-        .twilightCard()
-    }
-
     private var emptyTasksContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Start with a few recommended quests, or make one that fits your home exactly.")
@@ -550,8 +534,11 @@ struct DashboardView: View {
                             } label: {
                                 Image(systemName: "plus.circle.fill")
                                     .foregroundStyle(Theme.onTwilightAccent)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Add \(suggestion.name)")
                         }
                         .padding(.vertical, 2)
                     }
@@ -570,48 +557,62 @@ struct DashboardView: View {
 private struct HomeQuestRow: View {
     @Environment(DataStore.self) private var dataStore
     let task: HouseholdTask
-    let onEdit: () -> Void
-    @State private var isCompleting = false
+    let onSelect: () -> Void
+    @State private var taskToDelete: HouseholdTask?
+
+    private var assigneeName: String? {
+        guard dataStore.hasMultipleAssignees else { return nil }
+        return dataStore.member(id: task.defaultAssigneeId).map(dataStore.displayName(of:))
+    }
 
     var body: some View {
         let color = Theme.roomColor(task.room)
+        let status = task.dueStatus()
         HStack(spacing: 12) {
-            Image(systemName: task.category.icon)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(color)
-                .frame(width: 34, height: 34)
-                .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 9))
+            // Only the leading content opens the task, so taps on the
+            // checkmark and menu never also navigate.
+            HStack(spacing: 12) {
+                Image(systemName: task.category.icon)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(color)
+                    .frame(width: 34, height: 34)
+                    .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 9))
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(task.name).font(.subheadline.weight(.semibold))
-                Text(task.room ?? "Whole home")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(task.name).font(.subheadline.weight(.semibold))
+                    HStack(spacing: 6) {
+                        if status.isOverdue {
+                            Text("\(status.daysOverdue)d overdue")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.coral)
+                        }
+                        Text(task.room ?? "Whole home")
+                        Text("+\(task.xpReward) XP")
+                        if let assigneeName {
+                            Label(assigneeName, systemImage: "person.fill")
+                        }
+                    }
                     .font(.caption)
                     .foregroundStyle(Theme.cream.opacity(0.58))
-            }
-
-            Spacer()
-
-            Button {
-                guard !isCompleting else { return }
-                isCompleting = true
-                Task {
-                    await dataStore.completeTask(task)
-                    isCompleting = false
                 }
-            } label: {
-                Image(systemName: "checkmark.circle")
-                    .font(.title3)
-                    .foregroundStyle(Theme.onTwilightSuccess)
-                    .frame(width: 36, height: 36)
+
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.plain)
-            .disabled(isCompleting)
-            .accessibilityLabel("Mark complete")
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onSelect)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("Opens task details")
+            .accessibilityAction { onSelect() }
+
+            CompleteTaskButton(task: task, tint: Theme.onTwilightSuccess, size: 36)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Mark complete")
 
             Menu {
-                Button("Edit task", systemImage: "pencil", action: onEdit)
+                Button("View details", systemImage: "info.circle", action: onSelect)
                 Button("Delete task", systemImage: "trash", role: .destructive) {
-                    Task { await dataStore.deleteTask(task) }
+                    taskToDelete = task
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -628,87 +629,7 @@ private struct HomeQuestRow: View {
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(Theme.cream.opacity(0.08))
         }
-    }
-}
-
-// MARK: - Due Task Row
-
-struct DueTaskRow: View {
-    @Environment(DataStore.self) private var dataStore
-    let task: HouseholdTask
-    /// Opens the task's detail/edit view. Kept separate from the checkmark
-    /// button below so tapping to complete a task and tapping to edit it
-    /// don't fight over the same gesture.
-    let onSelect: () -> Void
-    /// Guards against a double-tap completing the same task twice before
-    /// `completeTask` finishes and the row leaves Today's Tasks — completion
-    /// isn't idempotent (each call records a new `TaskCompletion` and grants
-    /// XP/coins again), unlike the Completed Tasks row's undo button, which
-    /// a repeat tap safely no-ops.
-    @State private var isCompleting = false
-
-    var body: some View {
-        let status = task.dueStatus()
-        HStack(spacing: 10) {
-            Capsule()
-                .fill(status.isOverdue ? Theme.coral : Theme.hearthGold)
-                .frame(width: 4)
-
-            // Tap target for opening the task's detail/edit view is scoped to
-            // just this leading content, not the whole row — an ancestor
-            // .onTapGesture spanning the trailing checkmark Button below is
-            // not guaranteed mutually exclusive with the Button's own tap
-            // recognizer, so both could fire from a single tap on the button.
-            HStack(spacing: 10) {
-                Image(systemName: task.category.icon)
-                    .foregroundStyle(Theme.roomColor(task.room))
-                    .frame(width: 24)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(task.name)
-                        .font(.subheadline.weight(.medium))
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 6) {
-                        if status.isOverdue {
-                            Text("\(status.daysOverdue)d overdue")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Theme.coral)
-                        } else {
-                            Text("\(task.estimatedMinutes)m")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Text("+\(task.xpReward) XP")
-                            .font(.caption.bold())
-                            .foregroundStyle(Theme.hearthGold)
-                    }
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onSelect)
-            .accessibilityElement(children: .combine)
-            .accessibilityAction { onSelect() }
-
-            Spacer()
-
-            Button {
-                guard !isCompleting else { return }
-                isCompleting = true
-                Task {
-                    await dataStore.completeTask(task)
-                    isCompleting = false
-                }
-            } label: {
-                Image(systemName: "checkmark.circle")
-                    .font(.title3)
-                    .foregroundStyle(Theme.onTwilightSuccess)
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .disabled(isCompleting)
-            .accessibilityLabel("Mark complete")
-        }
-        .padding(.vertical, 4)
+        .confirmDeleteTask($taskToDelete)
     }
 }
 
@@ -731,6 +652,7 @@ struct CompletedTaskRow: View {
                     Text(completion.completedAt, style: .time)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                    CompletedByLabel(completion: completion)
                 }
             }
 
@@ -855,11 +777,8 @@ struct CompleteTaskSheet: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        Task {
-                            await dataStore.completeTask(task, notes: notes.isEmpty ? nil : notes)
-                            dismiss()
-                        }
+                    CompleteTaskButton(task: task, notes: notes.isEmpty ? nil : notes, onCompleted: { dismiss() }) {
+                        Text("Done")
                     }
                 }
             }

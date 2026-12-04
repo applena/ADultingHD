@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @Environment(DataStore.self) private var dataStore
     @AppStorage(PrefKey.hasCompletedOnboarding) private var hasCompletedOnboarding = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -46,7 +47,7 @@ struct ContentView: View {
         Group {
             if !hasCompletedOnboarding {
                 WelcomeView {
-                    withAnimation(.spring(response: 0.5)) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.5)) {
                         hasCompletedOnboarding = true
                     }
                 }
@@ -58,9 +59,7 @@ struct ContentView: View {
                     IOSContentView()
                     #endif
                 }
-                .celebrationOverlay(type: dataStore.celebrationType, onDismiss: {
-                    dataStore.celebrationType = nil
-                })
+                .celebrationOverlay(announces: true)
             }
         }
         .sheet(item: Binding(

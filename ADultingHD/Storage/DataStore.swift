@@ -50,7 +50,14 @@ final class DataStore {
         schemaVersion: HouseholdIndex.currentSchemaVersion
     )
 
-    var celebrationType: CelebrationOverlay.CelebrationType?
+    /// Pending celebrations, shown one at a time in order.
+    var celebrationQueue: [Celebration] = []
+    var currentCelebration: Celebration? { celebrationQueue.first }
+
+    func dismissCelebration(_ id: Celebration.ID) {
+        celebrationQueue.removeAll { $0.id == id }
+    }
+
     var householdActivityFeed: [HouseholdActivity] = []
 
     /// Set after joining a shared household when the current profile's display
@@ -187,6 +194,12 @@ final class DataStore {
     /// since sorting is purely by occurrence date ascending.
     var dueTasks: [HouseholdTask] { sortedDueTasksWithOccurrence.map(\.task) }
 
+    /// Active tasks with no schedule that haven't been done yet. Shown on
+    /// Home so a name-only task is visible, but never counted as due.
+    var anytimeTasks: [HouseholdTask] {
+        tasks.filter(\.isAnytime).sorted { $0.createdAt > $1.createdAt }
+    }
+
     /// The subset of `dueTasks` whose occurrence has actually passed —
     /// carried-forward misses, not merely due today. Surfaced in the task
     /// list, Schedule, and dashboard so carry-forward is visible, not just
@@ -197,12 +210,17 @@ final class DataStore {
             .map(\.task)
     }
 
-    var todayCompletions: [TaskCompletion] {
+    /// Every member's completions in the active household (legacy
+    /// completions without a household count when their task is here).
+    var activeHouseholdCompletions: [TaskCompletion] {
         let taskIDs = Set(tasks.map(\.id))
         return completions.filter {
-            Calendar.current.isDateInToday($0.completedAt)
-                && ($0.householdId == activeHouseholdId || ($0.householdId == nil && taskIDs.contains($0.taskId)))
+            $0.householdId == activeHouseholdId || ($0.householdId == nil && taskIDs.contains($0.taskId))
         }
+    }
+
+    var todayCompletions: [TaskCompletion] {
+        activeHouseholdCompletions.filter { Calendar.current.isDateInToday($0.completedAt) }
     }
 
     var todayXP: Int {
@@ -211,11 +229,11 @@ final class DataStore {
     }
 
     private var personalCompletions: [TaskCompletion] {
-        completions.filter { $0.profileId == nil || $0.profileId == profile.id }
+        completions.filter { $0.isBy(profile.id) }
     }
 
     func canUndoCompletion(_ completion: TaskCompletion) -> Bool {
-        (completion.profileId == nil || completion.profileId == profile.id)
+        completion.isBy(profile.id)
             && (completion.householdId == nil || completion.householdId == activeHouseholdId)
             && Calendar.current.isDateInToday(completion.completedAt)
     }
@@ -264,6 +282,23 @@ final class DataStore {
     /// source of truth for gating assignee pickers/filters, since solo
     /// households have only one possible assignee.
     var hasMultipleAssignees: Bool { householdProfiles.count > 1 }
+
+    /// Who recorded a completion. Legacy completions without a profile are
+    /// the device user's own.
+    func completer(of completion: TaskCompletion) -> UserProfile? {
+        member(id: completion.profileId ?? profile.id)
+    }
+
+    /// The device user or a household member with this id.
+    func member(id: UUID?) -> UserProfile? {
+        guard let id else { return nil }
+        return id == profile.id ? profile : householdProfiles.first { $0.id == id }
+    }
+
+    /// "You" for the device user, otherwise the member's name.
+    func displayName(of member: UserProfile) -> String {
+        member.id == profile.id ? "You" : member.name
+    }
 
     var leaderboard: [UserProfile] {
         householdProfiles.sorted { $0.totalXP > $1.totalXP }
@@ -552,8 +587,24 @@ final class DataStore {
     func completeTask(_ task: HouseholdTask, notes: String? = nil) async {
         let expectedHouseholdID = activeHouseholdId
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
-            guard let currentTask = tasks.first(where: { $0.id == task.id }) else { return }
+            guard let currentTask = tasks.first(where: { $0.id == task.id }),
+                  !Self.isDuplicateCompletion(of: task.id, by: profile.id, at: Date(), in: completions) else { return }
             await completeTaskWhileSerialized(currentTask, notes: notes)
+        }
+    }
+
+    /// Completion is not idempotent (each one records XP and coins), so a
+    /// second completion of the same task by the same person within this
+    /// window is treated as a double tap, whichever screen it came from.
+    static let duplicateCompletionWindow: TimeInterval = 2
+
+    static func isDuplicateCompletion(
+        of taskID: UUID, by profileID: UUID, at date: Date, in completions: [TaskCompletion]
+    ) -> Bool {
+        completions.contains {
+            $0.taskId == taskID
+                && $0.isBy(profileID)
+                && abs(date.timeIntervalSince($0.completedAt)) < duplicateCompletionWindow
         }
     }
 
@@ -581,7 +632,9 @@ final class DataStore {
             // common case where the assignee is the one completing it.
             profileId: profile.id,
             householdId: activeHouseholdId,
-            oneTimeDueDate: task.frequency == .unscheduled ? task.scheduledOverrideDate : nil
+            // Any one-time date or reschedule this completion clears, so undo
+            // can put the task back where it was.
+            oneTimeDueDate: task.scheduledOverrideDate
         )
 
         completions.insert(completion, at: 0)
@@ -618,26 +671,23 @@ final class DataStore {
         refreshStreakState()
         checkAchievements()
 
-        // Trigger celebrations
-        let newLevel = profile.level
-        if newLevel > previousLevel {
-            celebrationType = .levelUp(newLevel)
-
-            FeedbackManager.levelUp()
-        } else if profile.unlockedAchievements.count > previousAchievements.count {
-            let newId = profile.unlockedAchievements.first { !previousAchievements.contains($0) }
-            let name = allAchievements.first { $0.id == newId }?.name ?? "Achievement"
-            celebrationType = .achievement(name)
-
-            FeedbackManager.achievementUnlocked()
-        } else if [3, 7, 14, 30, 100].contains(profile.currentStreak) {
-            celebrationType = .streakMilestone(profile.currentStreak)
-
-            FeedbackManager.streakMilestone()
-        } else {
-            celebrationType = .taskComplete
-
-            FeedbackManager.taskCompleted()
+        // Celebrate: the XP toast first, then any bigger moment it caused.
+        let newAchievementName = profile.unlockedAchievements
+            .first { !previousAchievements.contains($0) }
+            .map { id in allAchievements.first { $0.id == id }?.name ?? "Achievement" }
+        let types = CelebrationType.sequence(
+            xpGained: xpEarned + streakBonus,
+            previousLevel: previousLevel,
+            newLevel: profile.level,
+            newAchievementName: newAchievementName,
+            streak: profile.currentStreak
+        )
+        celebrationQueue.append(contentsOf: types.map { Celebration(type: $0) })
+        switch types.last {
+        case .levelUp: FeedbackManager.levelUp()
+        case .achievement: FeedbackManager.achievementUnlocked()
+        case .streakMilestone: FeedbackManager.streakMilestone()
+        default: FeedbackManager.taskCompleted()
         }
 
         await saveCurrentWorkspaceWhileSerialized()
@@ -687,8 +737,7 @@ final class DataStore {
             let lastRemaining = completions.lazy.filter { $0.taskId == completion.taskId }.map(\.completedAt).max()
             tasks[taskIdx].lastCompleted = lastRemaining
             let hasLaterCompletion = lastRemaining.map { $0 > completion.completedAt } ?? false
-            if tasks[taskIdx].frequency == .unscheduled,
-               tasks[taskIdx].scheduledOverrideDate == nil,
+            if tasks[taskIdx].scheduledOverrideDate == nil,
                !hasLaterCompletion,
                let oneTimeDueDate = completion.oneTimeDueDate {
                 tasks[taskIdx].scheduledOverrideDate = oneTimeDueDate
@@ -952,12 +1001,17 @@ final class DataStore {
     /// reminder sync) rather than a heavier one-off, and `RecurrenceRule`
     /// excludes `scheduledOverrideDate` so this can't spuriously trigger the
     /// never-completed-task `createdAt` reset meant for real schedule edits.
-    func rescheduleTask(_ task: HouseholdTask, to date: Date, on referenceDate: Date = Date(), calendar: Calendar = .current) async {
+    /// Returns false when the move was refused (a past day, or the task is
+    /// gone), so callers can show the real result.
+    @discardableResult
+    func rescheduleTask(_ task: HouseholdTask, to date: Date, on referenceDate: Date = Date(), calendar: Calendar = .current) async -> Bool {
         let expectedHouseholdID = activeHouseholdId
+        var moved = false
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
             guard let currentTask = tasks.first(where: { $0.id == task.id }) else { return }
-            await rescheduleTaskWhileSerialized(currentTask, to: date, on: referenceDate, calendar: calendar)
+            moved = await rescheduleTaskWhileSerialized(currentTask, to: date, on: referenceDate, calendar: calendar)
         }
+        return moved
     }
 
     private func rescheduleTaskWhileSerialized(
@@ -965,18 +1019,22 @@ final class DataStore {
         to date: Date,
         on referenceDate: Date,
         calendar: Calendar
-    ) async {
+    ) async -> Bool {
         let today = calendar.startOfDay(for: referenceDate)
         let targetDay = calendar.startOfDay(for: date)
-        guard targetDay >= today, let currentOccurrence = task.nextOccurrence(calendar: calendar) else { return }
+        guard targetDay >= today else { return false }
 
-        let isAlreadyShownOnTargetDay = calendar.isDate(currentOccurrence, inSameDayAs: targetDay)
-            || (calendar.isDate(targetDay, inSameDayAs: today) && Recurrence.isDue(occurrence: currentOccurrence, on: today, calendar: calendar))
-        guard !isAlreadyShownOnTargetDay else { return }
+        // Already shown there: nothing to change, but the task is where asked.
+        if let currentOccurrence = task.nextOccurrence(calendar: calendar),
+           calendar.isDate(currentOccurrence, inSameDayAs: targetDay)
+            || (calendar.isDate(targetDay, inSameDayAs: today) && Recurrence.isDue(occurrence: currentOccurrence, on: today, calendar: calendar)) {
+            return true
+        }
 
         var updated = task
         updated.scheduledOverrideDate = targetDay
         await updateTaskWhileSerialized(updated)
+        return true
     }
 
     /// Save exactly the catalog and custom tasks the user selected during
@@ -1307,7 +1365,7 @@ final class DataStore {
             tasks = loadedTasks
             supplyStock = loadedStock
             householdActivityFeed = []
-            celebrationType = nil
+            celebrationQueue = []
             detectNameClashInJoinedHouseholds()
             updateWidgetData()
         }
@@ -2364,7 +2422,7 @@ final class DataStore {
         tasks = preparedTasks
         supplyStock = preparedStock
         householdActivityFeed = []
-        celebrationType = nil
+        celebrationQueue = []
         updateWidgetData()
         if let removedBootstrap { await store.deleteHouseholdDirectory(removedBootstrap.id) }
         return JoinedHouseholdRegistration(joined: joined, removedBootstrap: removedBootstrap)

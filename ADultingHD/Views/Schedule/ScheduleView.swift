@@ -11,6 +11,7 @@ struct ScheduleView: View {
     /// any card. Shared by both `iOSLayout` and `macOSLayout` since they
     /// both render day cards through the same `weekDayCard`.
     @State private var dropTargetDate: Date?
+    @State private var taskToReschedule: HouseholdTask?
 
     private var calendar: Calendar { Calendar.current }
 
@@ -66,6 +67,9 @@ struct ScheduleView: View {
         .sheet(isPresented: $showPowerHour) {
             PowerHourView(tasks: todayTasks)
         }
+        .sheet(item: $taskToReschedule) { task in
+            RescheduleDateSheet(task: task)
+        }
     }
 
     private var dueSummaryChip: some View {
@@ -94,9 +98,7 @@ struct ScheduleView: View {
         VStack(spacing: Theme.sectionSpacing) {
             scheduleHeader(todayTasks: todayTasks, dueCount: dueCount)
 
-            DatePicker("Week starting", selection: $selectedDate, displayedComponents: .date)
-                .datePickerStyle(.graphical)
-                .card()
+            weekStrip
 
             if dueCount > 0 {
                 dueSummaryChip
@@ -115,6 +117,38 @@ struct ScheduleView: View {
             }
         }
         .padding()
+    }
+
+    /// A one-line week picker: step a week at a time, jump to a date, or
+    /// return to today, without a month calendar pushing the list down.
+    private var weekStrip: some View {
+        HStack(spacing: 4) {
+            Button { shiftWeek(by: -1) } label: {
+                Image(systemName: "chevron.left").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Previous Week")
+
+            DatePicker("Week starting", selection: $selectedDate, displayedComponents: .date)
+                .datePickerStyle(.compact)
+                .labelsHidden()
+
+            Spacer(minLength: 0)
+
+            if !calendar.isDateInToday(selectedDate) {
+                Button("Today") { selectedDate = Date() }
+                    .font(.subheadline.weight(.semibold))
+            }
+
+            Button { shiftWeek(by: 1) } label: {
+                Image(systemName: "chevron.right").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Next Week")
+        }
+        .card()
+    }
+
+    private func shiftWeek(by weeks: Int) {
+        selectedDate = calendar.date(byAdding: .day, value: 7 * weeks, to: selectedDate) ?? selectedDate
     }
 
     #if os(macOS)
@@ -308,14 +342,13 @@ struct ScheduleView: View {
 
     private func todayTaskRow(_ task: HouseholdTask) -> some View {
         HStack(spacing: 10) {
-            Button {
-                Task { await dataStore.completeTask(task) }
-            } label: {
+            CompleteTaskButton(task: task) {
                 Image(systemName: "circle")
                     .foregroundStyle(.secondary)
                     .imageScale(.small)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Complete \(task.name)")
 
             Text(task.name)
                 .font(.subheadline)
@@ -332,9 +365,32 @@ struct ScheduleView: View {
                 .foregroundStyle(.tertiary)
         }
         .padding(.vertical, 3)
+        .contextMenu {
+            if task.frequency != .daily {
+                RescheduleMenuItems(task: task) { taskToReschedule = task }
+            }
+        }
     }
 
+    /// Today's tasks are listed in the Today card above, so today's day
+    /// card stays (as a drop target) without repeating them. Past days
+    /// refuse drops: a move there would be refused anyway.
     private func weekDayCard(date: Date, tasks: [HouseholdTask]) -> some View {
+        let acceptsDrops = date >= calendar.startOfDay(for: Date())
+        return weekDayCardContent(date: date, tasks: tasks, acceptsDrops: acceptsDrops, listsTasks: !calendar.isDateInToday(date))
+            .dropDestination(for: String.self) { items, _ in
+                guard acceptsDrops,
+                      let idString = items.first,
+                      let taskId = UUID(uuidString: idString),
+                      let task = dataStore.tasks.first(where: { $0.id == taskId }) else { return false }
+                Task { await dataStore.rescheduleTask(task, to: date) }
+                return true
+            } isTargeted: { isTargeted in
+                dropTargetDate = isTargeted && acceptsDrops ? date : nil
+            }
+    }
+
+    private func weekDayCardContent(date: Date, tasks: [HouseholdTask], acceptsDrops: Bool, listsTasks: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(date, format: .dateTime.weekday(.wide).month().day())
@@ -354,12 +410,16 @@ struct ScheduleView: View {
             }
 
             if tasks.isEmpty {
-                Text("Nothing scheduled — drop a task here to move it")
+                Text(acceptsDrops ? "Nothing scheduled — drop a task here to move it" : "Nothing scheduled")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            } else if !listsTasks {
+                Text("Listed in Today's Tasks above")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
 
-            ForEach(tasks) { task in
+            ForEach(listsTasks ? tasks : []) { task in
                 let status = task.dueStatus()
                 // Daily tasks are "due" every day by design, so dragging one
                 // to another day wouldn't have a distinct effect — only
@@ -391,12 +451,20 @@ struct ScheduleView: View {
                 }
                 if isReschedulable {
                     row.draggable(task.id.uuidString)
+                        .contextMenu {
+                            RescheduleMenuItems(task: task) { taskToReschedule = task }
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAction(named: "Move to Tomorrow") {
+                            Task { await dataStore.rescheduleTask(task, to: .tomorrow) }
+                        }
+                        .accessibilityAction(named: "Move to a Date") { taskToReschedule = task }
                 } else {
                     row
                 }
             }
 
-            if !tasks.isEmpty {
+            if listsTasks && !tasks.isEmpty {
                 let totalMinutes = tasks.totalMinutes
                 let totalXP = tasks.totalXP
                 HStack {
@@ -417,15 +485,6 @@ struct ScheduleView: View {
                 RoundedRectangle(cornerRadius: Theme.cornerRadius)
                     .strokeBorder(Theme.accent, lineWidth: 2)
             }
-        }
-        .dropDestination(for: String.self) { items, _ in
-            guard let idString = items.first,
-                  let taskId = UUID(uuidString: idString),
-                  let task = dataStore.tasks.first(where: { $0.id == taskId }) else { return false }
-            Task { await dataStore.rescheduleTask(task, to: date) }
-            return true
-        } isTargeted: { isTargeted in
-            dropTargetDate = isTargeted ? date : nil
         }
     }
 }
@@ -495,6 +554,8 @@ struct PowerHourView: View {
                 }
             }
         }
+        // The sheet covers the root overlay; celebrate here too.
+        .celebrationOverlay()
     }
 
     private var progressHeader: some View {

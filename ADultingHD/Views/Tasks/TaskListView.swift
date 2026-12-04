@@ -22,7 +22,8 @@ struct TaskListView: View {
     @State private var showAddCustom = false
     @State private var showProUpgrade = false
     @State private var showDuplicateReview = false
-    @State private var duplicateToDelete: HouseholdTask?
+    @State private var taskToDelete: HouseholdTask?
+    @State private var showDoneTasks = false
 
     init(initialTab: TaskTab = .myTasks, initialRoom: String? = nil) {
         _selectedTab = State(initialValue: initialTab)
@@ -164,7 +165,9 @@ struct TaskListView: View {
     private var myTasksList: some View {
         List {
             roomFilter
-            assigneeFilterRow
+            if dataStore.hasMultipleAssignees {
+                assigneeFilterRow
+            }
 
             if !TaskDuplicates.groups(in: dataStore.tasks).isEmpty {
                 Section {
@@ -182,7 +185,12 @@ struct TaskListView: View {
                 } description: {
                     Text(dataStore.tasks.isEmpty ? "Browse the catalog to add tasks to your household." : "Try another assignee, room, or search.")
                 } actions: {
-                    if !dataStore.tasks.isEmpty {
+                    if dataStore.tasks.isEmpty {
+                        Button("Add a Task") {
+                            if canCreateCustomTask { showAddCustom = true } else { showProUpgrade = true }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else {
                         Button("Clear Filters") {
                             assigneeFilter = .all
                             selectedRoom = nil
@@ -192,12 +200,26 @@ struct TaskListView: View {
                 }
             }
 
+            let tasks = filteredTasks
             Section {
-                ForEach(filteredTasks) { task in
+                ForEach(tasks.filter { !$0.isDoneOneTime }) { task in
                     TaskRow(task: task)
+                        .taskRowActions(task) { taskToDelete = task }
+                }
+            }
+            let doneTasks = tasks.filter(\.isDoneOneTime)
+            if !doneTasks.isEmpty {
+                Section {
+                    DisclosureGroup("Done (\(doneTasks.count))", isExpanded: $showDoneTasks) {
+                        ForEach(doneTasks) { task in
+                            TaskRow(task: task)
+                                .taskRowActions(task) { taskToDelete = task }
+                        }
+                    }
                 }
             }
         }
+        .confirmDeleteTask($taskToDelete)
         #if os(macOS)
         .listStyle(.inset)
         #endif
@@ -219,7 +241,7 @@ struct TaskListView: View {
                                 }
                                 Spacer()
                                 Button("Remove", role: .destructive) {
-                                    duplicateToDelete = task
+                                    taskToDelete = task
                                 }
                                 .buttonStyle(.borderless)
                             }
@@ -233,21 +255,7 @@ struct TaskListView: View {
                     Button("Done") { showDuplicateReview = false }
                 }
             }
-            .confirmationDialog(
-                "Remove duplicate chore?",
-                isPresented: Binding(
-                    get: { duplicateToDelete != nil },
-                    set: { if !$0 { duplicateToDelete = nil } }
-                ),
-                presenting: duplicateToDelete
-            ) { task in
-                Button("Remove \(task.name)", role: .destructive) {
-                    Task { await dataStore.deleteTask(task) }
-                    duplicateToDelete = nil
-                }
-            } message: { _ in
-                Text("This removes this copy from the household. Past completions remain in your history.")
-            }
+            .confirmDeleteTask($taskToDelete)
         }
     }
 
@@ -398,7 +406,9 @@ struct TaskListView: View {
         Picker("Assignee", selection: $assigneeFilter) {
             Text("All").tag(AssigneeFilter.all)
             Text("Mine").tag(AssigneeFilter.mine)
-            ForEach(dataStore.householdProfiles.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { member in
+            ForEach(dataStore.householdProfiles
+                .filter { $0.id != dataStore.profile.id }
+                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { member in
                 Text(member.name).tag(AssigneeFilter.member(member.id))
             }
             Text("Unassigned").tag(AssigneeFilter.unassigned)
@@ -412,28 +422,49 @@ struct TaskListView: View {
 
 struct TaskRow: View {
     @Environment(DataStore.self) private var dataStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let task: HouseholdTask
 
+    private var metadataLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 8))
+    }
+
     private var assigneeName: String {
-        if task.isPersonal || task.defaultAssigneeId == dataStore.profile.id { return dataStore.profile.name }
-        return dataStore.householdProfiles.first { $0.id == task.defaultAssigneeId }?.name ?? "Unassigned"
+        if task.isPersonal { return dataStore.profile.name }
+        return dataStore.member(id: task.defaultAssigneeId)?.name ?? "Unassigned"
+    }
+
+    private var rowStatusText: String {
+        if !task.isActive { return "Paused" }
+        if task.isDoneOneTime, let done = task.lastCompleted {
+            return "Done \(done.formatted(.relative(presentation: .named)))"
+        }
+        return task.frequency.rawValue
     }
 
     var body: some View {
         let status = task.dueStatus()
         HStack(spacing: 8) {
-            Button {
-                Task { await dataStore.toggleTask(task) }
-            } label: {
-                Image(systemName: task.isActive ? "checkmark.circle.fill" : "pause.circle")
+            if task.isDoneOneTime {
+                Image(systemName: "checkmark.circle.fill")
                     .font(.title3)
-                    .foregroundStyle(task.isActive ? Theme.successGreen : .secondary)
+                    .foregroundStyle(Theme.successGreen)
                     .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    .accessibilityLabel("Done")
+            } else if task.isActive {
+                CompleteTaskButton(task: task)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Complete \(task.name)")
+            } else {
+                // Paused: resumed from the row's swipe/context menu or detail.
+                Image(systemName: "pause.circle")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
+                    .accessibilityLabel("Paused")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(task.isActive ? "Pause \(task.name)" : "Restore \(task.name)")
-            .accessibilityValue(task.isActive ? "Active" : "Paused")
 
             NavigationLink(value: TaskNavDestination.detail(task)) {
                 HStack(spacing: 10) {
@@ -458,8 +489,9 @@ struct TaskRow: View {
                             }
                         }
 
-                        HStack(spacing: 8) {
-                            Text(task.isActive ? task.frequency.rawValue : "Paused")
+                        // Stacks at accessibility sizes so nothing truncates.
+                        metadataLayout {
+                            Text(rowStatusText)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             if let room = task.room {
@@ -476,9 +508,11 @@ struct TaskRow: View {
                                     .foregroundStyle(Theme.overdueRed)
                             }
                         }
-                        Label(assigneeName, systemImage: "person")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if dataStore.hasMultipleAssignees {
+                            Label(assigneeName, systemImage: "person")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     Spacer(minLength: 4)

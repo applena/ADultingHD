@@ -258,9 +258,50 @@ final class DataStoreTests: XCTestCase {
         // The week view lets you browse past weeks via the date picker, but
         // rescheduling into the past isn't a supported drop target.
         let pastDay = utcDate(2024, 3, 10)
-        await dataStore.rescheduleTask(task, to: pastDay, on: today, calendar: utc)
+        let moved = await dataStore.rescheduleTask(task, to: pastDay, on: today, calendar: utc)
 
+        XCTAssertFalse(moved)
         XCTAssertNil(dataStore.tasks.first?.scheduledOverrideDate)
+    }
+
+    func testUndoRestoresRescheduleOnRecurringTask() async throws {
+        let dataStore = DataStore()
+        let today = Calendar.current.startOfDay(for: Date())
+        var task = makeTask(frequency: .weekly, createdAt: today.addingTimeInterval(-30 * 86_400))
+        task.scheduledOverrideDate = today
+        dataStore.tasks = [task]
+
+        await dataStore.completeTask(task)
+        XCTAssertNil(dataStore.tasks.first?.scheduledOverrideDate)
+        let completion = try XCTUnwrap(dataStore.completions.first)
+        await dataStore.uncompleteTask(completion)
+
+        XCTAssertEqual(dataStore.tasks.first?.scheduledOverrideDate, today)
+    }
+
+    func testOneTimeDueDateKeepsItsDayAcrossTimeZones() throws {
+        var newYork = Calendar(identifier: .gregorian)
+        newYork.timeZone = TimeZone(identifier: "America/New_York")!
+        var tokyo = Calendar(identifier: .gregorian)
+        tokyo.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        let picked = try XCTUnwrap(newYork.date(from: DateComponents(year: 2026, month: 12, day: 10)))
+
+        let stored = CalendarDay.string(for: picked, calendar: newYork)
+        let readInTokyo = try XCTUnwrap(CalendarDay.date(from: stored, calendar: tokyo))
+
+        XCTAssertEqual(stored, "2026-12-10")
+        XCTAssertEqual(tokyo.dateComponents([.year, .month, .day], from: readInTokyo),
+                       DateComponents(year: 2026, month: 12, day: 10))
+    }
+
+    func testTaskOverrideRoundTripsAsCalendarDay() throws {
+        var task = makeTask()
+        task.scheduledOverrideDate = Calendar.current.startOfDay(for: Date())
+        let data = try JSONEncoder().encode(task)
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(json.contains(CalendarDay.string(for: Date())))
+        let decoded = try JSONDecoder().decode(HouseholdTask.self, from: data)
+        XCTAssertTrue(Calendar.current.isDateInToday(try XCTUnwrap(decoded.scheduledOverrideDate)))
     }
 
     func testSeedOnboardingTasksKeepsSelectedCatalogAndCustomTasks() async throws {
@@ -321,6 +362,79 @@ final class DataStoreTests: XCTestCase {
         XCTAssertEqual(dataStore.completions.filter { $0.taskId == task.id }.count, 1)
         XCTAssertEqual(dataStore.tasks.first?.lastCompleted.map { Calendar.current.isDateInToday($0) }, true)
         XCTAssertFalse(dataStore.dueTasks.contains { $0.id == task.id })
+    }
+
+    func testNameOnlyTaskIsListedAnytimeUntilDone() async throws {
+        let dataStore = DataStore()
+        let task = try XCTUnwrap(makeOnboardingCustomTask(named: "Call the landlord"))
+        dataStore.tasks = [task]
+        XCTAssertEqual(dataStore.anytimeTasks.map(\.id), [task.id])
+        XCTAssertTrue(dataStore.dueTasks.isEmpty)
+
+        await dataStore.completeTask(task)
+
+        XCTAssertTrue(dataStore.anytimeTasks.isEmpty)
+        XCTAssertEqual(dataStore.tasks.first?.isDoneOneTime, true)
+    }
+
+    func testCompleterIdentifiesMemberAndTreatsLegacyAsSelf() {
+        let dataStore = DataStore()
+        let task = makeTask()
+        func completion(by id: UUID?) -> TaskCompletion {
+            TaskCompletion(id: UUID(), taskId: task.id, taskName: task.name, completedAt: Date(),
+                           xpEarned: 10, streakBonus: 0, notes: nil, profileId: id)
+        }
+        XCTAssertEqual(dataStore.completer(of: completion(by: nil))?.id, dataStore.profile.id)
+        XCTAssertEqual(dataStore.completer(of: completion(by: dataStore.profile.id))?.id, dataStore.profile.id)
+        XCTAssertNil(dataStore.completer(of: completion(by: UUID())))
+    }
+
+    func testCelebrationsQueueToastThenBiggerMomentsInOrder() {
+        XCTAssertEqual(
+            CelebrationType.sequence(xpGained: 25, previousLevel: 4, newLevel: 5, newAchievementName: "Tidy", streak: 7),
+            [.taskComplete(xp: 25), .levelUp(5), .achievement("Tidy"), .streakMilestone(7)]
+        )
+        XCTAssertEqual(
+            CelebrationType.sequence(xpGained: 10, previousLevel: 4, newLevel: 4, newAchievementName: nil, streak: 2),
+            [.taskComplete(xp: 10)]
+        )
+    }
+
+    func testCompletionQueuesCelebrationAndDismissRemovesIt() async throws {
+        let dataStore = DataStore()
+        let task = makeTask(frequency: .daily)
+        dataStore.tasks = [task]
+        await dataStore.completeTask(task)
+        let first = try XCTUnwrap(dataStore.currentCelebration)
+        XCTAssertTrue(first.type.isToast)
+        dataStore.dismissCelebration(first.id)
+        XCTAssertNotEqual(dataStore.currentCelebration?.id, first.id)
+    }
+
+    func testDoubleTapCompletesOnce() async throws {
+        let dataStore = DataStore()
+        let task = makeTask(frequency: .daily)
+        dataStore.tasks = [task]
+
+        async let first: Void = dataStore.completeTask(task)
+        async let second: Void = dataStore.completeTask(task)
+        _ = await (first, second)
+
+        XCTAssertEqual(dataStore.completions.filter { $0.taskId == task.id }.count, 1)
+    }
+
+    func testDuplicateCompletionWindowIsPerTaskAndPerson() {
+        let task = makeTask()
+        let me = UUID()
+        let now = Date()
+        let mine = TaskCompletion(
+            id: UUID(), taskId: task.id, taskName: task.name, completedAt: now,
+            xpEarned: 10, streakBonus: 0, notes: nil, profileId: me
+        )
+        XCTAssertTrue(DataStore.isDuplicateCompletion(of: task.id, by: me, at: now.addingTimeInterval(1), in: [mine]))
+        XCTAssertFalse(DataStore.isDuplicateCompletion(of: task.id, by: me, at: now.addingTimeInterval(5), in: [mine]))
+        XCTAssertFalse(DataStore.isDuplicateCompletion(of: task.id, by: UUID(), at: now, in: [mine]))
+        XCTAssertFalse(DataStore.isDuplicateCompletion(of: UUID(), by: me, at: now, in: [mine]))
     }
 
     func testUnscheduledTaskDoesNotBlockRecurringConsistencyBonuses() async throws {

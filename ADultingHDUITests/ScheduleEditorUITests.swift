@@ -21,15 +21,16 @@ final class ScheduleEditorUITests: XCTestCase {
         schedule.tap()
         app.buttons["Twice Weekly"].tap()
 
-        let monday = app.buttons["schedule-weekday-2"]
-        for _ in 0..<8 where !monday.isHittable { app.swipeUp() }
-        XCTAssertTrue(monday.isHittable)
+        // New schedules default to today (plus three days later).
+        let today = app.buttons["schedule-weekday-\(Calendar.current.component(.weekday, from: Date()))"]
+        for _ in 0..<8 where !today.isHittable { app.swipeUp() }
+        XCTAssertTrue(today.isHittable)
         let save = app.buttons["task-form-save"]
         XCTAssertTrue(save.isEnabled, "Both default days should form a valid schedule")
-        monday.tap()
-        XCTAssertFalse(save.isEnabled, "A Twice Weekly task must not save with only Thursday selected")
-        monday.tap()
-        XCTAssertTrue(save.isEnabled, "Restoring Monday should enable saving again")
+        today.tap()
+        XCTAssertFalse(save.isEnabled, "A Twice Weekly task must not save with only one day selected")
+        today.tap()
+        XCTAssertTrue(save.isEnabled, "Restoring today should enable saving again")
         app.buttons["Cancel"].tap()
     }
 }

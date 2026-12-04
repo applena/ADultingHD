@@ -93,5 +93,8 @@ struct NameClashSheet: View {
             }
             .interactiveDismissDisabled()
         }
+        #if os(macOS)
+        .frame(minWidth: 420, minHeight: 360)
+        #endif
     }
 }

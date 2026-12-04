@@ -70,7 +70,7 @@ struct WelcomeActionBar: View {
                 Button(secondaryTitle, action: secondaryAction)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .buttonStyle(.plain)
                     .disabled(secondaryIsDisabled)
                     .accessibilityIdentifier(

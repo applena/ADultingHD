@@ -118,8 +118,9 @@ enum TaskFrequency: String, Codable, CaseIterable, Identifiable {
     /// Safe first-run choices for schedules that need a concrete weekday.
     /// A weekly task without a weekday falls back to interval semantics and
     /// appears immediately, which makes the Home screen look as if it ignores
-    /// the user's schedule. The task form uses these defaults until the user
-    /// picks a different day.
+    /// the user's schedule. Used for catalog and imported tasks; the task
+    /// form instead starts from today (`ScheduleSelection.defaultWeekdays`)
+    /// because a person adding a task usually means "starting now".
     var defaultWeekdays: [Int] {
         switch self {
         case .twiceWeekly: [2, 5] // Monday and Thursday
@@ -355,6 +356,16 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
         self.checklist = checklist
         self.scheduledOverrideDate = scheduledOverrideDate
     }
+
+    /// A no-schedule task with no one-time date: there is nothing to be due
+    /// on, so it is neither due work nor "done" until it is completed.
+    private var isOpenEnded: Bool { frequency == .unscheduled && scheduledOverrideDate == nil }
+
+    /// Not yet done, no date: listed under Home's "Anytime", never counted as due.
+    var isAnytime: Bool { isActive && isOpenEnded && lastCompleted == nil }
+
+    /// A one-time task that has been completed and has no new date.
+    var isDoneOneTime: Bool { isOpenEnded && lastCompleted != nil }
 
     var xpReward: Int {
         Self.computeXP(difficulty: difficulty, frequency: frequency, estimatedMinutes: estimatedMinutes)
@@ -602,6 +613,7 @@ extension HouseholdTask {
         case scheduledMonth
         case checklist
         case scheduledOverrideDate
+        case scheduledOverrideDay
     }
 
     /// Decode older task files that predate optional schedule, assignment,
@@ -639,7 +651,14 @@ extension HouseholdTask {
         scheduledDayOfMonth = try container.decodeIfPresent(Int.self, forKey: .scheduledDayOfMonth)
         scheduledMonth = try container.decodeIfPresent(Int.self, forKey: .scheduledMonth)
         checklist = try container.decodeIfPresent([ChecklistItem].self, forKey: .checklist) ?? []
-        scheduledOverrideDate = try container.decodeIfPresent(Date.self, forKey: .scheduledOverrideDate)
+        if let day = try container.decodeIfPresent(String.self, forKey: .scheduledOverrideDay) {
+            scheduledOverrideDate = CalendarDay.date(from: day)
+        } else {
+            // Older files hold a local-midnight instant; read it as a day in
+            // this device's calendar once.
+            scheduledOverrideDate = try container.decodeIfPresent(Date.self, forKey: .scheduledOverrideDate)
+                .map { CalendarDay.normalized($0) }
+        }
     }
 
 
@@ -673,7 +692,38 @@ extension HouseholdTask {
         try container.encodeIfPresent(scheduledDayOfMonth, forKey: .scheduledDayOfMonth)
         try container.encodeIfPresent(scheduledMonth, forKey: .scheduledMonth)
         try container.encode(checklist, forKey: .checklist)
-        try container.encodeIfPresent(scheduledOverrideDate, forKey: .scheduledOverrideDate)
+        // The day string is authoritative; the instant (noon of that day)
+        // keeps older builds reading a date that survives a time-zone change.
+        if let scheduledOverrideDate {
+            try container.encode(CalendarDay.string(for: scheduledOverrideDate), forKey: .scheduledOverrideDay)
+            try container.encode(CalendarDay.normalized(scheduledOverrideDate), forKey: .scheduledOverrideDate)
+        }
+    }
+}
+
+/// A one-time or rescheduled date is a calendar day the user picked, not an
+/// instant: "due Dec 10" must stay Dec 10 after flying across time zones.
+enum CalendarDay {
+    private static func formatter(_ calendar: Calendar) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }
+
+    static func string(for date: Date, calendar: Calendar = .current) -> String {
+        formatter(calendar).string(from: date)
+    }
+
+    /// Noon of that day in `calendar`, so small zone shifts stay on the same day.
+    static func date(from string: String, calendar: Calendar = .current) -> Date? {
+        formatter(calendar).date(from: string).map { normalized($0, calendar: calendar) }
+    }
+
+    static func normalized(_ date: Date, calendar: Calendar = .current) -> Date {
+        calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date) ?? date
     }
 }
 
@@ -688,6 +738,11 @@ enum AssigneeFilter: Hashable {
 // MARK: - Task Completion
 
 struct TaskCompletion: Codable, Identifiable {
+    /// Legacy completions without a profile belong to the device user.
+    func isBy(_ profileID: UUID) -> Bool {
+        profileId == nil || profileId == profileID
+    }
+
     let id: UUID
     let taskId: UUID
     let taskName: String
@@ -752,16 +807,6 @@ struct HouseholdActivity: Identifiable {
             return "\(profileName) unlocked \(name)"
         case .passedYou(let rank):
             return "\(profileName) passed you (you're now #\(rank))"
-        }
-    }
-
-    var systemImage: String {
-        switch event {
-        case .joinedHousehold: "person.crop.circle.badge.checkmark"
-        case .completedTask: "checkmark.circle.fill"
-        case .leveledUp: "arrow.up.circle.fill"
-        case .achievementUnlocked: "star.fill"
-        case .passedYou: "arrow.up.right.circle.fill"
         }
     }
 

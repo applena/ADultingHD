@@ -36,15 +36,10 @@ private struct TaskFormView: View {
     @State private var name: String
     @State private var description: String
     @State private var room: String
-    @State private var frequency: TaskFrequency
+    @State private var schedule: ScheduleSelection
     @State private var estimatedMinutes: Int
     @State private var difficulty: Difficulty
     @State private var suppliesText: String
-    @State private var scheduledWeekdays: Set<Int>
-    @State private var scheduledDayOfMonth: Int
-    @State private var scheduledMonth: Int
-    @State private var hasOneTimeDueDate: Bool
-    @State private var oneTimeDueDate: Date
     @State private var checklist: [ChecklistItem]
     @State private var expandedChecklistId: UUID?
     @State private var assigneeId: UUID?
@@ -62,17 +57,10 @@ private struct TaskFormView: View {
         _name = State(initialValue: existingTask?.name ?? "")
         _description = State(initialValue: existingTask?.description ?? "")
         _room = State(initialValue: existingTask?.room ?? "")
-        let initialFrequency = existingTask?.frequency ?? .unscheduled
-        _frequency = State(initialValue: initialFrequency)
+        _schedule = State(initialValue: ScheduleSelection(task: existingTask))
         _estimatedMinutes = State(initialValue: existingTask?.estimatedMinutes ?? 15)
         _difficulty = State(initialValue: existingTask?.difficulty ?? .medium)
         _suppliesText = State(initialValue: existingTask?.supplies.joined(separator: "\n") ?? "")
-        let initialWeekdays = existingTask?.scheduledWeekdays ?? []
-        _scheduledWeekdays = State(initialValue: Set(initialWeekdays.isEmpty ? initialFrequency.defaultWeekdays : initialWeekdays))
-        _scheduledDayOfMonth = State(initialValue: existingTask?.scheduledDayOfMonth ?? 1)
-        _scheduledMonth = State(initialValue: existingTask?.scheduledMonth ?? 1)
-        _hasOneTimeDueDate = State(initialValue: initialFrequency == .unscheduled && existingTask?.scheduledOverrideDate != nil)
-        _oneTimeDueDate = State(initialValue: existingTask?.scheduledOverrideDate ?? Date())
         _checklist = State(initialValue: existingTask?.checklist ?? [])
         _assigneeId = State(initialValue: existingTask?.defaultAssigneeId)
         _isPersonal = State(initialValue: existingTask?.isPersonal ?? false)
@@ -88,6 +76,8 @@ private struct TaskFormView: View {
                         .lineLimit(2...4)
                 }
 
+                ScheduleEditorSection(selection: $schedule)
+
                 Section("Details") {
                     TextField("Room or context (optional)", text: $room)
                         .textContentType(.location)
@@ -95,23 +85,6 @@ private struct TaskFormView: View {
                         Text("“No Room” is reserved for tasks without a room. Choose another name or leave this blank.")
                             .font(.caption)
                             .foregroundStyle(Theme.warningRed)
-                    }
-
-                    Picker("Schedule", selection: $frequency) {
-                        ForEach(TaskFrequency.allCases) { freq in
-                            Text(freq.rawValue).tag(freq)
-                        }
-                    }
-                    .accessibilityIdentifier("task-form-schedule")
-                    .onChange(of: frequency) { _, new in
-                        applyScheduleDefaults(for: new)
-                    }
-
-                    if frequency == .unscheduled {
-                        Toggle("Set a one-time due date", isOn: $hasOneTimeDueDate)
-                        if hasOneTimeDueDate {
-                            DatePicker("Due", selection: $oneTimeDueDate, displayedComponents: .date)
-                        }
                     }
 
                     Picker("Difficulty", selection: $difficulty) {
@@ -146,13 +119,6 @@ private struct TaskFormView: View {
                     }
                 }
 
-                SchedulePickerSection(
-                    frequency: frequency,
-                    weekdays: $scheduledWeekdays,
-                    dayOfMonth: $scheduledDayOfMonth,
-                    month: $scheduledMonth
-                )
-
                 Section("Supplies (one per line)") {
                     TextField("e.g. Sponge\nDish soap", text: $suppliesText, axis: .vertical)
                         .lineLimit(3...6)
@@ -164,7 +130,7 @@ private struct TaskFormView: View {
                     HStack {
                         Text("XP Reward")
                         Spacer()
-                        Text("+\(HouseholdTask.computeXP(difficulty: difficulty, frequency: frequency, estimatedMinutes: estimatedMinutes)) XP")
+                        Text("+\(HouseholdTask.computeXP(difficulty: difficulty, frequency: schedule.frequency, estimatedMinutes: estimatedMinutes)) XP")
                             .bold()
                             .foregroundStyle(Theme.xpGold)
                     }
@@ -180,7 +146,7 @@ private struct TaskFormView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(buttonLabel) { save() }
-                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || roomNameIsReserved || !scheduleIsValid || isSaving)
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || roomNameIsReserved || !schedule.isValid || isSaving)
                         .accessibilityIdentifier("task-form-save")
                 }
             }
@@ -223,8 +189,11 @@ private struct TaskFormView: View {
                 } label: {
                     Image(systemName: isExpanded ? "chevron.up" : "text.bubble")
                         .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(isExpanded ? "Hide step instructions" : "Add step instructions")
             }
             if isExpanded {
                 TextField("Instructions (optional)", text: item.instructions, axis: .vertical)
@@ -235,37 +204,14 @@ private struct TaskFormView: View {
         }
     }
 
-    private func applyScheduleDefaults(for freq: TaskFrequency) {
-        if freq != .unscheduled {
-            hasOneTimeDueDate = false
-        }
-        if freq.weekdayCount > 0, scheduledWeekdays.count != freq.weekdayCount {
-            scheduledWeekdays = Set(freq.defaultWeekdays)
-        }
-        if freq.usesDayOfMonth, scheduledDayOfMonth < 1 || scheduledDayOfMonth > 28 {
-            scheduledDayOfMonth = 1
-        }
-        if freq == .yearly, scheduledMonth < 1 || scheduledMonth > 12 {
-            scheduledMonth = 1
-        }
-    }
-
     private var roomNameIsReserved: Bool {
         room.trimmingCharacters(in: .whitespacesAndNewlines)
             .caseInsensitiveCompare("No Room") == .orderedSame
     }
 
-    private var scheduleIsValid: Bool {
-        TaskScheduleValidation.isValid(
-            frequency: frequency,
-            weekdays: scheduledWeekdays,
-            dayOfMonth: scheduledDayOfMonth,
-            month: scheduledMonth
-        )
-    }
 
     private func save() {
-        guard !roomNameIsReserved, scheduleIsValid, !isSaving,
+        guard !roomNameIsReserved, schedule.isValid, !isSaving,
               !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         isSaving = true
         let supplies = HouseholdTask.parseSupplies(from: suppliesText)
@@ -278,7 +224,6 @@ private struct TaskFormView: View {
         task.name = name.trimmingCharacters(in: .whitespaces)
         task.description = description.trimmingCharacters(in: .whitespaces)
         task.room = HouseholdTask.normalizedRoom(room)
-        task.frequency = frequency
         task.estimatedMinutes = estimatedMinutes
         task.difficulty = difficulty
         task.supplies = supplies
@@ -295,24 +240,7 @@ private struct TaskFormView: View {
             )
         }
 
-        if frequency.weekdayCount > 0 {
-            task.scheduledWeekdays = scheduledWeekdays.sorted()
-            task.scheduledDayOfMonth = nil
-            task.scheduledMonth = nil
-        } else if frequency.usesDayOfMonth {
-            task.scheduledWeekdays = []
-            task.scheduledDayOfMonth = scheduledDayOfMonth
-            task.scheduledMonth = frequency == .yearly ? scheduledMonth : nil
-        } else {
-            task.scheduledWeekdays = []
-            task.scheduledDayOfMonth = nil
-            task.scheduledMonth = nil
-        }
-        if frequency == .unscheduled {
-            task.scheduledOverrideDate = hasOneTimeDueDate
-                ? Calendar.current.startOfDay(for: oneTimeDueDate)
-                : nil
-        }
+        task = task.applyingSchedule(schedule)
 
         Task {
             await onSave(task)
@@ -340,47 +268,51 @@ struct AssigneePicker: View {
     }
 }
 
-// MARK: - Shared Schedule Picker
+// MARK: - Shared Schedule Editor
 
-/// Both schedule editors validate the same selection before saving it.
-enum TaskScheduleValidation {
-    static func isValid(frequency: TaskFrequency, weekdays: Set<Int>, dayOfMonth: Int, month: Int) -> Bool {
-        if frequency.weekdayCount > 0 {
-            return weekdays.count == frequency.weekdayCount && weekdays.allSatisfy { (1...7).contains($0) }
-        }
-        if frequency.usesDayOfMonth && !(1...28).contains(dayOfMonth) { return false }
-        return frequency != .yearly || (1...12).contains(month)
-    }
-}
+/// Frequency first, then directly beneath it whatever day it needs. Used by
+/// the add/edit form and the detail screen's schedule sheet.
+struct ScheduleEditorSection: View {
+    @Binding var selection: ScheduleSelection
+    var showsFrequencyIcons = false
 
-struct SchedulePickerSection: View {
-    let frequency: TaskFrequency
-    @Binding var weekdays: Set<Int>
-    @Binding var dayOfMonth: Int
-    @Binding var month: Int
+    private var frequency: TaskFrequency { selection.frequency }
 
     var body: some View {
-        if frequency.weekdayCount > 0 {
-            Section(frequency.weekdayCount == 1 ? "Day of Week" : "Days of Week") {
+        Section("Schedule") {
+            Picker("Schedule", selection: $selection.frequency) {
+                ForEach(TaskFrequency.allCases) { freq in
+                    if showsFrequencyIcons {
+                        Label(freq.rawValue, systemImage: freq.icon).tag(freq)
+                    } else {
+                        Text(freq.rawValue).tag(freq)
+                    }
+                }
+            }
+            .accessibilityIdentifier("task-form-schedule")
+            .onChange(of: selection.frequency) { _, _ in selection.applyDefaults() }
+
+            if frequency == .unscheduled {
+                Toggle("Set a one-time due date", isOn: $selection.hasOneTimeDueDate)
+                if selection.hasOneTimeDueDate {
+                    DatePicker("Due", selection: $selection.oneTimeDueDate, displayedComponents: .date)
+                }
+            } else if frequency.weekdayCount > 0 {
                 weekdayChips
-                if weekdays.count != frequency.weekdayCount {
+                if selection.weekdays.count != frequency.weekdayCount {
                     Text(frequency.weekdayCount == 1 ? "Pick one day to continue." : "Pick two days to continue.")
                         .font(.caption)
                         .foregroundStyle(Theme.warningRed)
                 }
-            }
-        } else if frequency == .yearly {
-            Section("Month and Day") {
-                Picker("Month", selection: $month) {
-                    ForEach(1...12, id: \.self) { m in
-                        Text(shortMonthName(m)).tag(m)
+            } else if frequency.usesDayOfMonth {
+                if frequency == .yearly {
+                    Picker("Month", selection: $selection.month) {
+                        ForEach(1...12, id: \.self) { m in
+                            Text(shortMonthName(m)).tag(m)
+                        }
                     }
                 }
-                Stepper("Day \(dayOfMonth)", value: $dayOfMonth, in: 1...28)
-            }
-        } else if frequency.usesDayOfMonth {
-            Section("Day of Month") {
-                Stepper("Day \(dayOfMonth)", value: $dayOfMonth, in: 1...28)
+                Stepper("Day \(selection.dayOfMonth) of the month", value: $selection.dayOfMonth, in: 1...28)
             }
         }
     }
@@ -390,7 +322,7 @@ struct SchedulePickerSection: View {
             ForEach(Weekday.allCases) { day in
                 FilterChip(
                     label: day.shortLabel,
-                    isSelected: weekdays.contains(day.rawValue)
+                    isSelected: selection.weekdays.contains(day.rawValue)
                 ) {
                     toggleWeekday(day.rawValue)
                 }
@@ -401,18 +333,18 @@ struct SchedulePickerSection: View {
     }
 
     private func toggleWeekday(_ raw: Int) {
-        if weekdays.contains(raw) {
-            weekdays.remove(raw)
+        if selection.weekdays.contains(raw) {
+            selection.weekdays.remove(raw)
             return
         }
         let limit = frequency.weekdayCount
         if limit == 1 {
-            weekdays = [raw]
-        } else if weekdays.count < limit {
-            weekdays.insert(raw)
-        } else if let drop = weekdays.min() {
-            weekdays.remove(drop)
-            weekdays.insert(raw)
+            selection.weekdays = [raw]
+        } else if selection.weekdays.count < limit {
+            selection.weekdays.insert(raw)
+        } else if let drop = selection.weekdays.min() {
+            selection.weekdays.remove(drop)
+            selection.weekdays.insert(raw)
         }
     }
 }
