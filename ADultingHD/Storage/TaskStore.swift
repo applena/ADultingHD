@@ -68,16 +68,11 @@ actor TaskStore {
 
     private var documentsURL: URL { directory }
 
-    /// Resolved once it succeeds; the lookup is slow and every path uses it.
-    private var resolvedICloudURL: URL?
-
     private var iCloudURL: URL? {
         if let cloudDirectory { return cloudDirectory }
-        if let resolvedICloudURL { return resolvedICloudURL }
         guard usesSystemICloud,
               let base = fileManager.url(forUbiquityContainerIdentifier: CloudConfig.containerID) else { return nil }
-        resolvedICloudURL = base.appendingPathComponent("Documents/ADultingHD", isDirectory: true)
-        return resolvedICloudURL
+        return base.appendingPathComponent("Documents/ADultingHD", isDirectory: true)
     }
 
     private var tasksURL: URL { documentsURL.appendingPathComponent("tasks.json") }
@@ -161,7 +156,9 @@ actor TaskStore {
     /// iCloud upload.
     @discardableResult
     private func writeLocal(_ data: Data, to url: URL) throws -> Bool {
-        if !unreadableFiles.contains(url), (try? Data(contentsOf: url)) == data { return false }
+        if !unreadableFiles.contains(url),
+           (try? fileManager.attributesOfItem(atPath: url.path)[.size] as? Int) == data.count,
+           (try? Data(contentsOf: url)) == data { return false }
         try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if unreadableFiles.contains(url), fileManager.fileExists(atPath: url.path) {
             let recoveryURL = url.appendingPathExtension("recovery-\(UUID().uuidString)")

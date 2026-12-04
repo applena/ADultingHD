@@ -75,7 +75,7 @@ final class ICloudMonitor {
 
         q.start()
         query = q
-        logger.info("☁️ iCloud monitor started, isICloud=\(self.isICloud)")
+        logger.info("☁️ iCloud monitor started")
     }
 
     func stop() {

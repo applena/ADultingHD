@@ -378,9 +378,10 @@ final class DataStore {
                 for task in homeTasks { ownersByTaskID[task.id, default: []].insert(home.id) }
             }
             let attributed = Self.attributingLegacyCompletions(scopedCompletions, ownersByTaskID: ownersByTaskID)
-            // Un-attributable completions stay nil; only save when something
-            // changed, or every launch and reload rewrites the whole history.
-            if attributed.map(\.householdId) != scopedCompletions.map(\.householdId) {
+            // Un-attributable completions stay nil. Skipping the save when
+            // nothing changed avoids re-encoding the whole history on every
+            // launch and reload (TaskStore would then skip the write itself).
+            if !attributed.elementsEqual(scopedCompletions, by: { $0.householdId == $1.householdId }) {
                 scopedCompletions = attributed
                 await store.saveCompletions(scopedCompletions)
             }
@@ -683,10 +684,9 @@ final class DataStore {
         }
 
         if let taskIdx = tasks.firstIndex(where: { $0.id == completion.taskId }) {
-            tasks[taskIdx].lastCompleted = Self.latestCompletionDates(completions)[completion.taskId]
-            let hasLaterCompletion = completions.contains {
-                $0.taskId == completion.taskId && $0.completedAt > completion.completedAt
-            }
+            let lastRemaining = completions.lazy.filter { $0.taskId == completion.taskId }.map(\.completedAt).max()
+            tasks[taskIdx].lastCompleted = lastRemaining
+            let hasLaterCompletion = lastRemaining.map { $0 > completion.completedAt } ?? false
             if tasks[taskIdx].frequency == .unscheduled,
                tasks[taskIdx].scheduledOverrideDate == nil,
                !hasLaterCompletion,
@@ -1603,6 +1603,9 @@ final class DataStore {
     /// active household from CloudKit when it is shared. Returns false when
     /// the CloudKit pull failed.
     func syncNow() async -> Bool {
+        // A reload already in flight would make load() return at once and
+        // report a sync that hasn't happened yet; wait it out first.
+        while isReloading { try? await Task.sleep(for: .milliseconds(100)) }
         await load()
         guard isHouseholdSharingEnabled, activeHousehold.isCloudBacked else { return true }
         return await pullFromCloudKit()
@@ -2284,7 +2287,7 @@ final class DataStore {
                 .union(householdIndex.orphanedPersonalTaskIDs)
             let cloudTasks = payload.tasks.filter { !$0.isPersonal && !destinationPrivateIDs.contains($0.id) }
             let cloudIDs = Set(cloudTasks.map(\.id))
-            let savedCompletions = await store.loadCompletions().filter { $0.householdId == joined.id }
+            let savedCompletions = completions.filter { $0.householdId == joined.id }
             let destinationTasks = Self.mergeCloudTasks(
                 cloudTasks, preserving: savedTasks, completions: savedCompletions + payload.completions
             )
