@@ -7,7 +7,7 @@ final class NewFeatureTests: XCTestCase {
 
     private func makeTask(
         name: String = "Test Task",
-        category: TaskCategory = .kitchen,
+        room: String? = "Kitchen",
         frequency: TaskFrequency = .weekly,
         minutes: Int = 15,
         difficulty: Difficulty = .medium,
@@ -19,7 +19,7 @@ final class NewFeatureTests: XCTestCase {
             id: UUID(),
             name: name,
             description: "Test description",
-            category: category,
+            room: room,
             frequency: frequency,
             estimatedMinutes: minutes,
             difficulty: difficulty,
@@ -93,8 +93,8 @@ final class NewFeatureTests: XCTestCase {
         let bathroomTaskId = UUID()
 
         let tasks = [
-            HouseholdTask(id: kitchenTaskId, name: "Dishes", description: "", category: .kitchen, frequency: .daily, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true),
-            HouseholdTask(id: bathroomTaskId, name: "Toilet", description: "", category: .bathroom, frequency: .weekly, estimatedMinutes: 10, difficulty: .medium, supplies: [], isActive: true),
+            HouseholdTask(id: kitchenTaskId, name: "Dishes", description: "", room: "Kitchen", frequency: .daily, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true),
+            HouseholdTask(id: bathroomTaskId, name: "Toilet", description: "", room: "Bathroom", frequency: .weekly, estimatedMinutes: 10, difficulty: .medium, supplies: [], isActive: true),
         ]
 
         let completions = [
@@ -211,11 +211,11 @@ final class NewFeatureTests: XCTestCase {
 
     func testTaskBatchingByOptionalRoom() {
         var tasks = [
-            makeTask(name: "Dishes", category: .kitchen, minutes: 15),
-            makeTask(name: "Counters", category: .kitchen, minutes: 5),
-            makeTask(name: "Toilet", category: .bathroom, minutes: 10),
-            makeTask(name: "Mirror", category: .bathroom, minutes: 5),
-            makeTask(name: "Vacuum", category: .livingRoom, minutes: 15),
+            makeTask(name: "Dishes", room: "Kitchen", minutes: 15),
+            makeTask(name: "Counters", room: "Kitchen", minutes: 5),
+            makeTask(name: "Toilet", room: "Bathroom", minutes: 10),
+            makeTask(name: "Mirror", room: "Bathroom", minutes: 5),
+            makeTask(name: "Vacuum", room: "Living Room", minutes: 15),
         ]
         tasks[4].room = "Sunroom"
 
@@ -233,8 +233,8 @@ final class NewFeatureTests: XCTestCase {
 
     func testTaskBatchingXPTotal() {
         let tasks = [
-            makeTask(category: .kitchen, difficulty: .easy),
-            makeTask(category: .kitchen, difficulty: .hard),
+            makeTask(room: "Kitchen", difficulty: .easy),
+            makeTask(room: "Kitchen", difficulty: .hard),
         ]
 
         let totalXP = tasks.reduce(0) { $0 + $1.xpReward }
@@ -267,7 +267,7 @@ final class NewFeatureTests: XCTestCase {
 
         XCTAssertEqual(task.name, suggestion.name)
         XCTAssertEqual(task.description, suggestion.description)
-        XCTAssertEqual(task.category, suggestion.category)
+        XCTAssertEqual(task.room, suggestion.suggestedRoom)
         XCTAssertEqual(task.difficulty, suggestion.difficulty)
         XCTAssertTrue(task.isActive)
         XCTAssertEqual(task.frequency, .yearly)

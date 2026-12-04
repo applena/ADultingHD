@@ -220,12 +220,11 @@ struct ProfileView: View {
 
             ForEach(rooms, id: \.self) { room in
                 let tasks = tasksByRoom[room] ?? []
-                let category = TaskCategory.legacyFallback(for: room)
                 let active = tasks.filter(\.isActive).count
                 let total = tasks.count
 
                 HStack(spacing: 8) {
-                    Image(systemName: category.icon)
+                    Image(systemName: Theme.roomIcon(room))
                         .foregroundStyle(Theme.roomColor(room))
                         .frame(width: 20)
                     Text(room)

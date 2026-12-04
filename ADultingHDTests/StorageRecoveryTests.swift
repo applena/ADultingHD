@@ -26,7 +26,7 @@ final class StorageRecoveryTests: XCTestCase {
 
     private func makeTask(name: String = "Sort costumes") -> HouseholdTask {
         HouseholdTask(id: UUID(), name: name, description: "Keep every costume",
-                      category: .general, frequency: .unscheduled, estimatedMinutes: 15,
+                      room: nil, frequency: .unscheduled, estimatedMinutes: 15,
                       difficulty: .medium, supplies: ["Storage boxes"], isActive: true)
     }
 

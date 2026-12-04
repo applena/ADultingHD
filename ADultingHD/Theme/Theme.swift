@@ -68,6 +68,12 @@ enum Theme {
 
     /// Keeps the curated palette for legacy rooms and assigns every custom
     /// room a stable hue derived from its locale-independent identity.
+    /// SF Symbol for a room: the curated icon for a familiar room, a house
+    /// for anything else.
+    static func roomIcon(_ room: String?) -> String {
+        TaskCategory.legacyFallback(for: room).icon
+    }
+
     static func roomColor(_ room: String?) -> Color {
         guard let identity = HouseholdTask.roomIdentity(room) else {
             return categoryColor(.general)

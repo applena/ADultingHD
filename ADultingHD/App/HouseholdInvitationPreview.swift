@@ -43,7 +43,7 @@ enum HouseholdInvitationPreview {
         var fetchCount = 0
         var tasks: [HouseholdTask] = [HouseholdTask(
             id: UUID(), name: "Water the maple tree", description: "Give the young tree a slow watering.",
-            category: .outdoor, frequency: .weekly, estimatedMinutes: 10,
+            room: "Outdoor", frequency: .weekly, estimatedMinutes: 10,
             difficulty: .easy, supplies: ["Watering can"], isActive: true
         )]
         var owner: UserProfile = {

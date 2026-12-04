@@ -81,7 +81,7 @@ final class ScheduleSelectionTests: XCTestCase {
 
     func testApplyingScheduleClearsFieldsTheFrequencyDoesNotUse() {
         var task = HouseholdTask(
-            id: UUID(), name: "Mop", description: "", category: .general, frequency: .weekly,
+            id: UUID(), name: "Mop", description: "", room: nil, frequency: .weekly,
             estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         task.scheduledWeekdays = [2]
@@ -99,7 +99,7 @@ final class ScheduleSelectionTests: XCTestCase {
 
     func testOneTimeDueDateOnlyAppliesToNoScheduleTasks() {
         let task = HouseholdTask(
-            id: UUID(), name: "Call", description: "", category: .general, frequency: .unscheduled,
+            id: UUID(), name: "Call", description: "", room: nil, frequency: .unscheduled,
             estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         var selection = ScheduleSelection(task: task, now: wednesday, calendar: utc)

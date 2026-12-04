@@ -15,7 +15,7 @@ final class StorageTests: XCTestCase {
         let householdId = UUID()
         var task = HouseholdTask(
             id: UUID(), name: "Test Task", description: "A test",
-            category: .kitchen, frequency: .weekly, estimatedMinutes: 10,
+            room: "Kitchen", frequency: .weekly, estimatedMinutes: 10,
             difficulty: .easy, supplies: ["Sponge", "Soap"], isActive: true,
             lastCompleted: Date()
         )
@@ -53,7 +53,7 @@ final class StorageTests: XCTestCase {
         )]
         let oldRewrite = HouseholdTask(
             id: id, name: "Sort costumes", description: "",
-            category: .general, frequency: .weekly, estimatedMinutes: 15,
+            room: nil, frequency: .weekly, estimatedMinutes: 15,
             difficulty: .medium, supplies: [], isActive: true
         )
 
@@ -73,7 +73,7 @@ final class StorageTests: XCTestCase {
         )
         let oldClientEdit = HouseholdTask(
             id: id, name: "Sort costumes", description: "",
-            category: .kitchen, frequency: .monthly, estimatedMinutes: 15,
+            room: "Kitchen", frequency: .monthly, estimatedMinutes: 15,
             difficulty: .medium, supplies: [], isActive: true
         )
         let preservedEdit = TaskStore.restoringPlanningMetadata(
@@ -126,7 +126,7 @@ final class StorageTests: XCTestCase {
         let householdId = UUID()
         var customTask = HouseholdTask(
             id: UUID(), name: "Sort the costume closet", description: "",
-            category: .general, frequency: .unscheduled, estimatedMinutes: 15,
+            room: nil, frequency: .unscheduled, estimatedMinutes: 15,
             difficulty: .medium, supplies: [], isActive: true
         )
         customTask.room = "Costume Closet"
@@ -161,7 +161,7 @@ final class StorageTests: XCTestCase {
         let householdId = UUID()
         let task = HouseholdTask(
             id: UUID(), name: "Duplicate", description: "",
-            category: .general, frequency: .unscheduled, estimatedMinutes: 15,
+            room: nil, frequency: .unscheduled, estimatedMinutes: 15,
             difficulty: .medium, supplies: [], isActive: true
         )
         let backup = TaskStore.AppBackup(
@@ -207,7 +207,7 @@ final class StorageTests: XCTestCase {
         let householdId = UUID()
         let task = HouseholdTask(
             id: UUID(), name: "Existing", description: "",
-            category: .general, frequency: .weekly, estimatedMinutes: 15,
+            room: nil, frequency: .weekly, estimatedMinutes: 15,
             difficulty: .medium, supplies: [], isActive: true
         )
         await store.saveTasks([task], for: householdId)

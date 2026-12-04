@@ -42,7 +42,7 @@ xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
 
 - A new field on a saved type (`HouseholdTask`, `UserProfile`, `TaskCompletion`, `AvatarState`, `Household`) must be optional or have a default in its `init(from:)`. Only identity fields may be required.
 - Never rename a stored raw value (`TaskFrequency`, `SupplyStock`, …). Change `displayName` instead; `PersistedModelFixtureTests` pins the raw values.
-- When the on-disk shape changes, add a new `ADultingHDTests/Fixtures/vN/` folder. Never edit an existing fixture.
+- When the on-disk shape changes, add a new `ADultingHDTests/Fixtures/vN/` folder with files named `<name>_vN.json` (the test bundle flattens folders). Never edit an existing fixture.
 
 ## iCloud Sync Pattern
 

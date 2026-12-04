@@ -218,6 +218,10 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
 - **Active household is per device**, stored in a local-only
   `device_state.json`, so switching homes on one device doesn't switch others.
 
+### Legacy task fields
+
+Task records still carry `planningSchemaVersion` and the pre-#54 `category` / `frequency` fields so older builds can read them. They can be dropped once every build older than the first one containing #54 has expired (see `HouseholdTask+LegacyCategory.swift` and #124). Never drop the decode fallbacks.
+
 ## Setup prerequisites
 
 These are one-time configuration steps. `CloudKitSync.runtimeSupportsCloudKit`

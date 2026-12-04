@@ -98,7 +98,7 @@ struct StarterChorePickerView: View {
 
     private func taskRow(_ task: CatalogTask) -> some View {
         let selected = selectedTaskNames.contains(task.name)
-        let color = Theme.categoryColor(task.category)
+        let color = Theme.roomColor(task.suggestedRoom)
 
         return Button {
             if selected {

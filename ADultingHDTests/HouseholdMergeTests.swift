@@ -3,7 +3,7 @@ import XCTest
 
 final class HouseholdMergeTests: XCTestCase {
     private func task(_ name: String, supplies: [String]) -> HouseholdTask {
-        HouseholdTask(id: UUID(), name: name, description: "", category: .general, frequency: .unscheduled,
+        HouseholdTask(id: UUID(), name: name, description: "", room: nil, frequency: .unscheduled,
                       estimatedMinutes: 15, difficulty: .medium, supplies: supplies, isActive: true)
     }
 

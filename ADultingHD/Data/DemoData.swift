@@ -31,51 +31,51 @@ enum DemoData {
 
         return [
             // Kitchen
-            task("Do dishes", desc: "Wash, dry, and put away all dishes", cat: .kitchen, freq: .daily, min: 15, diff: .easy,
+            task("Do dishes", desc: "Wash, dry, and put away all dishes", room: "Kitchen", freq: .daily, min: 15, diff: .easy,
                  supplies: ["Dish soap", "Sponge"], lastCompleted: daysAgo(0)),
-            task("Wipe counters", desc: "Wipe down all kitchen counters and surfaces", cat: .kitchen, freq: .daily, min: 5, diff: .easy,
+            task("Wipe counters", desc: "Wipe down all kitchen counters and surfaces", room: "Kitchen", freq: .daily, min: 5, diff: .easy,
                  supplies: ["All-purpose cleaner", "Paper towels"], lastCompleted: daysAgo(1)),
-            task("Clean stovetop", desc: "Scrub burners and wipe stovetop surface", cat: .kitchen, freq: .weekly, min: 15, diff: .medium,
+            task("Clean stovetop", desc: "Scrub burners and wipe stovetop surface", room: "Kitchen", freq: .weekly, min: 15, diff: .medium,
                  supplies: ["Degreaser", "Sponge"], lastCompleted: daysAgo(8)),
-            task("Clean microwave", desc: "Steam clean and wipe interior", cat: .kitchen, freq: .biweekly, min: 10, diff: .easy,
+            task("Clean microwave", desc: "Steam clean and wipe interior", room: "Kitchen", freq: .biweekly, min: 10, diff: .easy,
                  supplies: ["All-purpose cleaner"], lastCompleted: daysAgo(12)),
-            task("Scrub sink", desc: "Deep clean kitchen sink and faucet", cat: .kitchen, freq: .weekly, min: 10, diff: .medium,
+            task("Scrub sink", desc: "Deep clean kitchen sink and faucet", room: "Kitchen", freq: .weekly, min: 10, diff: .medium,
                  supplies: ["Baking soda", "Sponge"], lastCompleted: daysAgo(5)),
             // Bathroom
-            task("Wipe sink & mirror", desc: "Clean bathroom sink, counter, and mirror", cat: .bathroom, freq: .weekly, min: 10, diff: .easy,
+            task("Wipe sink & mirror", desc: "Clean bathroom sink, counter, and mirror", room: "Bathroom", freq: .weekly, min: 10, diff: .easy,
                  supplies: ["Glass cleaner", "Paper towels"], lastCompleted: daysAgo(6)),
-            task("Scrub toilet", desc: "Clean inside bowl, seat, and base", cat: .bathroom, freq: .weekly, min: 10, diff: .medium,
+            task("Scrub toilet", desc: "Clean inside bowl, seat, and base", room: "Bathroom", freq: .weekly, min: 10, diff: .medium,
                  supplies: ["Toilet cleaner", "Toilet brush"], lastCompleted: daysAgo(3)),
-            task("Clean shower/tub", desc: "Scrub walls, floor, and fixtures", cat: .bathroom, freq: .biweekly, min: 25, diff: .hard,
+            task("Clean shower/tub", desc: "Scrub walls, floor, and fixtures", room: "Bathroom", freq: .biweekly, min: 25, diff: .hard,
                  supplies: ["Bathroom cleaner", "Scrub brush"], lastCompleted: daysAgo(10)),
             // Bedroom
-            task("Make bed", desc: "Straighten sheets, fluff pillows, arrange covers", cat: .bedroom, freq: .daily, min: 3, diff: .easy,
+            task("Make bed", desc: "Straighten sheets, fluff pillows, arrange covers", room: "Bedroom", freq: .daily, min: 3, diff: .easy,
                  supplies: [], lastCompleted: daysAgo(0)),
-            task("Change sheets", desc: "Strip and replace all bedding", cat: .bedroom, freq: .biweekly, min: 15, diff: .medium,
+            task("Change sheets", desc: "Strip and replace all bedding", room: "Bedroom", freq: .biweekly, min: 15, diff: .medium,
                  supplies: ["Fresh sheets"], lastCompleted: daysAgo(13)),
-            task("Dust surfaces", desc: "Dust nightstands, dresser, and shelves", cat: .bedroom, freq: .weekly, min: 10, diff: .easy,
+            task("Dust surfaces", desc: "Dust nightstands, dresser, and shelves", room: "Bedroom", freq: .weekly, min: 10, diff: .easy,
                  supplies: ["Microfiber cloth"], lastCompleted: daysAgo(4)),
             // Living Room
-            task("Tidy up", desc: "Put away items, straighten cushions, clear clutter", cat: .livingRoom, freq: .daily, min: 10, diff: .easy,
+            task("Tidy up", desc: "Put away items, straighten cushions, clear clutter", room: "Living Room", freq: .daily, min: 10, diff: .easy,
                  supplies: [], lastCompleted: daysAgo(0)),
-            task("Vacuum floor", desc: "Vacuum all carpeted and hard floor areas", cat: .livingRoom, freq: .weekly, min: 20, diff: .medium,
+            task("Vacuum floor", desc: "Vacuum all carpeted and hard floor areas", room: "Living Room", freq: .weekly, min: 20, diff: .medium,
                  supplies: [], lastCompleted: daysAgo(7)),
             // Laundry
-            task("Do laundry load", desc: "Sort, wash, and transfer to dryer", cat: .laundry, freq: .weekly, min: 15, diff: .easy,
+            task("Do laundry load", desc: "Sort, wash, and transfer to dryer", room: "Laundry", freq: .weekly, min: 15, diff: .easy,
                  supplies: ["Laundry detergent", "Dryer sheets"], lastCompleted: daysAgo(2)),
-            task("Fold & put away", desc: "Fold dried clothes and put in drawers/closets", cat: .laundry, freq: .weekly, min: 20, diff: .easy,
+            task("Fold & put away", desc: "Fold dried clothes and put in drawers/closets", room: "Laundry", freq: .weekly, min: 20, diff: .easy,
                  supplies: [], lastCompleted: daysAgo(2)),
             // General
-            task("Take out trash", desc: "Empty all trash cans and replace bags", cat: .general, freq: .twiceWeekly, min: 5, diff: .easy,
+            task("Take out trash", desc: "Empty all trash cans and replace bags", room: nil, freq: .twiceWeekly, min: 5, diff: .easy,
                  supplies: ["Trash bags"], lastCompleted: daysAgo(1)),
-            task("Vacuum apartment", desc: "Full vacuum of all rooms", cat: .general, freq: .weekly, min: 30, diff: .medium,
+            task("Vacuum apartment", desc: "Full vacuum of all rooms", room: nil, freq: .weekly, min: 30, diff: .medium,
                  supplies: [], lastCompleted: daysAgo(6)),
         ]
     }
 
-    private static func task(_ name: String, desc: String, cat: TaskCategory, freq: TaskFrequency,
+    private static func task(_ name: String, desc: String, room: String?, freq: TaskFrequency,
                              min: Int, diff: Difficulty, supplies: [String], lastCompleted: Date?) -> HouseholdTask {
-        HouseholdTask(id: UUID(), name: name, description: desc, category: cat, frequency: freq,
+        HouseholdTask(id: UUID(), name: name, description: desc, room: room, frequency: freq,
                       estimatedMinutes: min, difficulty: diff, supplies: supplies, isActive: true, lastCompleted: lastCompleted)
     }
 

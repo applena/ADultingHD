@@ -14,7 +14,7 @@ final class DerivedTaskStateTests: XCTestCase {
 
     private func weekly(_ name: String, weekday: Int, createdAt: Date, isActive: Bool = true) -> HouseholdTask {
         var task = HouseholdTask(
-            id: UUID(), name: name, description: "", category: .kitchen,
+            id: UUID(), name: name, description: "", room: "Kitchen",
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy,
             supplies: [], isActive: isActive, lastCompleted: nil
         )
@@ -85,7 +85,7 @@ final class DerivedTaskStateTests: XCTestCase {
         XCTAssertTrue(data.dueTasks.isEmpty)
 
         var task = HouseholdTask(
-            id: UUID(), name: "Dishes", description: "", category: .kitchen,
+            id: UUID(), name: "Dishes", description: "", room: "Kitchen",
             frequency: .daily, estimatedMinutes: 10, difficulty: .easy,
             supplies: [], isActive: true, lastCompleted: nil
         )

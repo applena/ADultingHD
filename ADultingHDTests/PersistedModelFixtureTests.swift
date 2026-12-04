@@ -11,12 +11,12 @@ final class PersistedModelFixtureTests: XCTestCase {
         return d
     }()
 
+    /// Fixture files are named `<name>_<version>.json`: the test bundle
+    /// flattens folders, so names must be unique across versions.
     private func fixture(_ name: String, version: String = "v1") throws -> Data {
-        let bundle = Bundle(for: Self.self)
         let url = try XCTUnwrap(
-            bundle.url(forResource: name, withExtension: "json", subdirectory: "Fixtures/\(version)")
-                ?? bundle.url(forResource: name, withExtension: "json"),
-            "Missing fixture \(version)/\(name).json"
+            Bundle(for: Self.self).url(forResource: "\(name)_\(version)", withExtension: "json"),
+            "Missing fixture \(version)/\(name)_\(version).json"
         )
         return try Data(contentsOf: url)
     }
@@ -52,6 +52,29 @@ final class PersistedModelFixtureTests: XCTestCase {
     func testV1SupplyStockDecodes() throws {
         let stock = try decoder.decode([String: SupplyStock].self, from: fixture("supply_stock"))
         XCTAssertEqual(stock["Dish soap"], .low)
+    }
+
+    /// Tasks saved before rooms became freeform (#54): a fixed `category`
+    /// and a required `frequency`. "General" meant no room.
+    func testPre54TasksDecode() throws {
+        let tasks = try decoder.decode([HouseholdTask].self, from: fixture("tasks", version: "legacy-pre54"))
+        XCTAssertEqual(tasks.map(\.room), ["Bathroom", nil])
+        XCTAssertEqual(tasks.map(\.frequency), [.weekly, .daily])
+        XCTAssertEqual(tasks.first?.difficulty, .medium)
+    }
+
+    /// Builds from before #54 read `category` and a non-empty `frequency`;
+    /// new builds keep writing them until those builds have expired.
+    func testNewTasksStillWriteTheLegacyFields() throws {
+        let task = HouseholdTask(
+            id: UUID(), name: "Water plants", description: "", room: "Greenhouse",
+            frequency: .unscheduled, estimatedMinutes: 5, difficulty: .easy, supplies: [], isActive: true
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(task)) as? [String: Any])
+        XCTAssertEqual(json["category"] as? String, "General")
+        XCTAssertNotNil(json["frequency"] as? String)
     }
 
     // MARK: - Missing fields fall back to defaults

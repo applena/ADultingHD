@@ -332,7 +332,6 @@ struct TaskListView: View {
 
             let existingTaskNames = existingTaskNames
             ForEach(groupedCatalog, id: \.0) { room, tasks in
-                let category = TaskCategory.legacyFallback(for: room)
                 Section {
                     ForEach(tasks) { catalogTask in
                         CatalogRow(
@@ -342,7 +341,7 @@ struct TaskListView: View {
                     }
                 } header: {
                     HStack {
-                        Label(room, systemImage: category.icon)
+                        Label(room, systemImage: Theme.roomIcon(room))
                             .foregroundStyle(Theme.roomColor(room))
                         Spacer()
                         Text("\(tasks.count)")
@@ -389,7 +388,7 @@ struct TaskListView: View {
                 ForEach(roomFilterOptions, id: \.self) { room in
                     FilterChip(
                         label: room,
-                        icon: TaskCategory.legacyFallback(for: room).icon,
+                        icon: Theme.roomIcon(room),
                         isSelected: HouseholdTask.roomIdentity(selectedRoom) == HouseholdTask.roomIdentity(room)
                     ) {
                         selectedRoom = HouseholdTask.roomIdentity(selectedRoom) == HouseholdTask.roomIdentity(room) ? nil : room

@@ -94,7 +94,7 @@ final class CloudKitRecordTests: XCTestCase {
     func testTaskRoundTrip_minimal() {
         let task = HouseholdTask(
             id: UUID(), name: "Wash dishes", description: "Clean all dishes",
-            category: .kitchen, frequency: .daily, estimatedMinutes: 20,
+            room: "Kitchen", frequency: .daily, estimatedMinutes: 20,
             difficulty: .easy, supplies: [], isActive: true
         )
         let record = task.toCKRecord(zone: zone)
@@ -124,7 +124,7 @@ final class CloudKitRecordTests: XCTestCase {
         ]
         var task = HouseholdTask(
             id: UUID(), name: "Mow lawn", description: "Cut the grass",
-            category: .outdoor, frequency: .weekly, estimatedMinutes: 45,
+            room: "Outdoor", frequency: .weekly, estimatedMinutes: 45,
             difficulty: .medium, supplies: ["Fuel", "Ear protection"],
             isActive: false, lastCompleted: Date(timeIntervalSince1970: 1_700_000_000)
         )
@@ -151,7 +151,7 @@ final class CloudKitRecordTests: XCTestCase {
     func testTaskRoundTrip_customRoomAndNoScheduleUsesAdditiveFields() throws {
         var task = HouseholdTask(
             id: UUID(), name: "Sort costumes", description: "",
-            category: .general, frequency: .unscheduled, estimatedMinutes: 20,
+            room: nil, frequency: .unscheduled, estimatedMinutes: 20,
             difficulty: .medium, supplies: [], isActive: true
         )
         task.room = "Costume Closet"
@@ -186,7 +186,7 @@ final class CloudKitRecordTests: XCTestCase {
     func testTaskDecode_prefersLegacyPlanningFieldsWhenOlderClientEditsThem() throws {
         var task = HouseholdTask(
             id: UUID(), name: "Clean studio", description: "",
-            category: .office, frequency: .unscheduled, estimatedMinutes: 20,
+            room: "Office", frequency: .unscheduled, estimatedMinutes: 20,
             difficulty: .medium, supplies: [], isActive: true
         )
         task.room = "Art Studio"
@@ -206,7 +206,7 @@ final class CloudKitRecordTests: XCTestCase {
     func testTaskDecode_keepsAdditivePlanningFieldsWhenLegacySnapshotsMatch() throws {
         var task = HouseholdTask(
             id: UUID(), name: "Sort costumes", description: "",
-            category: .general, frequency: .unscheduled, estimatedMinutes: 20,
+            room: nil, frequency: .unscheduled, estimatedMinutes: 20,
             difficulty: .medium, supplies: [], isActive: true
         )
         task.room = "Costume Closet"
@@ -220,7 +220,7 @@ final class CloudKitRecordTests: XCTestCase {
     func testTaskRoundTrip_monthlyScheduledDay() {
         var task = HouseholdTask(
             id: UUID(), name: "Pay bills", description: "",
-            category: .office, frequency: .monthly, estimatedMinutes: 30,
+            room: "Office", frequency: .monthly, estimatedMinutes: 30,
             difficulty: .easy, supplies: [], isActive: true
         )
         task.scheduledDayOfMonth = 15
@@ -232,7 +232,7 @@ final class CloudKitRecordTests: XCTestCase {
     func testTaskRoundTrip_yearlyScheduledDayAndMonth() {
         var task = HouseholdTask(
             id: UUID(), name: "Clean gutters", description: "",
-            category: .outdoor, frequency: .yearly, estimatedMinutes: 90,
+            room: "Outdoor", frequency: .yearly, estimatedMinutes: 90,
             difficulty: .hard, supplies: [], isActive: true
         )
         task.scheduledDayOfMonth = 1
@@ -245,7 +245,7 @@ final class CloudKitRecordTests: XCTestCase {
     func testTaskRecord_omitsScheduledOverrideDate() {
         var task = HouseholdTask(
             id: UUID(), name: "Vacuum", description: "",
-            category: .livingRoom, frequency: .weekly, estimatedMinutes: 15,
+            room: "Living Room", frequency: .weekly, estimatedMinutes: 15,
             difficulty: .easy, supplies: [], isActive: true
         )
         task.scheduledWeekdays = [Weekday.monday.rawValue]
@@ -259,7 +259,7 @@ final class CloudKitRecordTests: XCTestCase {
     func testTaskRoundTrip_nilScheduledOverrideDate() {
         let task = HouseholdTask(
             id: UUID(), name: "Dust shelves", description: "",
-            category: .livingRoom, frequency: .weekly, estimatedMinutes: 10,
+            room: "Living Room", frequency: .weekly, estimatedMinutes: 10,
             difficulty: .easy, supplies: [], isActive: true
         )
         let decoded = HouseholdTask(from: task.toCKRecord(zone: zone))
@@ -277,7 +277,7 @@ final class CloudKitRecordTests: XCTestCase {
     func testTaskRecordID_usesTaskUUID() {
         let id = UUID()
         let task = HouseholdTask(
-            id: id, name: "Test", description: "", category: .general,
+            id: id, name: "Test", description: "", room: nil,
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy,
             supplies: [], isActive: true
         )
@@ -297,7 +297,7 @@ final class CloudKitRecordTests: XCTestCase {
 
     func testTaskRecord_omitsUndeployedRecurrenceFields() {
         var task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .general,
+            id: UUID(), name: "Test", description: "", room: nil,
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy,
             supplies: [], isActive: true
         )
@@ -314,7 +314,7 @@ final class CloudKitRecordTests: XCTestCase {
 
     func testTaskDecode_readsLegacyChecklistArray() throws {
         let task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .general,
+            id: UUID(), name: "Test", description: "", room: nil,
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy,
             supplies: [], isActive: true
         )
