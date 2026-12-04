@@ -43,9 +43,7 @@ struct ADultingHDApp: App {
                         storeManager.enableDemoMode()
                     }
                     if ProcessInfo.processInfo.arguments.contains("-onboarding") {
-                        let defaults = UserDefaults.standard
-                        defaults.set(false, forKey: PrefKey.hasCompletedOnboarding)
-                        defaults.removeObject(forKey: PrefKey.onboardingPlayerName)
+                        PrefKey.clearOnboardingState(UserDefaults.standard)
                     }
                     #endif
                     // Entitlement first: it is local, while the steps below

@@ -1,9 +1,7 @@
 import SwiftUI
 
-/// Hosts the five-page onboarding flow and its final Home walkthrough.
+/// Hosts first-run setup.
 struct WelcomeView: View {
-    @State private var selectedLocations: Set<HomeLocation> = []
-
     let onComplete: () -> Void
 
     var body: some View {
@@ -13,8 +11,6 @@ struct WelcomeView: View {
                 WelcomeIntroductionView(
                     width: geometry.size.width,
                     height: geometry.size.height,
-                    isActive: true,
-                    selectedLocations: $selectedLocations,
                     onComplete: onComplete
                 )
             }
@@ -31,7 +27,6 @@ struct WelcomeActionBar: View {
     var secondaryTitle: String? = nil
     var secondaryAction: (() -> Void)? = nil
     var secondaryIsDisabled = false
-    var isAccessibilityHidden = false
 
     var body: some View {
         VStack(spacing: 6) {
@@ -60,11 +55,8 @@ struct WelcomeActionBar: View {
             .buttonStyle(.plain)
             .disabled(isDisabled)
             .opacity(isDisabled ? 0.58 : 1)
-            .accessibilityIdentifier(
-                isAccessibilityHidden ? "onboarding-inactive-primary-action" : "onboarding-primary-action"
-            )
+            .accessibilityIdentifier("onboarding-primary-action")
             .accessibilityLabel(title)
-            .accessibilityHidden(isAccessibilityHidden)
 
             if let secondaryTitle, let secondaryAction {
                 Button(secondaryTitle, action: secondaryAction)
@@ -73,10 +65,7 @@ struct WelcomeActionBar: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .buttonStyle(.plain)
                     .disabled(secondaryIsDisabled)
-                    .accessibilityIdentifier(
-                        isAccessibilityHidden ? "onboarding-inactive-secondary-action" : "onboarding-secondary-action"
-                    )
-                    .accessibilityHidden(isAccessibilityHidden)
+                    .accessibilityIdentifier("onboarding-secondary-action")
             }
         }
         .padding(.horizontal, 16)

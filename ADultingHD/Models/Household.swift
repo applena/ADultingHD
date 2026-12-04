@@ -37,6 +37,11 @@ struct Household: Identifiable, Codable {
     /// changed back to household scope. Persisting this retry state prevents a
     /// failed/offline transition from being lost across app launches.
     var pendingPersonalTaskReleases: Set<UUID>
+    /// The household created at first launch, still only named by
+    /// onboarding. While it is also empty and unshared, accepting an invite
+    /// replaces it instead of keeping a stray household. A manual rename
+    /// clears it.
+    var isOnboardingBootstrap = false
 
     var ownerIsCurrentUser: Bool {
         if case .owned = ownership { return true }
@@ -100,17 +105,23 @@ struct Household: Identifiable, Codable {
         id: UUID? = nil,
         name: String,
         members: [UserProfile],
-        zoneName: String? = nil
+        zoneName: String? = nil,
+        isOnboardingBootstrap: Bool = false
     ) -> Household {
         let householdID = id ?? UUID()
-        return Household(
+        var household = Household(
             id: householdID,
             name: name,
             members: members,
             ownership: .owned,
             zoneName: zoneName ?? ZoneName.uniqueHousehold(for: householdID)
         )
+        household.isOnboardingBootstrap = isOnboardingBootstrap
+        return household
     }
+
+    /// The name of a household nobody has named yet.
+    static let defaultName = "My Household"
 
     /// Convenience constructor for a household joined via a CKShare invite.
     /// `zoneName` and `ownerUserRecordName` come from the share metadata's
@@ -139,6 +150,7 @@ struct Household: Identifiable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, createdAt, members, shareRecordName, ownership, zoneName, personalTaskIDs, cloudPersonalTaskIDs, pendingPersonalTaskReleases
+        case isOnboardingBootstrap
         // Schema-v3 compatibility. `ownership` is authoritative; these
         // shadow fields are dual-written so older synced clients still load.
         case ownerIsCurrentUser, ownerUserRecordName, inviterName
@@ -155,6 +167,9 @@ struct Household: Identifiable, Codable {
         personalTaskIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .personalTaskIDs) ?? []
         cloudPersonalTaskIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .cloudPersonalTaskIDs) ?? []
         pendingPersonalTaskReleases = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingPersonalTaskReleases) ?? []
+        // Older files: the untouched bootstrap was recognized by its name.
+        isOnboardingBootstrap = try container.decodeIfPresent(Bool.self, forKey: .isOnboardingBootstrap)
+            ?? (name == Household.defaultName)
 
         let legacyOwnerIsCurrentUser = try container.decodeIfPresent(Bool.self, forKey: .ownerIsCurrentUser) ?? true
         let legacyOwnerUserRecordName = try container.decodeIfPresent(String.self, forKey: .ownerUserRecordName)
@@ -183,6 +198,7 @@ struct Household: Identifiable, Codable {
         try container.encode(personalTaskIDs, forKey: .personalTaskIDs)
         try container.encode(cloudPersonalTaskIDs, forKey: .cloudPersonalTaskIDs)
         try container.encode(pendingPersonalTaskReleases, forKey: .pendingPersonalTaskReleases)
+        if isOnboardingBootstrap { try container.encode(true, forKey: .isOnboardingBootstrap) }
         // Dual-write schema-v3 ownership keys while household indexes sync
         // through iCloud to devices that may still run an older app build.
         switch ownership {

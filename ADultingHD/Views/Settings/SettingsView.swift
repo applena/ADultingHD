@@ -21,7 +21,6 @@ struct SettingsView: View {
     @State private var exportError: String?
     @State private var isExporting = false
     @State private var showProUpgrade = false
-    @State private var showWelcomeTour = false
     @State private var showRedeemCode = false
     @State private var editingPlayerName: String = ""
     #if os(iOS)
@@ -163,9 +162,6 @@ struct SettingsView: View {
         }
         #endif
         #if os(iOS)
-        .fullScreenCover(isPresented: $showWelcomeTour) {
-            welcomeTourReplay
-        }
         .sheet(isPresented: $showingMailComposer) {
             MailComposer(
                 recipient: Self.feedbackEmail,
@@ -180,11 +176,6 @@ struct SettingsView: View {
                 exportCompletionError = error
                 exportFile = nil
             }
-        }
-        #else
-        .sheet(isPresented: $showWelcomeTour) {
-            welcomeTourReplay
-                .frame(minWidth: 520, minHeight: 640)
         }
         #endif
     }
@@ -493,14 +484,6 @@ struct SettingsView: View {
                 #endif
             }
 
-            Section("Tour") {
-                Button { showWelcomeTour = true } label: {
-                    Label("Show Welcome Tour", systemImage: "sparkles")
-                }
-                Text("Replay the introduction to see how ADultingHD works.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
 
             Section("Legal") {
                 Link(destination: Self.privacyURL) {
@@ -512,18 +495,6 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-    }
-
-    /// Read-only replay: no rename, seeding, sharing, or leaving.
-    private var welcomeTourReplay: some View {
-        HomeOnboardingTourView(
-            playerName: dataStore.profile.name,
-            tasks: dataStore.activeTasks,
-            onboardingPosition: 1,
-            onboardingTotal: 1,
-            onComplete: { showWelcomeTour = false },
-            isReplay: true
-        )
     }
 
     // MARK: - Helpers
