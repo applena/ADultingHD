@@ -49,7 +49,6 @@ final class HouseholdInvitationTests: XCTestCase {
     }
 
     private func fixture(bootstrap: Bool = false) async throws -> Fixture {
-        try StorageTestPreferences.preserve(in: self)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let storage = TaskStore(directory: root)
@@ -65,7 +64,7 @@ final class HouseholdInvitationTests: XCTestCase {
             households: [source], activeHouseholdId: source.id, schemaVersion: HouseholdIndex.currentSchemaVersion
         ))
         let cloud = CloudBoundary()
-        let data = DataStore(store: storage, invitationClient: cloud.client)
+        let data = DataStore.isolated(store: storage, invitationClient: cloud.client)
         await data.load()
         return Fixture(root: root, storage: storage, data: data, cloud: cloud, sourceID: source.id)
     }
@@ -162,7 +161,7 @@ final class HouseholdInvitationTests: XCTestCase {
         let sourceTasks = await f.storage.loadTasks(for: f.sourceID)
         XCTAssertEqual(sourceTasks.map(\.id), [sourceTask.id])
 
-        let reopened = DataStore(store: TaskStore(directory: f.root), invitationClient: f.cloud.client)
+        let reopened = DataStore.isolated(store: TaskStore(directory: f.root), invitationClient: f.cloud.client)
         await reopened.load()
         XCTAssertEqual(reopened.activeHouseholdId, joinedID)
         XCTAssertEqual(reopened.tasks.map(\.id), [invitedTask.id])

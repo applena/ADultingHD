@@ -2,15 +2,7 @@ import XCTest
 @testable import ADultingHD
 
 final class DerivedTaskStateTests: XCTestCase {
-    private let utc: Calendar = {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: "UTC")!
-        return cal
-    }()
-
-    private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
-        utc.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
-    }
+    private let utc = TestFixtures.utc
 
     private func weekly(_ name: String, weekday: Int, createdAt: Date, isActive: Bool = true) -> HouseholdTask {
         var task = HouseholdTask(
@@ -24,8 +16,8 @@ final class DerivedTaskStateTests: XCTestCase {
     }
 
     // 2024-03-06 is a Wednesday (weekday 4).
-    private lazy var wednesday = date(2024, 3, 6)
-    private lazy var created = date(2024, 3, 3) // Sunday
+    private lazy var wednesday = TestFixtures.date(2024, 3, 6)
+    private lazy var created = TestFixtures.date(2024, 3, 3) // Sunday
 
     func testDueListsOverdueFirstAndSplitsOutOverdue() {
         let monday = weekly("Monday", weekday: 2, createdAt: created)
@@ -69,18 +61,17 @@ final class DerivedTaskStateTests: XCTestCase {
 
     func testIsShownIsTheRescheduleNoOpRule() {
         let today = utc.startOfDay(for: wednesday)
-        let overdue = date(2024, 3, 4)
+        let overdue = TestFixtures.date(2024, 3, 4)
         XCTAssertTrue(DerivedTaskState.isShown(occurrence: overdue, on: today, today: today, calendar: utc))
-        XCTAssertFalse(DerivedTaskState.isShown(occurrence: overdue, on: date(2024, 3, 7), today: today, calendar: utc))
-        XCTAssertTrue(DerivedTaskState.isShown(occurrence: date(2024, 3, 8), on: date(2024, 3, 8), today: today, calendar: utc))
+        XCTAssertFalse(DerivedTaskState.isShown(occurrence: overdue, on: TestFixtures.date(2024, 3, 7), today: today, calendar: utc))
+        XCTAssertTrue(DerivedTaskState.isShown(occurrence: TestFixtures.date(2024, 3, 8), on: TestFixtures.date(2024, 3, 8), today: today, calendar: utc))
     }
 
     @MainActor
     func testDataStoreRebuildsAfterTasksChange() async throws {
-        try StorageTestPreferences.preserve(in: self)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
-        let data = DataStore(store: TaskStore(directory: root))
+        let data = DataStore.isolated(store: TaskStore(directory: root))
         await data.load()
         XCTAssertTrue(data.dueTasks.isEmpty)
 

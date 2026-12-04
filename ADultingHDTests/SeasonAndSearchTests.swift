@@ -2,11 +2,7 @@ import XCTest
 @testable import ADultingHD
 
 final class SeasonAndSearchTests: XCTestCase {
-    private let utc: Calendar = {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: "UTC")!
-        return cal
-    }()
+    private let utc = TestFixtures.utc
 
     private func month(_ m: Int) -> Date {
         utc.date(from: DateComponents(year: 2026, month: m, day: 15))!
@@ -41,5 +37,20 @@ final class SeasonAndSearchTests: XCTestCase {
         XCTAssertFalse("Vacuum".matchesSearch("dish"))
         XCTAssertTrue("Anything".matchesSearch("  "))
         XCTAssertEqual("  Wash DISHES ".nameKey, "wash dishes")
+    }
+
+    func testSuggestionsCoverEverySeason() {
+        XCTAssertEqual(Set(seasonalSuggestions.map(\.season)), [.spring, .summer, .fall, .winter])
+    }
+
+    func testSuggestionBecomesAYearlyTask() {
+        let suggestion = seasonalSuggestions[0]
+        let task = suggestion.toTask()
+        XCTAssertEqual(task.name, suggestion.name)
+        XCTAssertEqual(task.description, suggestion.description)
+        XCTAssertEqual(task.room, suggestion.suggestedRoom)
+        XCTAssertEqual(task.difficulty, suggestion.difficulty)
+        XCTAssertTrue(task.isActive)
+        XCTAssertEqual(task.frequency, .yearly)
     }
 }

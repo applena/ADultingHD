@@ -11,15 +11,7 @@ final class DataStoreTests: XCTestCase {
 
     /// A fixed, UTC-based calendar so weekday math doesn't depend on the
     /// machine running the test — matches `RecurrenceTests`' fixture.
-    private let utc: Calendar = {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: "UTC")!
-        return cal
-    }()
-
-    private func utcDate(_ year: Int, _ month: Int, _ day: Int, hour: Int = 12) -> Date {
-        utc.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
-    }
+    private let utc = TestFixtures.utc
 
     private func makeTask(frequency: TaskFrequency = .weekly, scheduledWeekdays: [Int] = [Weekday.monday.rawValue], createdAt: Date = Date()) -> HouseholdTask {
         var task = HouseholdTask(
@@ -33,9 +25,9 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testMergeCloudTasksPreservesLocalRecurrenceMetadata() {
-        let createdAt = utcDate(2024, 3, 4)
+        let createdAt = TestFixtures.date(2024, 3, 4)
         var localTask = makeTask(createdAt: createdAt)
-        localTask.scheduledOverrideDate = utcDate(2024, 3, 6)
+        localTask.scheduledOverrideDate = TestFixtures.date(2024, 3, 6)
 
         var cloudTask = localTask
         cloudTask.name = "Cloud name"
@@ -57,64 +49,64 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testMergeClearsRescheduleWhenHousemateCompletedTask() {
-        var localTask = makeTask(createdAt: utcDate(2024, 3, 1))
-        localTask.lastCompleted = utcDate(2024, 3, 2)
-        localTask.scheduledOverrideDate = utcDate(2024, 3, 9)
+        var localTask = makeTask(createdAt: TestFixtures.date(2024, 3, 1))
+        localTask.lastCompleted = TestFixtures.date(2024, 3, 2)
+        localTask.scheduledOverrideDate = TestFixtures.date(2024, 3, 9)
         var cloudTask = localTask
         cloudTask.scheduledOverrideDate = nil
-        cloudTask.lastCompleted = utcDate(2024, 3, 8)
+        cloudTask.lastCompleted = TestFixtures.date(2024, 3, 8)
 
         let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask], completions: [])
 
         XCTAssertNil(merged.first?.scheduledOverrideDate)
-        XCTAssertEqual(merged.first?.lastCompleted, utcDate(2024, 3, 8))
+        XCTAssertEqual(merged.first?.lastCompleted, TestFixtures.date(2024, 3, 8))
     }
 
     func testMergeClearsOneTimeDueDateWhenHousemateCompletedIt() {
-        var localTask = makeTask(frequency: .unscheduled, createdAt: utcDate(2024, 3, 1))
-        localTask.scheduledOverrideDate = utcDate(2024, 3, 5)
+        var localTask = makeTask(frequency: .unscheduled, createdAt: TestFixtures.date(2024, 3, 1))
+        localTask.scheduledOverrideDate = TestFixtures.date(2024, 3, 5)
         var cloudTask = localTask
         cloudTask.scheduledOverrideDate = nil
-        let housemateDone = completion(of: localTask, at: utcDate(2024, 3, 5))
+        let housemateDone = completion(of: localTask, at: TestFixtures.date(2024, 3, 5))
 
         let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask], completions: [housemateDone])
 
         XCTAssertNil(merged.first?.scheduledOverrideDate)
-        XCTAssertEqual(merged.first?.isDue(on: utcDate(2024, 3, 6)), false)
+        XCTAssertEqual(merged.first?.isDue(on: TestFixtures.date(2024, 3, 6)), false)
     }
 
     func testMergeKeepsLocalRescheduleWithoutNewerCompletion() {
-        var localTask = makeTask(createdAt: utcDate(2024, 3, 1))
-        localTask.lastCompleted = utcDate(2024, 3, 2)
-        localTask.scheduledOverrideDate = utcDate(2024, 3, 9)
+        var localTask = makeTask(createdAt: TestFixtures.date(2024, 3, 1))
+        localTask.lastCompleted = TestFixtures.date(2024, 3, 2)
+        localTask.scheduledOverrideDate = TestFixtures.date(2024, 3, 9)
         var cloudTask = localTask
         cloudTask.scheduledOverrideDate = nil
 
         let merged = DataStore.mergeCloudTasks(
             [cloudTask], preserving: [localTask],
-            completions: [completion(of: localTask, at: utcDate(2024, 3, 2))]
+            completions: [completion(of: localTask, at: TestFixtures.date(2024, 3, 2))]
         )
 
-        XCTAssertEqual(merged.first?.scheduledOverrideDate, utcDate(2024, 3, 9))
+        XCTAssertEqual(merged.first?.scheduledOverrideDate, TestFixtures.date(2024, 3, 9))
     }
 
     func testMergeKeepsNewestKnownCompletionOverStaleCloudRecord() {
-        var localTask = makeTask(createdAt: utcDate(2024, 3, 1))
-        localTask.lastCompleted = utcDate(2024, 3, 10)
+        var localTask = makeTask(createdAt: TestFixtures.date(2024, 3, 1))
+        localTask.lastCompleted = TestFixtures.date(2024, 3, 10)
         var cloudTask = localTask
-        cloudTask.lastCompleted = utcDate(2024, 3, 4)
+        cloudTask.lastCompleted = TestFixtures.date(2024, 3, 4)
         let history = [
-            completion(of: localTask, at: utcDate(2024, 3, 4)),
-            completion(of: localTask, at: utcDate(2024, 3, 10)),
+            completion(of: localTask, at: TestFixtures.date(2024, 3, 4)),
+            completion(of: localTask, at: TestFixtures.date(2024, 3, 10)),
         ]
 
         let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask], completions: history)
 
-        XCTAssertEqual(merged.first?.lastCompleted, utcDate(2024, 3, 10))
+        XCTAssertEqual(merged.first?.lastCompleted, TestFixtures.date(2024, 3, 10))
     }
 
     func testUpdateTaskClearsOverrideWhenRecurrenceRuleChanges() async {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let original = makeTask()
         dataStore.tasks = [original]
 
@@ -136,7 +128,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testUpdateTaskPreservesOverrideWhenRecurrenceRuleUnchanged() async {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let original = makeTask()
         dataStore.tasks = [original]
 
@@ -155,8 +147,8 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testUpdateTaskPreservesNewOneTimeDateWhenChangingFromRecurring() async {
-        let dataStore = DataStore()
-        let dueDate = utcDate(2026, 9, 1)
+        let dataStore = DataStore.isolated()
+        let dueDate = TestFixtures.date(2026, 9, 1)
         var original = makeTask(frequency: .weekly)
         original.scheduledOverrideDate = dueDate
         dataStore.tasks = [original]
@@ -175,13 +167,13 @@ final class DataStoreTests: XCTestCase {
     // MARK: - rescheduleTask (the drag-to-reschedule entry point)
 
     func testRescheduleTaskSetsOverrideForDifferentDay() async {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         // Created Monday, scheduled for Monday: first occurrence is that Monday.
-        let monday = utcDate(2024, 3, 4)
+        let monday = TestFixtures.date(2024, 3, 4)
         let task = makeTask(scheduledWeekdays: [Weekday.monday.rawValue], createdAt: monday)
         dataStore.tasks = [task]
 
-        let wednesday = utcDate(2024, 3, 6)
+        let wednesday = TestFixtures.date(2024, 3, 6)
         await dataStore.rescheduleTask(task, to: wednesday, on: monday, calendar: utc)
 
         XCTAssertEqual(dataStore.tasks.first?.scheduledOverrideDate, utc.startOfDay(for: wednesday))
@@ -190,8 +182,8 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testRescheduleTaskOntoCurrentOccurrenceDayIsNoOp() async {
-        let dataStore = DataStore()
-        let monday = utcDate(2024, 3, 4)
+        let dataStore = DataStore.isolated()
+        let monday = TestFixtures.date(2024, 3, 4)
         let task = makeTask(scheduledWeekdays: [Weekday.monday.rawValue], createdAt: monday)
         dataStore.tasks = [task]
 
@@ -203,12 +195,12 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testRescheduleTaskOntoTodayIsNoOpForOverdueTaskShownViaCarryForward() async {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         // Scheduled for Monday 3/4, never completed — that Monday is its
         // fixed occurrence. Ten days later it's well overdue and shown on
         // "today"'s card via carry-forward, not because today IS 3/4.
-        let occurrenceDay = utcDate(2024, 3, 4)
-        let today = utcDate(2024, 3, 14)
+        let occurrenceDay = TestFixtures.date(2024, 3, 4)
+        let today = TestFixtures.date(2024, 3, 14)
         let task = makeTask(scheduledWeekdays: [Weekday.monday.rawValue], createdAt: occurrenceDay)
         dataStore.tasks = [task]
 
@@ -221,15 +213,15 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testRescheduleTaskRejectsDateBeforeToday() async {
-        let dataStore = DataStore()
-        let occurrenceDay = utcDate(2024, 3, 4)
-        let today = utcDate(2024, 3, 14)
+        let dataStore = DataStore.isolated()
+        let occurrenceDay = TestFixtures.date(2024, 3, 4)
+        let today = TestFixtures.date(2024, 3, 14)
         let task = makeTask(scheduledWeekdays: [Weekday.monday.rawValue], createdAt: occurrenceDay)
         dataStore.tasks = [task]
 
         // The week view lets you browse past weeks via the date picker, but
         // rescheduling into the past isn't a supported drop target.
-        let pastDay = utcDate(2024, 3, 10)
+        let pastDay = TestFixtures.date(2024, 3, 10)
         let moved = await dataStore.rescheduleTask(task, to: pastDay, on: today, calendar: utc)
 
         XCTAssertFalse(moved)
@@ -237,7 +229,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testUndoRestoresRescheduleOnRecurringTask() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let today = Calendar.current.startOfDay(for: Date())
         var task = makeTask(frequency: .weekly, createdAt: today.addingTimeInterval(-30 * 86_400))
         task.scheduledOverrideDate = today
@@ -277,7 +269,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testSeedOnboardingTasksKeepsSelectedCatalogAndCustomTasks() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let customTask = try XCTUnwrap(makeOnboardingCustomTask(named: "Polish the moon"))
 
         await dataStore.seedOnboardingTasks(
@@ -297,7 +289,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testSeedOnboardingTasksIntoExistingHouseholdOnlyAdds() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let existing = makeTask(frequency: .weekly)
         var duplicate = makeTask(frequency: .weekly)
         duplicate.name = "  \(taskCatalog[0].name.uppercased()) "
@@ -311,7 +303,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testExistingUserDataBlocksBootstrapRename() {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         XCTAssertFalse(dataStore.hasExistingUserData)
         XCTAssertTrue(dataStore.activeHouseholdIsUntouchedBootstrap)
 
@@ -325,7 +317,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testCompletingUnscheduledTaskRecordsProgressWithoutMakingItDue() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let task = try XCTUnwrap(makeOnboardingCustomTask(named: "Call the landlord"))
         dataStore.tasks = [task]
 
@@ -337,7 +329,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testNameOnlyTaskIsListedAnytimeUntilDone() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let task = try XCTUnwrap(makeOnboardingCustomTask(named: "Call the landlord"))
         dataStore.tasks = [task]
         XCTAssertEqual(dataStore.anytimeTasks.map(\.id), [task.id])
@@ -407,7 +399,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testCompleterIdentifiesMemberAndTreatsLegacyAsSelf() {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let task = makeTask()
         func completion(by id: UUID?) -> TaskCompletion {
             TaskCompletion(id: UUID(), taskId: task.id, taskName: task.name, completedAt: Date(),
@@ -436,7 +428,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testCompletionQueuesCelebrationAndDismissRemovesIt() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let task = makeTask(frequency: .daily)
         dataStore.tasks = [task]
         await dataStore.completeTask(task)
@@ -447,7 +439,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testDoubleTapCompletesOnce() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let task = makeTask(frequency: .daily)
         dataStore.tasks = [task]
 
@@ -473,7 +465,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testUnscheduledTaskDoesNotBlockRecurringConsistencyBonuses() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let recurringTask = makeTask(frequency: .daily)
         let unscheduledTask = try XCTUnwrap(makeOnboardingCustomTask(named: "Organize someday"))
         dataStore.tasks = [recurringTask, unscheduledTask]
@@ -486,7 +478,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testCompletingOnlyUnscheduledWorkDoesNotAwardConsistencyBonuses() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let task = try XCTUnwrap(makeOnboardingCustomTask(named: "Organize someday"))
         dataStore.tasks = [task]
 
@@ -496,7 +488,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testCompletingOneTimeDueWorkAwardsOnlyTheDailyClearBonus() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         var task = try XCTUnwrap(makeOnboardingCustomTask(named: "Call the landlord"))
         task.scheduledOverrideDate = Date()
         dataStore.tasks = [task]
@@ -511,7 +503,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testUndoOneTimeCompletionRestoresItsDueDate() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         var task = try XCTUnwrap(makeOnboardingCustomTask(named: "Call the landlord"))
         let dueDate = Calendar.current.startOfDay(for: Date())
         task.scheduledOverrideDate = dueDate
@@ -528,7 +520,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testUndoRecurringCompletionPreservesOneTimeDateAddedLater() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let task = makeTask(frequency: .weekly)
         dataStore.tasks = [task]
 
@@ -549,7 +541,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testRoomGroupingDeduplicatesCaseAndDiacriticVariants() {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         var first = makeTask()
         first.room = "Café"
         var second = makeTask()
@@ -562,7 +554,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testAddingPersonalTaskAssignsItToCurrentProfile() async {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         var task = makeTask()
         task.isPersonal = true
         task.defaultAssigneeId = UUID()
@@ -574,7 +566,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testUpdatingPersonalTaskCannotAssignItToHousemate() async {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let original = makeTask()
         dataStore.tasks = [original]
 
@@ -587,7 +579,6 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testLoadDoesNotRewriteUnattributableLegacyCompletions() async throws {
-        try StorageTestPreferences.preserve(in: self)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let storage = TaskStore(directory: root)
@@ -606,14 +597,13 @@ final class DataStoreTests: XCTestCase {
         let past = Date(timeIntervalSince1970: 1_000_000)
         try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: completionsFile.path)
 
-        await DataStore(store: storage).load()
+        await DataStore.isolated(store: storage).load()
 
         let modified = try FileManager.default.attributesOfItem(atPath: completionsFile.path)[.modificationDate] as? Date
         XCTAssertEqual(modified, past)
     }
 
     func testJoinedMemberCanChangeScopeAndPersonalCompletionStaysOffLeaderboard() async throws {
-        try StorageTestPreferences.preserve(in: self)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let storage = TaskStore(directory: root)
@@ -629,7 +619,7 @@ final class DataStoreTests: XCTestCase {
             households: [home], activeHouseholdId: home.id,
             schemaVersion: HouseholdIndex.currentSchemaVersion
         ))
-        let dataStore = DataStore(store: storage)
+        let dataStore = DataStore.isolated(store: storage)
         await dataStore.load()
         XCTAssertFalse(dataStore.activeHousehold.ownerIsCurrentUser)
 
@@ -647,7 +637,7 @@ final class DataStoreTests: XCTestCase {
         XCTAssertTrue(dataStore.householdContributions.isEmpty)
         XCTAssertTrue(dataStore.weeklyLeaderboard.allSatisfy { $0.taskCount == 0 && $0.weeklyXP == 0 })
 
-        let reloaded = DataStore(store: storage)
+        let reloaded = DataStore.isolated(store: storage)
         await reloaded.load()
         XCTAssertTrue(reloaded.tasks.first?.isPersonal == true)
         XCTAssertEqual(reloaded.tasks.first?.defaultAssigneeId, profile.id)
@@ -661,7 +651,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testPersonalTaskOwnershipSurvivesTaskDeletion() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         await dataStore.createHousehold(name: "Personal task test")
 
         var task = makeTask()
@@ -676,7 +666,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testReturningPersonalTaskToHouseholdScopeReleasesOwnership() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         await dataStore.createHousehold(name: "Scope transition test")
 
         var task = makeTask()
@@ -695,7 +685,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testResolveNameClashUsesTrimmedCaseInsensitiveComparison() async {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         dataStore.pendingNameClash = DataStore.NameClash(
             householdName: "Maple House",
             existingNames: ["Alex"],
@@ -713,7 +703,7 @@ final class DataStoreTests: XCTestCase {
     // MARK: - completeTask / uncompleteTask (Dashboard's Completed Tasks undo, issue #16)
 
     func testUncompleteTaskReversesXPCoinsAndCompletionCount() async {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let task = makeTask(frequency: .daily)
         // A second, never-completed due task keeps `dueTasks` non-empty so
         // completing `task` doesn't also trigger the daily consistency
@@ -741,7 +731,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testUncompleteTaskReversesPeriodBonusesAndAllowsReearningThem() async {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let task = makeTask(frequency: .daily)
         dataStore.tasks = [task]
 
@@ -773,7 +763,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testUncompleteTaskUnwindsStreakWhenItWasTodaysOnlyCompletion() async {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let task = makeTask(frequency: .daily)
         dataStore.tasks = [task]
 
@@ -788,7 +778,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testUncompleteTaskLeavesStreakAloneWhenOtherCompletionsRemainToday() async {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         let taskA = makeTask(frequency: .daily)
         var taskB = makeTask(frequency: .daily)
         taskB.name = "Task B"
@@ -824,7 +814,7 @@ final class DataStoreTests: XCTestCase {
     // unsigned test build — see `CloudKitIntegrationTests`.
 
     func testCloudKitCleanupTargetsFlagsUnconfirmedOwnedHouseholdsAsAmbiguousRegardlessOfDeviceFlag() async {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         await dataStore.createHousehold(name: "First")
         await dataStore.createHousehold(name: "Second")
         let households = dataStore.listHouseholds()
@@ -843,7 +833,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testCloudKitCleanupTargetsConfirmsHouseholdWithShareRecordNameWithoutAmbiguity() async throws {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         await dataStore.createHousehold(name: "First")
         var household = try XCTUnwrap(dataStore.listHouseholds().first)
         household.shareRecordName = "cloudkit.share.record"
@@ -854,7 +844,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testCloudKitCleanupTargetsConfirmsJoinedHouseholdWithoutAmbiguity() async {
-        let dataStore = DataStore()
+        let dataStore = DataStore.isolated()
         // A joined household only exists because it was shared with this
         // device — cleanup always applies, with no dependence on
         // shareRecordName or the device-wide sharing flag.

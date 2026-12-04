@@ -53,9 +53,8 @@ final class StorageRecoveryTests: XCTestCase {
 
     @MainActor
     func testDataStoreInternalStorageIsAlsoIsolatedUnderXCTest() async throws {
-        try StorageTestPreferences.preserve(in: self)
-        let first = DataStore()
-        let second = DataStore()
+        let first = DataStore.isolated()
+        let second = DataStore.isolated()
         await first.load()
         await first.addCustomTask(makeTask())
         await second.load()

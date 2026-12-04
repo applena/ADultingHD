@@ -12,15 +12,7 @@ final class RecurrenceTests: XCTestCase {
 
     /// A fixed, UTC-based calendar so weekday/day-of-month math in these
     /// tests doesn't depend on the machine running them.
-    private let utc: Calendar = {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: "UTC")!
-        return cal
-    }()
-
-    private func utcDate(_ year: Int, _ month: Int, _ day: Int, hour: Int = 12, minute: Int = 0) -> Date {
-        utc.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
-    }
+    private let utc = TestFixtures.utc
 
     private func makeTask(
         frequency: TaskFrequency,
@@ -50,7 +42,7 @@ final class RecurrenceTests: XCTestCase {
         // A freshly created weekly task with no explicit schedule (the
         // catalog/onboarding default) is immediately actionable, not born
         // overdue — fixes the regression from #11's removal of default seeding.
-        let now = utcDate(2024, 3, 6)
+        let now = TestFixtures.date(2024, 3, 6)
         let task = makeTask(frequency: .weekly, createdAt: now)
         XCTAssertTrue(task.isDue(on: now, calendar: utc))
         XCTAssertFalse(task.isOverdue(on: now, calendar: utc))
@@ -60,8 +52,8 @@ final class RecurrenceTests: XCTestCase {
         // An anchor-less task that's sat untouched for weeks should still
         // become overdue — carry-forward isn't limited to tasks that have
         // been completed at least once.
-        let createdAt = utcDate(2024, 2, 20)
-        let referenceDate = utcDate(2024, 3, 6)
+        let createdAt = TestFixtures.date(2024, 2, 20)
+        let referenceDate = TestFixtures.date(2024, 3, 6)
         let task = makeTask(frequency: .weekly, createdAt: createdAt)
         XCTAssertTrue(task.isOverdue(on: referenceDate, calendar: utc))
         XCTAssertEqual(task.daysOverdue(on: referenceDate, calendar: utc), 15)
@@ -70,15 +62,15 @@ final class RecurrenceTests: XCTestCase {
     func testNeverCompletedScheduledTaskAnchorsToNextMatchNotEveryDate() {
         // Created Wednesday, scheduled for Monday: the first occurrence is
         // the upcoming Monday, not "every date" and not "tomorrow."
-        let wednesday = utcDate(2024, 3, 6)
+        let wednesday = TestFixtures.date(2024, 3, 6)
         let task = makeTask(frequency: .weekly, scheduledWeekdays: [Weekday.monday.rawValue], createdAt: wednesday)
 
-        let nextMonday = utcDate(2024, 3, 11)
+        let nextMonday = TestFixtures.date(2024, 3, 11)
         XCTAssertEqual(task.nextOccurrence(calendar: utc).map { utc.startOfDay(for: $0) }, utc.startOfDay(for: nextMonday))
 
         // Not due on the creation day, or any day before that Monday.
         XCTAssertFalse(task.isDue(on: wednesday, calendar: utc))
-        XCTAssertFalse(task.isDue(on: utcDate(2024, 3, 10), calendar: utc))
+        XCTAssertFalse(task.isDue(on: TestFixtures.date(2024, 3, 10), calendar: utc))
         // Not overdue before the first occurrence has passed.
         XCTAssertFalse(task.isOverdue(on: wednesday, calendar: utc))
         XCTAssertFalse(task.isOverdue(on: nextMonday, calendar: utc))
@@ -88,8 +80,8 @@ final class RecurrenceTests: XCTestCase {
         // Created 10 days ago, scheduled for Monday, still never completed:
         // that first Monday has already come and gone, so it must now be
         // overdue — not perpetually re-anchored to "whatever day you ask."
-        let createdAt = utcDate(2024, 2, 26) // a Monday
-        let referenceDate = utcDate(2024, 3, 6) // the following Wednesday
+        let createdAt = TestFixtures.date(2024, 2, 26) // a Monday
+        let referenceDate = TestFixtures.date(2024, 3, 6) // the following Wednesday
         let task = makeTask(frequency: .weekly, scheduledWeekdays: [Weekday.monday.rawValue], createdAt: createdAt)
 
         // First occurrence is the creation day itself (it matches the schedule).
@@ -99,17 +91,17 @@ final class RecurrenceTests: XCTestCase {
     }
 
     func testInactiveTaskHasNoOccurrenceAndIsNeverDueOrOverdue() {
-        var task = makeTask(frequency: .daily, createdAt: utcDate(2024, 1, 1))
+        var task = makeTask(frequency: .daily, createdAt: TestFixtures.date(2024, 1, 1))
         task.isActive = false
-        let referenceDate = utcDate(2024, 3, 6)
+        let referenceDate = TestFixtures.date(2024, 3, 6)
         XCTAssertNil(task.nextOccurrence(calendar: utc))
         XCTAssertFalse(task.isDue(on: referenceDate, calendar: utc))
         XCTAssertFalse(task.isOverdue(on: referenceDate, calendar: utc))
     }
 
     func testUnscheduledTaskHasNoOccurrenceButRemainsActive() {
-        let referenceDate = utcDate(2024, 3, 6)
-        let task = makeTask(frequency: .unscheduled, createdAt: utcDate(2024, 1, 1))
+        let referenceDate = TestFixtures.date(2024, 3, 6)
+        let task = makeTask(frequency: .unscheduled, createdAt: TestFixtures.date(2024, 1, 1))
 
         XCTAssertTrue(task.isActive)
         XCTAssertNil(task.nextOccurrence(calendar: utc))
@@ -118,15 +110,15 @@ final class RecurrenceTests: XCTestCase {
     }
 
     func testUnscheduledTaskCanCarryAOneTimeOverrideDate() {
-        let dueDate = utcDate(2024, 3, 10)
+        let dueDate = TestFixtures.date(2024, 3, 10)
         let task = makeTask(
             frequency: .unscheduled,
             scheduledOverrideDate: dueDate,
-            createdAt: utcDate(2024, 3, 1)
+            createdAt: TestFixtures.date(2024, 3, 1)
         )
 
         XCTAssertEqual(task.nextOccurrence(calendar: utc), utc.startOfDay(for: dueDate))
-        XCTAssertFalse(task.isDue(on: utcDate(2024, 3, 9), calendar: utc))
+        XCTAssertFalse(task.isDue(on: TestFixtures.date(2024, 3, 9), calendar: utc))
         XCTAssertTrue(task.isDue(on: dueDate, calendar: utc))
     }
 
@@ -135,12 +127,12 @@ final class RecurrenceTests: XCTestCase {
     func testOnScheduleCompletionRollsToNextMatchingWeek() {
         // Completed exactly on the scheduled Monday: next occurrence is
         // next week's Monday, not any day in between.
-        let monday = utcDate(2024, 3, 4)
+        let monday = TestFixtures.date(2024, 3, 4)
         let task = makeTask(frequency: .weekly, scheduledWeekdays: [Weekday.monday.rawValue], lastCompleted: monday, createdAt: monday)
 
-        let nextMonday = utcDate(2024, 3, 11)
+        let nextMonday = TestFixtures.date(2024, 3, 11)
         XCTAssertEqual(task.nextOccurrence(calendar: utc).map { utc.startOfDay(for: $0) }, utc.startOfDay(for: nextMonday))
-        XCTAssertFalse(task.isDue(on: utcDate(2024, 3, 8), calendar: utc)) // Friday that week: not due yet
+        XCTAssertFalse(task.isDue(on: TestFixtures.date(2024, 3, 8), calendar: utc)) // Friday that week: not due yet
     }
 
     // MARK: - Late / on-time / early completions per frequency (#91)
@@ -250,14 +242,14 @@ final class RecurrenceTests: XCTestCase {
         // Missed Monday's occurrence entirely: it should stay due AND
         // overdue on every subsequent day, with the overdue count climbing
         // each day, until actually completed.
-        let onScheduleCompletion = utcDate(2024, 3, 4) // Monday
+        let onScheduleCompletion = TestFixtures.date(2024, 3, 4) // Monday
         let task = makeTask(
             frequency: .weekly, scheduledWeekdays: [Weekday.monday.rawValue],
             lastCompleted: onScheduleCompletion, createdAt: onScheduleCompletion
         )
         // Next occurrence is Mar 11. Check the days after it passes.
         for (dayOffset, expectedOverdue) in [(0, 0), (1, 1), (2, 2), (5, 5)] {
-            let checkDate = utc.date(byAdding: .day, value: dayOffset, to: utcDate(2024, 3, 11))!
+            let checkDate = utc.date(byAdding: .day, value: dayOffset, to: TestFixtures.date(2024, 3, 11))!
             XCTAssertTrue(task.isDue(on: checkDate, calendar: utc), "should still be due at +\(dayOffset)d")
             XCTAssertEqual(task.daysOverdue(on: checkDate, calendar: utc), expectedOverdue, "overdue count at +\(dayOffset)d")
         }
@@ -266,14 +258,14 @@ final class RecurrenceTests: XCTestCase {
     // MARK: - Month / year rollover
 
     func testMonthlyScheduleRollsOverToNextMonth() {
-        let jan28 = utcDate(2024, 1, 28)
+        let jan28 = TestFixtures.date(2024, 1, 28)
         let task = makeTask(frequency: .monthly, scheduledDayOfMonth: 28, lastCompleted: jan28, createdAt: jan28)
-        let feb28 = utcDate(2024, 2, 28)
+        let feb28 = TestFixtures.date(2024, 2, 28)
         XCTAssertEqual(task.nextOccurrence(calendar: utc).map { utc.startOfDay(for: $0) }, utc.startOfDay(for: feb28))
     }
 
     func testYearlyScheduleRollsOverAcrossYearBoundary() {
-        let jan15_2024 = utcDate(2024, 1, 15)
+        let jan15_2024 = TestFixtures.date(2024, 1, 15)
         let task = makeTask(
             frequency: .yearly, scheduledDayOfMonth: 15, scheduledMonth: 1,
             lastCompleted: jan15_2024, createdAt: jan15_2024
@@ -290,9 +282,9 @@ final class RecurrenceTests: XCTestCase {
     func testWeeklyScheduleRollsOverAcrossYearBoundary() {
         // Dec 30, 2024 is a Monday; the next occurrence should land on
         // Jan 6, 2025 without getting stuck at the year boundary.
-        let dec30 = utcDate(2024, 12, 30)
+        let dec30 = TestFixtures.date(2024, 12, 30)
         let task = makeTask(frequency: .weekly, scheduledWeekdays: [Weekday.monday.rawValue], lastCompleted: dec30, createdAt: dec30)
-        let jan6 = utcDate(2025, 1, 6)
+        let jan6 = TestFixtures.date(2025, 1, 6)
         XCTAssertEqual(task.nextOccurrence(calendar: utc).map { utc.startOfDay(for: $0) }, utc.startOfDay(for: jan6))
     }
 
@@ -326,17 +318,17 @@ final class RecurrenceTests: XCTestCase {
     // MARK: - Sort order
 
     func testOverdueTasksSortAboveDueTodayLongestMissedFirst() {
-        let referenceDate = utcDate(2024, 3, 14) // Thursday
+        let referenceDate = TestFixtures.date(2024, 3, 14) // Thursday
 
         // Scheduled weekly, missed Monday's occurrence by 3 days.
         let scheduledMissed = makeTask(
             frequency: .weekly, scheduledWeekdays: [Weekday.monday.rawValue],
-            lastCompleted: utcDate(2024, 3, 4), createdAt: utcDate(2024, 3, 4)
+            lastCompleted: TestFixtures.date(2024, 3, 4), createdAt: TestFixtures.date(2024, 3, 4)
         )
         // Interval weekly (no schedule), missed by 1 day.
-        let intervalMissed = makeTask(frequency: .weekly, lastCompleted: utcDate(2024, 3, 6), createdAt: utcDate(2024, 3, 6))
+        let intervalMissed = makeTask(frequency: .weekly, lastCompleted: TestFixtures.date(2024, 3, 6), createdAt: TestFixtures.date(2024, 3, 6))
         // Daily, due today exactly — not overdue.
-        let dueToday = makeTask(frequency: .daily, lastCompleted: utcDate(2024, 3, 13), createdAt: utcDate(2024, 3, 13))
+        let dueToday = makeTask(frequency: .daily, lastCompleted: TestFixtures.date(2024, 3, 13), createdAt: TestFixtures.date(2024, 3, 13))
 
         let all = [dueToday, intervalMissed, scheduledMissed] // deliberately out of expected order
         let due = all
@@ -355,14 +347,14 @@ final class RecurrenceTests: XCTestCase {
     func testOverrideWinsOverComputedOccurrence() {
         // Scheduled for Monday, but manually dragged to Wednesday: the
         // occurrence should be Wednesday, not the computed Monday match.
-        let createdAt = utcDate(2024, 3, 4) // Monday
-        let override = utcDate(2024, 3, 6) // Wednesday
+        let createdAt = TestFixtures.date(2024, 3, 4) // Monday
+        let override = TestFixtures.date(2024, 3, 6) // Wednesday
         let task = makeTask(
             frequency: .weekly, scheduledWeekdays: [Weekday.monday.rawValue],
             scheduledOverrideDate: override, createdAt: createdAt
         )
         XCTAssertEqual(task.nextOccurrence(calendar: utc), utc.startOfDay(for: override))
-        XCTAssertFalse(task.isDue(on: utcDate(2024, 3, 4), calendar: utc), "should not be due on the original computed day")
+        XCTAssertFalse(task.isDue(on: TestFixtures.date(2024, 3, 4), calendar: utc), "should not be due on the original computed day")
         XCTAssertTrue(task.isDue(on: override, calendar: utc), "should be due on the overridden day")
     }
 
@@ -372,48 +364,48 @@ final class RecurrenceTests: XCTestCase {
         // to its normal cadence rather than adopting the override day.
         let task = makeTask(
             frequency: .weekly, scheduledWeekdays: [Weekday.monday.rawValue],
-            scheduledOverrideDate: utcDate(2024, 3, 6), createdAt: utcDate(2024, 3, 4)
+            scheduledOverrideDate: TestFixtures.date(2024, 3, 6), createdAt: TestFixtures.date(2024, 3, 4)
         )
         XCTAssertEqual(task.scheduledWeekdays, [Weekday.monday.rawValue])
 
         var cleared = task
         cleared.scheduledOverrideDate = nil
-        XCTAssertEqual(cleared.nextOccurrence(calendar: utc), utc.startOfDay(for: utcDate(2024, 3, 4)))
+        XCTAssertEqual(cleared.nextOccurrence(calendar: utc), utc.startOfDay(for: TestFixtures.date(2024, 3, 4)))
     }
 
     func testOverriddenOccurrenceCarriesForwardWhenLeftUncompleted() {
         // An override that isn't completed by its target day behaves like
         // any other fixed occurrence: it becomes overdue via carry-forward,
         // it doesn't silently revert to the computed schedule.
-        let override = utcDate(2024, 3, 6)
-        let task = makeTask(frequency: .weekly, scheduledOverrideDate: override, createdAt: utcDate(2024, 3, 1))
-        let threeDaysLater = utcDate(2024, 3, 9)
+        let override = TestFixtures.date(2024, 3, 6)
+        let task = makeTask(frequency: .weekly, scheduledOverrideDate: override, createdAt: TestFixtures.date(2024, 3, 1))
+        let threeDaysLater = TestFixtures.date(2024, 3, 9)
         XCTAssertTrue(task.isDue(on: threeDaysLater, calendar: utc))
         XCTAssertTrue(task.isOverdue(on: threeDaysLater, calendar: utc))
         XCTAssertEqual(task.daysOverdue(on: threeDaysLater, calendar: utc), 3)
     }
 
     func testOverrideIsIgnoredForInactiveTask() {
-        var task = makeTask(frequency: .weekly, scheduledOverrideDate: utcDate(2024, 3, 6), createdAt: utcDate(2024, 3, 4))
+        var task = makeTask(frequency: .weekly, scheduledOverrideDate: TestFixtures.date(2024, 3, 6), createdAt: TestFixtures.date(2024, 3, 4))
         task.isActive = false
         XCTAssertNil(task.nextOccurrence(calendar: utc))
-        XCTAssertFalse(task.isDue(on: utcDate(2024, 3, 6), calendar: utc))
+        XCTAssertFalse(task.isDue(on: TestFixtures.date(2024, 3, 6), calendar: utc))
     }
 
     func testOverrideNormalizesToStartOfDay() {
         // A drop target picked from a time-of-day-bearing Date (e.g. a
         // DatePicker selection) still compares as a whole calendar day.
         let overrideWithTime = utc.date(from: DateComponents(year: 2024, month: 3, day: 6, hour: 21, minute: 45))!
-        let task = makeTask(frequency: .weekly, scheduledOverrideDate: overrideWithTime, createdAt: utcDate(2024, 3, 4))
-        XCTAssertEqual(task.nextOccurrence(calendar: utc), utcDate(2024, 3, 6, hour: 0))
+        let task = makeTask(frequency: .weekly, scheduledOverrideDate: overrideWithTime, createdAt: TestFixtures.date(2024, 3, 4))
+        XCTAssertEqual(task.nextOccurrence(calendar: utc), TestFixtures.date(2024, 3, 6, hour: 0))
     }
 
     // MARK: - Streak history
 
     func testComputeStreakDeduplicatesDaysAndAllowsOneDayGrace() {
-        let march1 = utcDate(2024, 3, 1)
-        let march2 = utcDate(2024, 3, 2)
-        let march3 = utcDate(2024, 3, 3)
+        let march1 = TestFixtures.date(2024, 3, 1)
+        let march2 = TestFixtures.date(2024, 3, 2)
+        let march3 = TestFixtures.date(2024, 3, 3)
         let completions = [march1, march2, march2, march3].map { date in
             TaskCompletion(
                 id: UUID(), taskId: UUID(), taskName: "Test", completedAt: date,
@@ -423,7 +415,7 @@ final class RecurrenceTests: XCTestCase {
 
         let summary = Recurrence.computeStreak(
             from: completions,
-            asOf: utcDate(2024, 3, 4),
+            asOf: TestFixtures.date(2024, 3, 4),
             calendar: utc
         )
 
@@ -433,7 +425,7 @@ final class RecurrenceTests: XCTestCase {
     }
 
     func testComputeStreakKeepsBestRunAfterAStreakRestart() {
-        let dates = [1, 2, 3, 6, 7].map { utcDate(2024, 3, $0) }
+        let dates = [1, 2, 3, 6, 7].map { TestFixtures.date(2024, 3, $0) }
         let completions = dates.map { date in
             TaskCompletion(
                 id: UUID(), taskId: UUID(), taskName: "Test", completedAt: date,
@@ -443,7 +435,7 @@ final class RecurrenceTests: XCTestCase {
 
         let summary = Recurrence.computeStreak(
             from: completions,
-            asOf: utcDate(2024, 3, 7),
+            asOf: TestFixtures.date(2024, 3, 7),
             calendar: utc
         )
 
@@ -454,14 +446,14 @@ final class RecurrenceTests: XCTestCase {
     func testComputeStreakExpiresAfterTwoMissedDays() {
         let completions = [1, 2, 3].map { day in
             TaskCompletion(
-                id: UUID(), taskId: UUID(), taskName: "Test", completedAt: utcDate(2024, 3, day),
+                id: UUID(), taskId: UUID(), taskName: "Test", completedAt: TestFixtures.date(2024, 3, day),
                 xpEarned: 10, streakBonus: 0, notes: nil
             )
         }
 
         let summary = Recurrence.computeStreak(
             from: completions,
-            asOf: utcDate(2024, 3, 5),
+            asOf: TestFixtures.date(2024, 3, 5),
             calendar: utc
         )
 
@@ -476,35 +468,35 @@ final class RecurrenceTests: XCTestCase {
         // dies March 5 at midnight — so the warning belongs on March 4 at
         // the warning hour.
         let fireDate = Recurrence.streakReminderFireDate(
-            lastActiveDate: utcDate(2024, 3, 3, hour: 20),
+            lastActiveDate: TestFixtures.date(2024, 3, 3, hour: 20),
             currentStreak: 3,
-            asOf: utcDate(2024, 3, 3, hour: 21),
+            asOf: TestFixtures.date(2024, 3, 3, hour: 21),
             hour: 18, minute: 0,
             calendar: utc
         )
-        XCTAssertEqual(fireDate, utcDate(2024, 3, 4, hour: 18))
+        XCTAssertEqual(fireDate, TestFixtures.date(2024, 3, 4, hour: 18))
     }
 
     func testStreakReminderOnGraceDayBeforeWarningHourFiresToday() {
         // Last completion yesterday, now mid-morning of the grace day: the
         // warning still fires this evening.
         let fireDate = Recurrence.streakReminderFireDate(
-            lastActiveDate: utcDate(2024, 3, 3),
+            lastActiveDate: TestFixtures.date(2024, 3, 3),
             currentStreak: 1,
-            asOf: utcDate(2024, 3, 4, hour: 9),
+            asOf: TestFixtures.date(2024, 3, 4, hour: 9),
             hour: 18, minute: 30,
             calendar: utc
         )
-        XCTAssertEqual(fireDate, utcDate(2024, 3, 4, hour: 18, minute: 30))
+        XCTAssertEqual(fireDate, TestFixtures.date(2024, 3, 4, hour: 18, minute: 30))
     }
 
     func testStreakReminderIsNilOncePastTheWarningMoment() {
         // 19:00 on the grace day with an 18:00 warning hour: scheduling now
         // would fire immediately — return nil instead.
         XCTAssertNil(Recurrence.streakReminderFireDate(
-            lastActiveDate: utcDate(2024, 3, 3),
+            lastActiveDate: TestFixtures.date(2024, 3, 3),
             currentStreak: 2,
-            asOf: utcDate(2024, 3, 4, hour: 19),
+            asOf: TestFixtures.date(2024, 3, 4, hour: 19),
             hour: 18, minute: 0,
             calendar: utc
         ))
@@ -513,9 +505,9 @@ final class RecurrenceTests: XCTestCase {
     func testStreakReminderIsNilForDeadOrAbsentStreak() {
         // Streak already reported dead — nothing left to protect.
         XCTAssertNil(Recurrence.streakReminderFireDate(
-            lastActiveDate: utcDate(2024, 3, 1),
+            lastActiveDate: TestFixtures.date(2024, 3, 1),
             currentStreak: 0,
-            asOf: utcDate(2024, 3, 4),
+            asOf: TestFixtures.date(2024, 3, 4),
             hour: 18, minute: 0,
             calendar: utc
         ))
@@ -523,7 +515,7 @@ final class RecurrenceTests: XCTestCase {
         XCTAssertNil(Recurrence.streakReminderFireDate(
             lastActiveDate: nil,
             currentStreak: 1,
-            asOf: utcDate(2024, 3, 4),
+            asOf: TestFixtures.date(2024, 3, 4),
             hour: 18, minute: 0,
             calendar: utc
         ))
