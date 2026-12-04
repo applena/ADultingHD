@@ -612,6 +612,7 @@ extension HouseholdTask {
         case scheduledMonth
         case checklist
         case scheduledOverrideDate
+        case scheduledOverrideDay
     }
 
     /// Decode older task files that predate optional schedule, assignment,
@@ -649,7 +650,14 @@ extension HouseholdTask {
         scheduledDayOfMonth = try container.decodeIfPresent(Int.self, forKey: .scheduledDayOfMonth)
         scheduledMonth = try container.decodeIfPresent(Int.self, forKey: .scheduledMonth)
         checklist = try container.decodeIfPresent([ChecklistItem].self, forKey: .checklist) ?? []
-        scheduledOverrideDate = try container.decodeIfPresent(Date.self, forKey: .scheduledOverrideDate)
+        if let day = try container.decodeIfPresent(String.self, forKey: .scheduledOverrideDay) {
+            scheduledOverrideDate = CalendarDay.date(from: day)
+        } else {
+            // Older files hold a local-midnight instant; read it as a day in
+            // this device's calendar once.
+            scheduledOverrideDate = try container.decodeIfPresent(Date.self, forKey: .scheduledOverrideDate)
+                .map { CalendarDay.normalized($0) }
+        }
     }
 
 
@@ -683,7 +691,38 @@ extension HouseholdTask {
         try container.encodeIfPresent(scheduledDayOfMonth, forKey: .scheduledDayOfMonth)
         try container.encodeIfPresent(scheduledMonth, forKey: .scheduledMonth)
         try container.encode(checklist, forKey: .checklist)
-        try container.encodeIfPresent(scheduledOverrideDate, forKey: .scheduledOverrideDate)
+        // The day string is authoritative; the instant (noon of that day)
+        // keeps older builds reading a date that survives a time-zone change.
+        if let scheduledOverrideDate {
+            try container.encode(CalendarDay.string(for: scheduledOverrideDate), forKey: .scheduledOverrideDay)
+            try container.encode(CalendarDay.normalized(scheduledOverrideDate), forKey: .scheduledOverrideDate)
+        }
+    }
+}
+
+/// A one-time or rescheduled date is a calendar day the user picked, not an
+/// instant: "due Dec 10" must stay Dec 10 after flying across time zones.
+enum CalendarDay {
+    private static func formatter(_ calendar: Calendar) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }
+
+    static func string(for date: Date, calendar: Calendar = .current) -> String {
+        formatter(calendar).string(from: date)
+    }
+
+    /// Noon of that day in `calendar`, so small zone shifts stay on the same day.
+    static func date(from string: String, calendar: Calendar = .current) -> Date? {
+        formatter(calendar).date(from: string).map { normalized($0, calendar: calendar) }
+    }
+
+    static func normalized(_ date: Date, calendar: Calendar = .current) -> Date {
+        calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date) ?? date
     }
 }
 

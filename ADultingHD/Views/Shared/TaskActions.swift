@@ -112,3 +112,78 @@ private struct TaskRowActions: ViewModifier {
             }
     }
 }
+
+// MARK: - Reschedule without dragging
+
+/// Quick "Move to…" choices. Shared by Schedule rows (context menu and
+/// VoiceOver actions) and task detail, so dragging is never the only way.
+enum RescheduleChoice: CaseIterable {
+    case tomorrow, thisWeekend
+
+    var title: String {
+        switch self {
+        case .tomorrow: "Tomorrow"
+        case .thisWeekend: "This Weekend"
+        }
+    }
+
+    /// The target day, or nil when it doesn't apply (it's already the weekend).
+    func date(from now: Date = Date(), calendar: Calendar = .current) -> Date? {
+        let today = calendar.startOfDay(for: now)
+        switch self {
+        case .tomorrow:
+            return calendar.date(byAdding: .day, value: 1, to: today)
+        case .thisWeekend:
+            guard !calendar.isDateInWeekend(today) else { return nil }
+            return calendar.nextWeekend(startingAfter: today)?.start
+        }
+    }
+}
+
+struct RescheduleMenuItems: View {
+    @Environment(DataStore.self) private var dataStore
+    let task: HouseholdTask
+    let onPickDate: () -> Void
+
+    var body: some View {
+        ForEach(RescheduleChoice.allCases, id: \.self) { choice in
+            if let date = choice.date() {
+                Button("Move to \(choice.title)") {
+                    Task { await dataStore.rescheduleTask(task, to: date) }
+                }
+            }
+        }
+        Button("Move to a Date…", action: onPickDate)
+    }
+}
+
+struct RescheduleDateSheet: View {
+    @Environment(DataStore.self) private var dataStore
+    @Environment(\.dismiss) private var dismiss
+    let task: HouseholdTask
+    @State private var date = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                DatePicker("Move \(task.name) to", selection: $date, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+            }
+            .navigationTitle("Reschedule")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Move") {
+                        Task {
+                            await dataStore.rescheduleTask(task, to: date)
+                            dismiss()
+                        }
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 360, minHeight: 420)
+        #endif
+    }
+}

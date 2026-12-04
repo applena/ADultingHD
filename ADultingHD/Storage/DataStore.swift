@@ -615,7 +615,9 @@ final class DataStore {
             // common case where the assignee is the one completing it.
             profileId: profile.id,
             householdId: activeHouseholdId,
-            oneTimeDueDate: task.frequency == .unscheduled ? task.scheduledOverrideDate : nil
+            // Any one-time date or reschedule this completion clears, so undo
+            // can put the task back where it was.
+            oneTimeDueDate: task.scheduledOverrideDate
         )
 
         completions.insert(completion, at: 0)
@@ -721,8 +723,7 @@ final class DataStore {
             let lastRemaining = completions.lazy.filter { $0.taskId == completion.taskId }.map(\.completedAt).max()
             tasks[taskIdx].lastCompleted = lastRemaining
             let hasLaterCompletion = lastRemaining.map { $0 > completion.completedAt } ?? false
-            if tasks[taskIdx].frequency == .unscheduled,
-               tasks[taskIdx].scheduledOverrideDate == nil,
+            if tasks[taskIdx].scheduledOverrideDate == nil,
                !hasLaterCompletion,
                let oneTimeDueDate = completion.oneTimeDueDate {
                 tasks[taskIdx].scheduledOverrideDate = oneTimeDueDate
@@ -986,12 +987,17 @@ final class DataStore {
     /// reminder sync) rather than a heavier one-off, and `RecurrenceRule`
     /// excludes `scheduledOverrideDate` so this can't spuriously trigger the
     /// never-completed-task `createdAt` reset meant for real schedule edits.
-    func rescheduleTask(_ task: HouseholdTask, to date: Date, on referenceDate: Date = Date(), calendar: Calendar = .current) async {
+    /// Returns false when the move was refused (a past day, or the task is
+    /// gone), so callers can show the real result.
+    @discardableResult
+    func rescheduleTask(_ task: HouseholdTask, to date: Date, on referenceDate: Date = Date(), calendar: Calendar = .current) async -> Bool {
         let expectedHouseholdID = activeHouseholdId
+        var moved = false
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
             guard let currentTask = tasks.first(where: { $0.id == task.id }) else { return }
-            await rescheduleTaskWhileSerialized(currentTask, to: date, on: referenceDate, calendar: calendar)
+            moved = await rescheduleTaskWhileSerialized(currentTask, to: date, on: referenceDate, calendar: calendar)
         }
+        return moved
     }
 
     private func rescheduleTaskWhileSerialized(
@@ -999,18 +1005,22 @@ final class DataStore {
         to date: Date,
         on referenceDate: Date,
         calendar: Calendar
-    ) async {
+    ) async -> Bool {
         let today = calendar.startOfDay(for: referenceDate)
         let targetDay = calendar.startOfDay(for: date)
-        guard targetDay >= today, let currentOccurrence = task.nextOccurrence(calendar: calendar) else { return }
+        guard targetDay >= today else { return false }
 
-        let isAlreadyShownOnTargetDay = calendar.isDate(currentOccurrence, inSameDayAs: targetDay)
-            || (calendar.isDate(targetDay, inSameDayAs: today) && Recurrence.isDue(occurrence: currentOccurrence, on: today, calendar: calendar))
-        guard !isAlreadyShownOnTargetDay else { return }
+        // Already shown there: nothing to change, but the task is where asked.
+        if let currentOccurrence = task.nextOccurrence(calendar: calendar),
+           calendar.isDate(currentOccurrence, inSameDayAs: targetDay)
+            || (calendar.isDate(targetDay, inSameDayAs: today) && Recurrence.isDue(occurrence: currentOccurrence, on: today, calendar: calendar)) {
+            return true
+        }
 
         var updated = task
         updated.scheduledOverrideDate = targetDay
         await updateTaskWhileSerialized(updated)
+        return true
     }
 
     /// Save exactly the catalog and custom tasks the user selected during

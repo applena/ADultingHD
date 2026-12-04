@@ -258,9 +258,50 @@ final class DataStoreTests: XCTestCase {
         // The week view lets you browse past weeks via the date picker, but
         // rescheduling into the past isn't a supported drop target.
         let pastDay = utcDate(2024, 3, 10)
-        await dataStore.rescheduleTask(task, to: pastDay, on: today, calendar: utc)
+        let moved = await dataStore.rescheduleTask(task, to: pastDay, on: today, calendar: utc)
 
+        XCTAssertFalse(moved)
         XCTAssertNil(dataStore.tasks.first?.scheduledOverrideDate)
+    }
+
+    func testUndoRestoresRescheduleOnRecurringTask() async throws {
+        let dataStore = DataStore()
+        let today = Calendar.current.startOfDay(for: Date())
+        var task = makeTask(frequency: .weekly, createdAt: today.addingTimeInterval(-30 * 86_400))
+        task.scheduledOverrideDate = today
+        dataStore.tasks = [task]
+
+        await dataStore.completeTask(task)
+        XCTAssertNil(dataStore.tasks.first?.scheduledOverrideDate)
+        let completion = try XCTUnwrap(dataStore.completions.first)
+        await dataStore.uncompleteTask(completion)
+
+        XCTAssertEqual(dataStore.tasks.first?.scheduledOverrideDate, today)
+    }
+
+    func testOneTimeDueDateKeepsItsDayAcrossTimeZones() throws {
+        var newYork = Calendar(identifier: .gregorian)
+        newYork.timeZone = TimeZone(identifier: "America/New_York")!
+        var tokyo = Calendar(identifier: .gregorian)
+        tokyo.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        let picked = try XCTUnwrap(newYork.date(from: DateComponents(year: 2026, month: 12, day: 10)))
+
+        let stored = CalendarDay.string(for: picked, calendar: newYork)
+        let readInTokyo = try XCTUnwrap(CalendarDay.date(from: stored, calendar: tokyo))
+
+        XCTAssertEqual(stored, "2026-12-10")
+        XCTAssertEqual(tokyo.dateComponents([.year, .month, .day], from: readInTokyo),
+                       DateComponents(year: 2026, month: 12, day: 10))
+    }
+
+    func testTaskOverrideRoundTripsAsCalendarDay() throws {
+        var task = makeTask()
+        task.scheduledOverrideDate = Calendar.current.startOfDay(for: Date())
+        let data = try JSONEncoder().encode(task)
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(json.contains(CalendarDay.string(for: Date())))
+        let decoded = try JSONDecoder().decode(HouseholdTask.self, from: data)
+        XCTAssertTrue(Calendar.current.isDateInToday(try XCTUnwrap(decoded.scheduledOverrideDate)))
     }
 
     func testSeedOnboardingTasksKeepsSelectedCatalogAndCustomTasks() async throws {

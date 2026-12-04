@@ -11,6 +11,7 @@ struct ScheduleView: View {
     /// any card. Shared by both `iOSLayout` and `macOSLayout` since they
     /// both render day cards through the same `weekDayCard`.
     @State private var dropTargetDate: Date?
+    @State private var taskToReschedule: HouseholdTask?
 
     private var calendar: Calendar { Calendar.current }
 
@@ -65,6 +66,9 @@ struct ScheduleView: View {
         .rootTabNavigation("Schedule")
         .sheet(isPresented: $showPowerHour) {
             PowerHourView(tasks: todayTasks)
+        }
+        .sheet(item: $taskToReschedule) { task in
+            RescheduleDateSheet(task: task)
         }
     }
 
@@ -333,7 +337,26 @@ struct ScheduleView: View {
         .padding(.vertical, 3)
     }
 
+    @ViewBuilder
     private func weekDayCard(date: Date, tasks: [HouseholdTask]) -> some View {
+        // Past days are not drop targets: a move there would be refused.
+        if date < calendar.startOfDay(for: Date()) {
+            weekDayCardContent(date: date, tasks: tasks, acceptsDrops: false)
+        } else {
+            weekDayCardContent(date: date, tasks: tasks, acceptsDrops: true)
+                .dropDestination(for: String.self) { items, _ in
+                    guard let idString = items.first,
+                          let taskId = UUID(uuidString: idString),
+                          let task = dataStore.tasks.first(where: { $0.id == taskId }) else { return false }
+                    Task { await dataStore.rescheduleTask(task, to: date) }
+                    return true
+                } isTargeted: { isTargeted in
+                    dropTargetDate = isTargeted ? date : nil
+                }
+        }
+    }
+
+    private func weekDayCardContent(date: Date, tasks: [HouseholdTask], acceptsDrops: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(date, format: .dateTime.weekday(.wide).month().day())
@@ -353,7 +376,7 @@ struct ScheduleView: View {
             }
 
             if tasks.isEmpty {
-                Text("Nothing scheduled — drop a task here to move it")
+                Text(acceptsDrops ? "Nothing scheduled — drop a task here to move it" : "Nothing scheduled")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
@@ -390,6 +413,16 @@ struct ScheduleView: View {
                 }
                 if isReschedulable {
                     row.draggable(task.id.uuidString)
+                        .contextMenu {
+                            RescheduleMenuItems(task: task) { taskToReschedule = task }
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAction(named: "Move to Tomorrow") {
+                            if let date = RescheduleChoice.tomorrow.date() {
+                                Task { await dataStore.rescheduleTask(task, to: date) }
+                            }
+                        }
+                        .accessibilityAction(named: "Move to a Date") { taskToReschedule = task }
                 } else {
                     row
                 }
@@ -416,15 +449,6 @@ struct ScheduleView: View {
                 RoundedRectangle(cornerRadius: Theme.cornerRadius)
                     .strokeBorder(Theme.accent, lineWidth: 2)
             }
-        }
-        .dropDestination(for: String.self) { items, _ in
-            guard let idString = items.first,
-                  let taskId = UUID(uuidString: idString),
-                  let task = dataStore.tasks.first(where: { $0.id == taskId }) else { return false }
-            Task { await dataStore.rescheduleTask(task, to: date) }
-            return true
-        } isTargeted: { isTargeted in
-            dropTargetDate = isTargeted ? date : nil
         }
     }
 }

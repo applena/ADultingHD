@@ -10,6 +10,7 @@ struct TaskDetailView: View {
     @State private var isUpdatingScope = false
     @State private var showEditSheet = false
     @State private var taskToDelete: HouseholdTask?
+    @State private var showReschedule = false
 
     /// The live task. `task` is only a fallback for the frame in which the
     /// task disappears (deleted, or the household switched); the view then
@@ -62,6 +63,11 @@ struct TaskDetailView: View {
                     Button { showEditSheet = true } label: {
                         Label("Edit Task", systemImage: "pencil")
                     }
+                    if currentTask.isActive {
+                        Menu("Reschedule") {
+                            RescheduleMenuItems(task: currentTask) { showReschedule = true }
+                        }
+                    }
                     Button {
                         Task { await dataStore.toggleTask(currentTask) }
                     } label: {
@@ -84,6 +90,9 @@ struct TaskDetailView: View {
             EditTaskView(task: currentTask)
         }
         .confirmDeleteTask($taskToDelete) { dismiss() }
+        .sheet(isPresented: $showReschedule) {
+            RescheduleDateSheet(task: currentTask)
+        }
     }
 
     // MARK: - Header
