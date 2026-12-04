@@ -42,6 +42,8 @@ xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
 
 All files in `TaskStore` are dual-written: once to the local Documents directory (`~/Documents/ADultingHD/`), once to the iCloud ubiquity container (`iCloud.net.shadowpuppet.ADultingHD/Documents/ADultingHD/`). Loads prefer the newest valid copy, falling back when a newer copy is unreadable. Unreadable bytes are retained before a later save replaces them. On a fresh install, the first-launch bootstrap index is written locally only (marker file `.cloud-reconciliation-pending`) and the shared files (`households.json`, `profile.json`, `completions.json`) are not mirrored until iCloud's first metadata gather shows no remote index; a remote index always wins over an unmirrored bootstrap. Unit tests use isolated temporary directories with no system iCloud access.
 
+The active household is per device: it lives in a local-only `device_state.json` and is applied over the synced `households.json` (falling back to the synced value when missing or stale). For shared households, CloudKit sync pushes only changed records; see "Sync model" in `docs/cloudkit-sharing.md`.
+
 `ICloudMonitor` (Storage/ICloudMonitor.swift) watches the iCloud container via `NSMetadataQuery` for `*.json` changes from other devices. On detection it debounces 2s, checks a 5s write-suppression window (to ignore our own iCloud writes), then posts `.dataDidSync` which `DataStore.startSyncObserver()` handles by calling `load()`.
 
 ## CloudKit Household Sharing
