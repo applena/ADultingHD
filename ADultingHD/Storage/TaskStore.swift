@@ -195,11 +195,13 @@ actor TaskStore {
         return e
     }()
 
-    private let decoder: JSONDecoder = {
+    private let decoder = TaskStore.makeDecoder()
+
+    nonisolated private static func makeDecoder() -> JSONDecoder {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
         return d
-    }()
+    }
 
     // MARK: - Tasks (legacy flat layout — used only by migration)
 
@@ -426,6 +428,8 @@ actor TaskStore {
         let tasks: [HouseholdTask]
         let profile: UserProfile
         let completions: [TaskCompletion]
+
+        var exportedAt: Date? { ISO8601DateFormatter().date(from: exported) }
     }
 
     func exportBackup(householdId: UUID) -> Data? {
@@ -439,24 +443,30 @@ actor TaskStore {
         return try? encoder.encode(backup)
     }
 
+    /// Decodes and validates a backup without touching storage. Returns
+    /// `nil` for undecodable files and backups with duplicate IDs.
+    nonisolated static func decodeBackup(_ data: Data) -> AppBackup? {
+        guard let backup = try? makeDecoder().decode(AppBackup.self, from: data),
+              Set(backup.tasks.map(\.id)).count == backup.tasks.count,
+              Set(backup.completions.map(\.id)).count == backup.completions.count
+        else { return nil }
+        return backup
+    }
+
     func importBackup(from data: Data, householdId: UUID) -> Bool {
-        guard let backup = try? decoder.decode(AppBackup.self, from: data) else {
-            logger.error("Failed to decode backup")
+        guard let backup = Self.decodeBackup(data) else {
+            logger.error("Rejected unreadable or invalid backup")
             return false
         }
-        guard Set(backup.tasks.map(\.id)).count == backup.tasks.count else {
-            logger.error("Rejected backup with duplicate task IDs")
-            return false
-        }
-        guard Set(backup.completions.map(\.id)).count == backup.completions.count else {
-            logger.error("Rejected backup with duplicate completion IDs")
-            return false
-        }
+        importBackup(backup, householdId: householdId)
+        return true
+    }
+
+    func importBackup(_ backup: AppBackup, householdId: UUID) {
         saveTasks(backup.tasks, for: householdId)
         saveProfile(backup.profile)
         saveCompletions(backup.completions)
         logger.info("Imported backup with \(backup.tasks.count) tasks into household \(householdId.uuidString, privacy: .public)")
-        return true
     }
 
     // MARK: - Reset

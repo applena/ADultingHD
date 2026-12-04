@@ -38,7 +38,8 @@ struct TaskListView: View {
     }
 
     var body: some View {
-        ZStack {
+        let supplySummary = dataStore.supplySummary
+        return ZStack {
             ScreenBackground()
 
             VStack(spacing: 0) {
@@ -53,8 +54,8 @@ struct TaskListView: View {
                     HStack {
                         Label("Supplies", systemImage: "basket.fill")
                         Spacer()
-                        if dataStore.supplyAttentionCount > 0 {
-                            Text("\(dataStore.supplyAttentionCount) need attention")
+                        if supplySummary.attentionCount > 0 {
+                            Text("\(supplySummary.attentionCount) need attention")
                                 .font(.caption)
                         }
                         Image(systemName: "chevron.right")
@@ -64,7 +65,7 @@ struct TaskListView: View {
                     .padding(.vertical, 8)
                 }
                 .accessibilityIdentifier("tasks-supplies-link")
-                .accessibilityValue("\(dataStore.lowSupplyCount) low, \(dataStore.outOfStockSupplyCount) out of stock")
+                .accessibilityValue("\(supplySummary.lowCount) low, \(supplySummary.outCount) out of stock")
 
                 Picker("View", selection: $selectedTab) {
                     ForEach(TaskTab.allCases, id: \.self) { tab in

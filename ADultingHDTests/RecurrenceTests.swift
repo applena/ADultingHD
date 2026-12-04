@@ -143,15 +143,105 @@ final class RecurrenceTests: XCTestCase {
         XCTAssertFalse(task.isDue(on: utcDate(2024, 3, 8), calendar: utc)) // Friday that week: not due yet
     }
 
-    func testOffScheduleCompletionStillResumesCorrectCadence() {
-        // Completed two days late, on Wednesday instead of Monday: the next
-        // occurrence should still be the following Monday, not immediately
-        // re-triggered by the stray completion date.
-        let wednesday = utcDate(2024, 3, 6)
-        let task = makeTask(frequency: .weekly, scheduledWeekdays: [Weekday.monday.rawValue], lastCompleted: wednesday, createdAt: wednesday)
+    // MARK: - Late / on-time / early completions per frequency (#91)
 
-        let followingMonday = utcDate(2024, 3, 18)
-        XCTAssertEqual(task.nextOccurrence(calendar: utc).map { utc.startOfDay(for: $0) }, utc.startOfDay(for: followingMonday))
+    private struct Case {
+        let label: String
+        let frequency: TaskFrequency
+        var weekdays: [Int] = []
+        var dayOfMonth: Int? = nil
+        var month: Int? = nil
+        let completed: (Int, Int, Int)
+        let expected: (Int, Int, Int)
+    }
+
+    private func assertNext(_ cases: [Case], calendar: Calendar? = nil, file: StaticString = #filePath, line: UInt = #line) {
+        let cal = calendar ?? utc
+        for c in cases {
+            let done = cal.date(from: DateComponents(year: c.completed.0, month: c.completed.1, day: c.completed.2, hour: 12))!
+            let expected = cal.date(from: DateComponents(year: c.expected.0, month: c.expected.1, day: c.expected.2))!
+            let next = Recurrence.nextOccurrence(
+                frequency: c.frequency, scheduledWeekdays: c.weekdays,
+                scheduledDayOfMonth: c.dayOfMonth, scheduledMonth: c.month,
+                lastCompleted: done, createdAt: cal.date(byAdding: .year, value: -3, to: done)!,
+                calendar: cal
+            )
+            XCTAssertEqual(next.map { cal.startOfDay(for: $0) }, expected, c.label, file: file, line: line)
+        }
+    }
+
+    func testIssueTableLateCompletionsLandOnNextSlot() {
+        let mon = Weekday.monday.rawValue
+        assertNext([
+            Case(label: "weekly Monday, done Wed 2 days late", frequency: .weekly, weekdays: [mon], completed: (2024, 3, 6), expected: (2024, 3, 11)),
+            Case(label: "monthly 15th, done 9 days late", frequency: .monthly, dayOfMonth: 15, completed: (2024, 1, 24), expected: (2024, 2, 15)),
+            Case(label: "yearly Mar 1, done 70 days late", frequency: .yearly, dayOfMonth: 1, month: 3, completed: (2026, 5, 10), expected: (2027, 3, 1)),
+        ])
+    }
+
+    func testWeeklyOnTimeLateEarly() {
+        let mon = Weekday.monday.rawValue
+        assertNext([
+            Case(label: "on time", frequency: .weekly, weekdays: [mon], completed: (2024, 3, 4), expected: (2024, 3, 11)),
+            Case(label: "late by 3", frequency: .weekly, weekdays: [mon], completed: (2024, 3, 7), expected: (2024, 3, 11)),
+            Case(label: "early by 2 (Sat)", frequency: .weekly, weekdays: [mon], completed: (2024, 3, 2), expected: (2024, 3, 11)),
+        ])
+    }
+
+    func testBiweeklyOnTimeLateEarly() {
+        let mon = Weekday.monday.rawValue
+        assertNext([
+            Case(label: "on time", frequency: .biweekly, weekdays: [mon], completed: (2024, 3, 4), expected: (2024, 3, 18)),
+            Case(label: "late by 4", frequency: .biweekly, weekdays: [mon], completed: (2024, 3, 8), expected: (2024, 3, 18)),
+            Case(label: "early by 2 (Sat)", frequency: .biweekly, weekdays: [mon], completed: (2024, 3, 2), expected: (2024, 3, 18)),
+        ])
+    }
+
+    func testTwiceWeeklyOnTimeLateEarly() {
+        let days = [Weekday.monday.rawValue, Weekday.thursday.rawValue]
+        assertNext([
+            Case(label: "Mon on time", frequency: .twiceWeekly, weekdays: days, completed: (2024, 3, 4), expected: (2024, 3, 7)),
+            Case(label: "Thu on time", frequency: .twiceWeekly, weekdays: days, completed: (2024, 3, 7), expected: (2024, 3, 11)),
+            Case(label: "Mon slot done Tue (late)", frequency: .twiceWeekly, weekdays: days, completed: (2024, 3, 5), expected: (2024, 3, 7)),
+            Case(label: "Thu slot done Wed (early)", frequency: .twiceWeekly, weekdays: days, completed: (2024, 3, 6), expected: (2024, 3, 11)),
+        ])
+    }
+
+    func testMonthlyOnTimeLateEarly() {
+        assertNext([
+            Case(label: "on time", frequency: .monthly, dayOfMonth: 15, completed: (2024, 1, 15), expected: (2024, 2, 15)),
+            Case(label: "late by 10", frequency: .monthly, dayOfMonth: 15, completed: (2024, 1, 25), expected: (2024, 2, 15)),
+            Case(label: "early by 7", frequency: .monthly, dayOfMonth: 15, completed: (2024, 1, 8), expected: (2024, 2, 15)),
+        ])
+    }
+
+    func testQuarterlyAndSemiannualOnTimeLateEarly() {
+        assertNext([
+            Case(label: "quarterly on time", frequency: .quarterly, dayOfMonth: 15, completed: (2024, 1, 15), expected: (2024, 4, 15)),
+            Case(label: "quarterly late by 20", frequency: .quarterly, dayOfMonth: 15, completed: (2024, 2, 4), expected: (2024, 5, 15)),
+            Case(label: "quarterly early by 21", frequency: .quarterly, dayOfMonth: 15, completed: (2023, 12, 25), expected: (2024, 4, 15)),
+            Case(label: "semiannual on time", frequency: .semiannually, dayOfMonth: 1, completed: (2024, 1, 1), expected: (2024, 7, 1)),
+            Case(label: "semiannual early by 20", frequency: .semiannually, dayOfMonth: 1, completed: (2023, 12, 12), expected: (2024, 7, 1)),
+        ])
+    }
+
+    func testYearlyOnTimeLateEarly() {
+        assertNext([
+            Case(label: "on time", frequency: .yearly, dayOfMonth: 1, month: 3, completed: (2026, 3, 1), expected: (2027, 3, 1)),
+            Case(label: "late by 4 months", frequency: .yearly, dayOfMonth: 1, month: 3, completed: (2026, 7, 1), expected: (2027, 3, 1)),
+            Case(label: "early by 3 months", frequency: .yearly, dayOfMonth: 1, month: 3, completed: (2025, 12, 1), expected: (2027, 3, 1)),
+        ])
+    }
+
+    func testWeeklyAcrossDSTFallBack() {
+        var newYork = Calendar(identifier: .gregorian)
+        newYork.timeZone = TimeZone(identifier: "America/New_York")!
+        let mon = Weekday.monday.rawValue
+        // US DST ends Sunday 2024-11-03.
+        assertNext([
+            Case(label: "on time across fall-back", frequency: .weekly, weekdays: [mon], completed: (2024, 10, 28), expected: (2024, 11, 4)),
+            Case(label: "late across fall-back", frequency: .weekly, weekdays: [mon], completed: (2024, 10, 30), expected: (2024, 11, 4)),
+        ], calendar: newYork)
     }
 
     // MARK: - Multi-day carry-forward

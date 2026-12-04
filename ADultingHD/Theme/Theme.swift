@@ -134,6 +134,25 @@ enum Theme {
 
 // MARK: - Card Styling
 
+/// Full-width green call to action ("Mark Complete", "Done — Next").
+struct SuccessActionButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.headline)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity)
+            .padding()
+            .background(Theme.successGreen, in: RoundedRectangle(cornerRadius: Theme.cornerRadius))
+            .foregroundStyle(.white)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+    }
+}
+
+extension ButtonStyle where Self == SuccessActionButtonStyle {
+    static var successAction: SuccessActionButtonStyle { SuccessActionButtonStyle() }
+}
+
 extension View {
     /// Standard surface: padding + adaptive background + fine border.
     func card() -> some View {

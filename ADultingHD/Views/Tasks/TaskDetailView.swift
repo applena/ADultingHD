@@ -304,15 +304,8 @@ struct TaskDetailView: View {
             showComplete = true
         } label: {
             Label("Mark Complete", systemImage: "checkmark.circle.fill")
-                .font(.headline)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity)
-                .padding()
-                .background(Theme.successGreen, in: RoundedRectangle(cornerRadius: Theme.cornerRadius))
-                .foregroundStyle(.white)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.successAction)
         .sheet(isPresented: $showComplete) {
             CompleteTaskSheet(task: task)
         }

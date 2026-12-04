@@ -46,7 +46,8 @@ struct SuppliesView: View {
     }
 
     var body: some View {
-        List {
+        let summary = dataStore.supplySummary
+        return List {
             Section {
                 LandingHeader(
                     eyebrow: nil,
@@ -66,7 +67,7 @@ struct SuppliesView: View {
                     HStack(spacing: 10) {
                         MetricPill(
                             title: "Low",
-                            value: "\(dataStore.lowSupplyCount)",
+                            value: "\(summary.lowCount)",
                             icon: "exclamationmark.triangle.fill",
                             color: Theme.streakOrange
                         )
@@ -74,7 +75,7 @@ struct SuppliesView: View {
 
                         MetricPill(
                             title: "Out",
-                            value: "\(dataStore.outOfStockSupplyCount)",
+                            value: "\(summary.outCount)",
                             icon: "xmark.circle.fill",
                             color: Theme.warningRed
                         )
@@ -96,7 +97,7 @@ struct SuppliesView: View {
                         .fixedSize()
                     }
 
-                    if !dataStore.shoppingList.isEmpty {
+                    if !summary.shoppingList.isEmpty {
                         NavigationLink {
                             ShoppingListView()
                         } label: {
@@ -104,7 +105,7 @@ struct SuppliesView: View {
                                 Label("Open Shopping List", systemImage: "list.bullet.clipboard.fill")
                                     .font(.subheadline.weight(.semibold))
                                 Spacer()
-                                Text("\(dataStore.shoppingList.count)")
+                                Text("\(summary.shoppingList.count)")
                                     .font(.caption.bold())
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
@@ -115,7 +116,7 @@ struct SuppliesView: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("supplies-shopping-list-button")
                         .accessibilityLabel("Shopping list")
-                        .accessibilityValue("\(dataStore.lowSupplyCount) low, \(dataStore.outOfStockSupplyCount) out of stock")
+                        .accessibilityValue("\(summary.lowCount) low, \(summary.outCount) out of stock")
                     }
                 }
             }
@@ -164,7 +165,7 @@ struct SuppliesView: View {
         if !partitioned.attention.isEmpty {
             Section {
                 ForEach(partitioned.attention, id: \.name) { entry in
-                    SupplyRow(supply: entry.name, tasks: entry.tasks, stock: entry.stock, showStock: true)
+                    SupplyRow(supply: entry.name, tasks: entry.tasks, stock: entry.stock)
                 }
             } header: {
                 HStack {
@@ -179,7 +180,7 @@ struct SuppliesView: View {
 
         Section {
             ForEach(partitioned.inStock, id: \.name) { entry in
-                SupplyRow(supply: entry.name, tasks: entry.tasks, stock: entry.stock, showStock: false)
+                SupplyRow(supply: entry.name, tasks: entry.tasks, stock: entry.stock)
             }
         } header: {
             HStack {
@@ -196,7 +197,7 @@ struct SuppliesView: View {
 
     private var alphabeticalContent: some View {
         ForEach(allEntries, id: \.name) { entry in
-            SupplyRow(supply: entry.name, tasks: entry.tasks, stock: entry.stock, showStock: entry.stock != .inStock)
+            SupplyRow(supply: entry.name, tasks: entry.tasks, stock: entry.stock)
         }
     }
 
@@ -208,7 +209,7 @@ struct SuppliesView: View {
             let category = TaskCategory.legacyFallback(for: room)
             Section {
                 ForEach(supplies, id: \.name) { entry in
-                    SupplyRow(supply: entry.name, tasks: entry.tasks, stock: entry.stock, showStock: entry.stock != .inStock)
+                    SupplyRow(supply: entry.name, tasks: entry.tasks, stock: entry.stock)
                 }
             } header: {
                 HStack {
@@ -231,7 +232,6 @@ struct SupplyRow: View {
     let supply: String
     let tasks: [HouseholdTask]
     let stock: SupplyStock
-    let showStock: Bool
 
     var body: some View {
         DisclosureGroup {
@@ -253,37 +253,58 @@ struct SupplyRow: View {
                 Text(supply)
                     .font(.body)
 
-                if showStock {
-                    Text(stock.rawValue)
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Theme.supplyStockColor(stock).opacity(0.15), in: Capsule())
-                        .foregroundStyle(Theme.supplyStockColor(stock))
-                }
-
                 Spacer()
-
-                Menu {
-                    ForEach(SupplyStock.allCases, id: \.rawValue) { s in
-                        Button {
-                            Task { await dataStore.setSupplyStock(supply, stock: s) }
-                        } label: {
-                            Label(s.rawValue, systemImage: s.icon)
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
 
                 Text("\(tasks.count) tasks")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+
+                stockMenu
             }
         }
+        .swipeActions(edge: .trailing) {
+            let target: SupplyStock = stock == .inStock ? .low : .inStock
+            Button {
+                setStock(target)
+            } label: {
+                Label(target == .low ? "Mark Low" : "Restocked", systemImage: target.icon)
+            }
+            .tint(Theme.supplyStockColor(target))
+        }
+    }
+
+    /// Visible status capsule that is also the control for changing stock.
+    private var stockMenu: some View {
+        Menu {
+            Picker("Stock", selection: Binding(get: { stock }, set: { setStock($0) })) {
+                ForEach(SupplyStock.allCases, id: \.self) { option in
+                    Label(option.rawValue, systemImage: option.icon).tag(option)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: stock.icon)
+                Text(stock.rawValue)
+                Image(systemName: "chevron.up.chevron.down")
+                    .imageScale(.small)
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Theme.supplyStockColor(stock).opacity(0.15), in: Capsule())
+            .foregroundStyle(Theme.supplyStockColor(stock))
+        }
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("\(supply) stock")
+        .accessibilityValue(stock.rawValue)
+        .accessibilityHint("Changes whether this supply is in stock, low, or out")
+    }
+
+    private func setStock(_ newValue: SupplyStock) {
+        Task { await dataStore.setSupplyStock(supply, stock: newValue) }
     }
 }
 
@@ -306,12 +327,13 @@ struct ShoppingListView: View {
     @Environment(StoreManager.self) private var storeManager
 
     var body: some View {
-        List {
-            if dataStore.shoppingList.isEmpty {
+        let shoppingList = dataStore.supplySummary.shoppingList
+        return List {
+            if shoppingList.isEmpty {
                 Text("All stocked up!")
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(dataStore.shoppingList, id: \.self) { supply in
+                ForEach(shoppingList, id: \.self) { supply in
                     let stock = dataStore.supplyStock[supply] ?? .out
                     HStack {
                         Image(systemName: stock == .out ? "xmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -325,6 +347,7 @@ struct ShoppingListView: View {
                                 .foregroundStyle(Theme.successGreen)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Mark \(supply) restocked")
                     }
                 }
             }
@@ -334,15 +357,15 @@ struct ShoppingListView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            if !dataStore.shoppingList.isEmpty && storeManager.isPro {
+            if !shoppingList.isEmpty && storeManager.isPro {
                 ToolbarItem(placement: .primaryAction) {
-                    ShareLink(item: shareText)
+                    ShareLink(item: Self.shareText(for: shoppingList))
                 }
             }
         }
     }
 
-    private var shareText: String {
-        "Shopping List:\n" + dataStore.shoppingList.map { "- \($0)" }.joined(separator: "\n")
+    private static func shareText(for shoppingList: [String]) -> String {
+        "Shopping List:\n" + shoppingList.map { "- \($0)" }.joined(separator: "\n")
     }
 }

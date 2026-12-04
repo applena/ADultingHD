@@ -43,6 +43,9 @@ struct Household: Identifiable, Codable {
         return false
     }
 
+    /// Shared with someone: either this user created a share, or joined one.
+    var isShared: Bool { shareRecordName != nil || !ownerIsCurrentUser }
+
     var ownerUserRecordName: String? {
         guard case .joined(let ownerUserRecordName, _) = ownership else { return nil }
         return ownerUserRecordName

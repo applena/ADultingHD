@@ -14,7 +14,8 @@ struct SettingsView: View {
     @State private var showResetConfirm = false
     @State private var resetError: String?
     @State private var showImportPicker = false
-    @State private var importMessage: String?
+    @State private var importOutcome: ImportOutcome?
+    @State private var pendingImport: PendingImport?
     @State private var exportError: String?
     @State private var isExporting = false
     @State private var showProUpgrade = false
@@ -122,6 +123,21 @@ struct SettingsView: View {
         }
         .fileImporter(isPresented: $showImportPicker, allowedContentTypes: [.json]) { result in
             handleImport(result)
+        }
+        .confirmationDialog(
+            "Replace your data with this backup?",
+            isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingImport
+        ) { pending in
+            Button("Replace My Data", role: .destructive) { confirmImport(pending) }
+            Button("Export Current Data First") {
+                pendingImport = nil
+                exportData()
+            }
+            Button("Cancel", role: .cancel) { pendingImport = nil }
+        } message: { pending in
+            Text(importConfirmationMessage(pending.backup))
         }
         .alert("Couldn't export backup", isPresented: Binding(
             get: { exportError != nil },
@@ -307,22 +323,6 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.xpGold)
                 }
 
-                Section("Backup") {
-                    Button { exportData() } label: {
-                        Label(isExporting ? "Preparing Backup…" : "Export Backup", systemImage: "square.and.arrow.up")
-                    }
-                    .disabled(isExporting)
-                    .accessibilityIdentifier("export-backup")
-                    Button { showImportPicker = true } label: {
-                        Label("Import Backup", systemImage: "square.and.arrow.down")
-                    }
-                    if let msg = importMessage {
-                        Text(msg)
-                            .font(.caption)
-                            .foregroundStyle(msg.contains("Error") ? .red : .green)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
             } else {
                 Section {
                     Button { showProUpgrade = true } label: {
@@ -468,7 +468,28 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Danger Zone") {
+            Section("Data") {
+                if storeManager.isPro {
+                    Button { exportData() } label: {
+                        Label(isExporting ? "Preparing Backup…" : "Export Backup", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(isExporting)
+                    .accessibilityIdentifier("export-backup")
+                    Button { showImportPicker = true } label: {
+                        Label("Import Backup", systemImage: "square.and.arrow.down")
+                    }
+                    if let importOutcome {
+                        Label(importOutcome.message, systemImage: importOutcome.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(importOutcome.isSuccess ? .green : .red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Button { showProUpgrade = true } label: {
+                        Label("Backup & Restore (Pro)", systemImage: "crown.fill")
+                            .foregroundStyle(Theme.xpGold)
+                    }
+                }
                 Button(role: .destructive) {
                     showResetConfirm = true
                 } label: {
@@ -532,23 +553,70 @@ struct SettingsView: View {
     #endif
 
     private func handleImport(_ result: Result<URL, Error>) {
+        importOutcome = nil
         switch result {
         case .success(let url):
-            guard url.startAccessingSecurityScopedResource() else {
-                importMessage = "Error: Could not access file"
-                return
-            }
-            defer { url.stopAccessingSecurityScopedResource() }
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
             guard let data = try? Data(contentsOf: url) else {
-                importMessage = "Error: Could not read file"
+                importOutcome = .unreadable("The file could not be read.")
                 return
             }
+            // Decode off the main actor; nothing is written until the user
+            // confirms the dialog.
             Task {
-                let success = await dataStore.importData(data)
-                importMessage = success ? "Import successful!" : "Error: Invalid backup file"
+                guard let backup = await Task.detached(priority: .userInitiated, operation: { TaskStore.decodeBackup(data) }).value else {
+                    importOutcome = .invalidFile
+                    return
+                }
+                pendingImport = PendingImport(backup: backup)
             }
         case .failure(let error):
-            importMessage = "Error: \(error.localizedDescription)"
+            importOutcome = .unreadable(error.localizedDescription)
+        }
+    }
+
+    private func confirmImport(_ pending: PendingImport) {
+        pendingImport = nil
+        Task {
+            await dataStore.importData(pending.backup)
+            importOutcome = .success(taskCount: pending.backup.tasks.count)
+        }
+    }
+
+    private func importConfirmationMessage(_ backup: TaskStore.AppBackup) -> String {
+        var message = String(localized: "It contains ^[\(backup.tasks.count) task](inflect: true) and ^[\(backup.completions.count) completion](inflect: true)")
+        if let date = backup.exportedAt {
+            message += ", saved on \(date.formatted(date: .abbreviated, time: .shortened))"
+        }
+        message += ". Your current tasks, XP, and completion history will be replaced."
+        let household = dataStore.activeHousehold
+        if household.isShared {
+            message += " \(household.name) is shared, so its tasks will be replaced for everyone in it."
+        }
+        return message
+    }
+}
+
+private struct PendingImport {
+    let backup: TaskStore.AppBackup
+}
+
+private enum ImportOutcome {
+    case success(taskCount: Int)
+    case invalidFile
+    case unreadable(String)
+
+    var isSuccess: Bool {
+        if case .success = self { return true }
+        return false
+    }
+
+    var message: String {
+        switch self {
+        case .success(let count): String(localized: "Imported ^[\(count) task](inflect: true).")
+        case .invalidFile: "That file isn't a valid ADultingHD backup. Nothing was changed."
+        case .unreadable(let reason): "Couldn't open the backup: \(reason)"
         }
     }
 }

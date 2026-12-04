@@ -1034,21 +1034,10 @@ final class DataStore {
 
     // MARK: - Supply Stock
 
-    var lowSupplyCount: Int {
-        supplyStock.values.filter { $0 == .low }.count
-    }
-
-    var outOfStockSupplyCount: Int {
-        supplyStock.values.filter { $0 == .out }.count
-    }
-
-    var supplyAttentionCount: Int {
-        lowSupplyCount + outOfStockSupplyCount
-    }
-
-    var shoppingList: [String] {
-        supplyStock.filter { $0.value == .low || $0.value == .out }
-            .keys.sorted()
+    /// Counts and shopping list for exactly the supplies the Supplies screen
+    /// lists (`allSupplies`). Read once per view body.
+    var supplySummary: SupplySummary {
+        SupplySummary(stock: supplyStock, listedSupplies: allSupplies.keys)
     }
 
     func setSupplyStock(_ supply: String, stock: SupplyStock) async {
@@ -1459,7 +1448,7 @@ final class DataStore {
         var confirmed: [Household] = []
         var ambiguous: [Household] = []
         for household in households {
-            if household.shareRecordName != nil || !household.ownerIsCurrentUser {
+            if household.isShared {
                 confirmed.append(household)
             } else {
                 ambiguous.append(household)
@@ -1882,12 +1871,12 @@ final class DataStore {
     /// The signed-runtime check lives in CloudKitSync, before container creation.
     func resumeHouseholdSharing() async {
         guard isLoaded, Features.cloudKitSharing,
-              householdIndex.households.contains(where: { $0.shareRecordName != nil || !$0.ownerIsCurrentUser }) else { return }
+              householdIndex.households.contains(where: \.isShared) else { return }
         await ckSync.setup()
         guard ckSync.isAvailable else { return }
         UserDefaults.standard.set(true, forKey: PrefKey.householdSharingEnabled)
         AppDelegate.registerForRemoteNotifications()
-        for household in householdIndex.households where household.shareRecordName != nil || !household.ownerIsCurrentUser {
+        for household in householdIndex.households where household.isShared {
             await ckSync.setupSubscriptions(for: household)
         }
         await pullFromCloudKit()
@@ -2323,13 +2312,16 @@ final class DataStore {
         }
     }
 
-    func importData(_ data: Data) async -> Bool {
+    /// Replaces the active household's tasks, the profile, and completion
+    /// history with an already-decoded backup. Taking the decoded value (from
+    /// `TaskStore.decodeBackup`) means callers decode, show what the file
+    /// contains, and confirm before anything is written.
+    func importData(_ backup: TaskStore.AppBackup) async {
         let householdID = activeHouseholdId
-        let success = await householdWorkspaceStore.withSerializedAccess {
-            await store.importBackup(from: data, householdId: householdID)
+        await householdWorkspaceStore.withSerializedAccess {
+            await store.importBackup(backup, householdId: householdID)
         }
-        if success { await load() }
-        return success
+        await load()
     }
 
     func resetAll() async throws {
