@@ -624,7 +624,7 @@ struct SettingsView: View {
         }
         message += ". Your current tasks, XP, and completion history will be replaced."
         let household = dataStore.activeHousehold
-        if household.isShared {
+        if household.isCloudBacked {
             message += " \(household.name) is shared, so its tasks will be replaced for everyone in it."
         }
         return message

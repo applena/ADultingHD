@@ -49,6 +49,70 @@ final class DataStoreTests: XCTestCase {
         XCTAssertEqual(merged.first?.scheduledOverrideDate, localTask.scheduledOverrideDate)
     }
 
+    private func completion(of task: HouseholdTask, at date: Date) -> TaskCompletion {
+        TaskCompletion(
+            id: UUID(), taskId: task.id, taskName: task.name, completedAt: date,
+            xpEarned: 10, streakBonus: 0, notes: nil, profileId: nil
+        )
+    }
+
+    func testMergeClearsRescheduleWhenHousemateCompletedTask() {
+        var localTask = makeTask(createdAt: utcDate(2024, 3, 1))
+        localTask.lastCompleted = utcDate(2024, 3, 2)
+        localTask.scheduledOverrideDate = utcDate(2024, 3, 9)
+        var cloudTask = localTask
+        cloudTask.scheduledOverrideDate = nil
+        cloudTask.lastCompleted = utcDate(2024, 3, 8)
+
+        let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask])
+
+        XCTAssertNil(merged.first?.scheduledOverrideDate)
+        XCTAssertEqual(merged.first?.lastCompleted, utcDate(2024, 3, 8))
+    }
+
+    func testMergeClearsOneTimeDueDateWhenHousemateCompletedIt() {
+        var localTask = makeTask(frequency: .unscheduled, createdAt: utcDate(2024, 3, 1))
+        localTask.scheduledOverrideDate = utcDate(2024, 3, 5)
+        var cloudTask = localTask
+        cloudTask.scheduledOverrideDate = nil
+        let housemateDone = completion(of: localTask, at: utcDate(2024, 3, 5))
+
+        let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask], completions: [housemateDone])
+
+        XCTAssertNil(merged.first?.scheduledOverrideDate)
+        XCTAssertEqual(merged.first?.isDue(on: utcDate(2024, 3, 6)), false)
+    }
+
+    func testMergeKeepsLocalRescheduleWithoutNewerCompletion() {
+        var localTask = makeTask(createdAt: utcDate(2024, 3, 1))
+        localTask.lastCompleted = utcDate(2024, 3, 2)
+        localTask.scheduledOverrideDate = utcDate(2024, 3, 9)
+        var cloudTask = localTask
+        cloudTask.scheduledOverrideDate = nil
+
+        let merged = DataStore.mergeCloudTasks(
+            [cloudTask], preserving: [localTask],
+            completions: [completion(of: localTask, at: utcDate(2024, 3, 2))]
+        )
+
+        XCTAssertEqual(merged.first?.scheduledOverrideDate, utcDate(2024, 3, 9))
+    }
+
+    func testMergeKeepsNewestKnownCompletionOverStaleCloudRecord() {
+        var localTask = makeTask(createdAt: utcDate(2024, 3, 1))
+        localTask.lastCompleted = utcDate(2024, 3, 10)
+        var cloudTask = localTask
+        cloudTask.lastCompleted = utcDate(2024, 3, 4)
+        let history = [
+            completion(of: localTask, at: utcDate(2024, 3, 4)),
+            completion(of: localTask, at: utcDate(2024, 3, 10)),
+        ]
+
+        let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask], completions: history)
+
+        XCTAssertEqual(merged.first?.lastCompleted, utcDate(2024, 3, 10))
+    }
+
     // `completeTask`'s daily/weekly/monthly consistency bonuses gate on
     // "already awarded" flags in the real `UserDefaults.standard` (there's
     // no injectable store), keyed by today's/this week's/this month's date —

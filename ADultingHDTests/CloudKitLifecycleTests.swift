@@ -3,6 +3,28 @@ import XCTest
 
 final class CloudKitLifecycleTests: XCTestCase {
 
+    func testOnlyCloudBackedHouseholdsAreSyncTargets() {
+        let unshared = Household.newLocal(name: "Mine", members: [])
+        var owned = Household.newLocal(name: "Shared", members: [])
+        owned.shareRecordName = "cloudkit.share"
+        let joined = Household.newJoined(name: "Theirs", members: [], zoneName: "zone", ownerUserRecordName: "_owner")
+        let households = [unshared, owned, joined]
+
+        func target(_ household: Household, sharing: Bool = true, available: Bool = true) -> UUID? {
+            DataStore.cloudKitSyncTarget(
+                for: household.id, in: households, sharingEnabled: sharing, cloudKitAvailable: available
+            )?.id
+        }
+
+        // Another household being shared must not pull this one into sync.
+        XCTAssertNil(target(unshared))
+        XCTAssertEqual(target(owned), owned.id)
+        XCTAssertEqual(target(joined), joined.id)
+        XCTAssertNil(target(owned, sharing: false))
+        XCTAssertNil(target(joined, available: false))
+        XCTAssertNil(DataStore.cloudKitSyncTarget(for: UUID(), in: households, sharingEnabled: true, cloudKitAvailable: true))
+    }
+
     func testNewLocalHouseholdsUseDistinctCloudKitZones() {
         let firstID = UUID()
         let secondID = UUID()

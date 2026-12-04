@@ -43,8 +43,9 @@ struct Household: Identifiable, Codable {
         return false
     }
 
-    /// Shared with someone: either this user created a share, or joined one.
-    var isShared: Bool { shareRecordName != nil || !ownerIsCurrentUser }
+    /// Backed by a CloudKit zone: this user shared it, or joined someone
+    /// else's. Only such households have anything to push to or pull from.
+    var isCloudBacked: Bool { shareRecordName != nil || !ownerIsCurrentUser }
 
     var ownerUserRecordName: String? {
         guard case .joined(let ownerUserRecordName, _) = ownership else { return nil }

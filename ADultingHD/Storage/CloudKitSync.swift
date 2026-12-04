@@ -800,7 +800,7 @@ final class CloudKitSync: ObservableObject {
             // An owned household without a share has no custom zone to query;
             // restricting the sweep avoids turning every ordinary local
             // household into a needless zone-not-found request.
-            guard household.shareRecordName != nil || !household.ownerIsCurrentUser else { continue }
+            guard household.isCloudBacked else { continue }
             let key = zoneKey(for: household)
             guard key != excludedZoneKey, seenZoneKeys.insert(key).inserted else { continue }
 
