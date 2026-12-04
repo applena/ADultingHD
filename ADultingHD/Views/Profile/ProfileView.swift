@@ -295,7 +295,7 @@ struct AchievementCard: View {
             VStack(spacing: 6) {
                 Image(systemName: achievement.icon)
                     .font(.title2)
-                    .foregroundStyle(unlocked ? Theme.xpGold : .gray.opacity(0.4))
+                    .foregroundStyle(unlocked ? Theme.xpGold : Color.secondary)
                 Text(achievement.name)
                     .font(.caption.bold())
                     .multilineTextAlignment(.center)
@@ -341,7 +341,7 @@ struct AchievementDetailView: View {
                     Image(systemName: achievement.icon)
                         .font(.system(size: 60))
                         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                        .foregroundStyle(unlocked ? Theme.xpGold : .gray.opacity(0.4))
+                        .foregroundStyle(unlocked ? Theme.xpGold : Color.secondary)
 
                     Text(achievement.name)
                         .font(.title.bold())

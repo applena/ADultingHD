@@ -15,8 +15,42 @@ final class NotificationManager {
         didSet {
             guard isAuthorized != oldValue else { return }
             rescheduleStreakReminderFromSnapshot()
+            if isAuthorized && taskDueAlertsEnabled { onTaskDueAlertsEnabled?() }
         }
     }
+    /// The full system status, so "denied" (iOS won't ask again) can be told
+    /// apart from "not asked yet".
+    private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
+    var isDenied: Bool { authorizationStatus == .denied }
+
+    /// Per-task "X is due!" alerts. Off by default so a new install gets at
+    /// most one scheduled notification a day; installs from before this
+    /// setting existed keep receiving them (decided once, on first launch of
+    /// this version).
+    var taskDueAlertsEnabled: Bool = NotificationManager.initialTaskDueAlertsEnabled() {
+        didSet {
+            guard taskDueAlertsEnabled != oldValue else { return }
+            UserDefaults.standard.set(taskDueAlertsEnabled, forKey: PrefKey.taskDueAlertsEnabled)
+            if taskDueAlertsEnabled {
+                onTaskDueAlertsEnabled?()
+            } else {
+                cancelAllTaskReminders()
+            }
+        }
+    }
+    /// Set by `DataStore` to schedule alerts for every active task when
+    /// per-task alerts become possible.
+    var onTaskDueAlertsEnabled: (() -> Void)?
+
+    static func initialTaskDueAlertsEnabled(defaults: UserDefaults = .standard) -> Bool {
+        if let stored = defaults.object(forKey: PrefKey.taskDueAlertsEnabled) as? Bool { return stored }
+        let isExistingInstall = defaults.bool(forKey: PrefKey.hasCompletedOnboarding)
+        defaults.set(isExistingInstall, forKey: PrefKey.taskDueAlertsEnabled)
+        return isExistingInstall
+    }
+
+    /// Reminder Time drives both the daily reminder and per-task alerts.
+    var reminderTimeIsUsed: Bool { dailyReminderEnabled || taskDueAlertsEnabled }
     var householdActivityEnabled: Bool = UserDefaults.standard.bool(forKey: "householdActivityEnabled") {
         didSet { UserDefaults.standard.set(householdActivityEnabled, forKey: "householdActivityEnabled") }
     }
@@ -34,12 +68,14 @@ final class NotificationManager {
         didSet {
             UserDefaults.standard.set(reminderHour, forKey: "reminderHour")
             if dailyReminderEnabled { scheduleDailyReminder() }
+            if taskDueAlertsEnabled { onTaskDueAlertsEnabled?() }
         }
     }
     var reminderMinute: Int = UserDefaults.standard.object(forKey: "reminderMinute") as? Int ?? 0 {
         didSet {
             UserDefaults.standard.set(reminderMinute, forKey: "reminderMinute")
             if dailyReminderEnabled { scheduleDailyReminder() }
+            if taskDueAlertsEnabled { onTaskDueAlertsEnabled?() }
         }
     }
     /// Streak protection defaults ON (unlike the opt-in daily reminder):
@@ -84,16 +120,26 @@ final class NotificationManager {
 
     func requestAuthorization() async {
         do {
-            isAuthorized = try await center.requestAuthorization(options: [.alert, .badge, .sound])
-            logger.info("Notification authorization: \(self.isAuthorized)")
+            _ = try await center.requestAuthorization(options: [.alert, .badge, .sound])
         } catch {
             logger.error("Notification auth error: \(error.localizedDescription)")
         }
+        await checkAuthorizationStatus()
+        logger.info("Notification authorization: \(self.isAuthorized)")
     }
 
     func checkAuthorizationStatus() async {
-        let settings = await center.notificationSettings()
-        isAuthorized = settings.authorizationStatus == .authorized
+        let status = await center.notificationSettings().authorizationStatus
+        authorizationStatus = status
+        switch status {
+        case .authorized, .provisional: isAuthorized = true
+        default:
+            #if os(iOS)
+            isAuthorized = status == .ephemeral
+            #else
+            isAuthorized = false
+            #endif
+        }
     }
 
     func scheduleDailyReminder() {
@@ -162,14 +208,14 @@ final class NotificationManager {
     /// on completion, on edit, and on day rollover — without needing to
     /// cancel first.
     func scheduleTaskReminder(for task: HouseholdTask) {
-        guard let dueDate = task.dueDate else {
+        guard isAuthorized else { return }
+        guard let components = Self.taskReminderComponents(
+            dueDate: task.dueDate, alertsEnabled: taskDueAlertsEnabled,
+            hour: reminderHour, minute: reminderMinute
+        ) else {
             cancelTaskReminder(for: task)
             return
         }
-        guard isAuthorized else { return }
-        var components = Calendar.current.dateComponents([.year, .month, .day], from: dueDate)
-        components.hour = reminderHour
-        components.minute = reminderMinute
         schedule(
             identifier: "task_\(task.id.uuidString)",
             title: "\(task.name) is due!",
@@ -179,8 +225,25 @@ final class NotificationManager {
         )
     }
 
+    /// When a task's alert should fire, or `nil` when it should have none:
+    /// per-task alerts off, or the task has no upcoming occurrence.
+    nonisolated static func taskReminderComponents(dueDate: Date?, alertsEnabled: Bool, hour: Int, minute: Int, calendar: Calendar = .current) -> DateComponents? {
+        guard alertsEnabled, let dueDate else { return nil }
+        var components = calendar.dateComponents([.year, .month, .day], from: dueDate)
+        components.hour = hour
+        components.minute = minute
+        return components
+    }
+
     func cancelTaskReminder(for task: HouseholdTask) {
         center.removePendingNotificationRequests(withIdentifiers: ["task_\(task.id.uuidString)"])
+    }
+
+    private func cancelAllTaskReminders() {
+        Task {
+            let ids = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("task_") }
+            center.removePendingNotificationRequests(withIdentifiers: ids)
+        }
     }
 
     func cancelAll() {

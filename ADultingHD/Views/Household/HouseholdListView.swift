@@ -54,7 +54,7 @@ struct HouseholdListView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(errorMessage)
                                 .font(.caption)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(Theme.warningRed)
                                 .fixedSize(horizontal: false, vertical: true)
                             if let errorCode = sharePresentation.errorCode {
                                 Text("Error code: \(errorCode)")
@@ -164,7 +164,7 @@ struct HouseholdListView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(Theme.accent, in: Capsule())
+                            .background(Theme.accentFill, in: Capsule())
                     }
                     if !household.ownerIsCurrentUser {
                         Text("SHARED")

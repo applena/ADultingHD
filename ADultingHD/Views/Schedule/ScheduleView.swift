@@ -345,7 +345,7 @@ struct ScheduleView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Theme.accent, in: Capsule())
+                        .background(Theme.accentFill, in: Capsule())
                 }
                 Spacer()
                 Text("\(tasks.count) tasks")

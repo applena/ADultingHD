@@ -53,7 +53,7 @@ struct HouseholdChoreMergeView: View {
                         )
                         .disabled(isMerging)
                         if case .failed(let errorMessage) = state {
-                            Text(errorMessage).foregroundStyle(.red)
+                            Text(errorMessage).foregroundStyle(Theme.warningRed)
                         }
                         Button(isMerging ? "Merging chores…" : "Merge shared chores") {
                             guard let sourceID else { return }

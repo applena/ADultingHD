@@ -136,7 +136,7 @@ struct ProUpgradeView: View {
             if let message = storeManager.failureMessage {
                 Text(message)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Theme.warningRed)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }

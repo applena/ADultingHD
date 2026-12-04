@@ -76,6 +76,7 @@ struct ContentView: View {
 
 #if os(macOS)
 struct MacContentView: View {
+    @Environment(DataStore.self) private var dataStore
     @State private var selectedTab: SidebarTab = .home
 
     enum SidebarTab: String, CaseIterable, Identifiable {
@@ -103,6 +104,37 @@ struct MacContentView: View {
     }
 
     var body: some View {
+        if #available(macOS 15, *) {
+            tabLayout
+        } else {
+            splitLayout
+        }
+    }
+
+    /// One `NavigationStack` per sidebar item, kept alive by `TabView`, so
+    /// switching items and back restores search text, filters, and pushed
+    /// screens. Each stack is keyed on the active household so a switch pops
+    /// back to the root instead of showing the previous household's data.
+    @available(macOS 15, *)
+    private var tabLayout: some View {
+        TabView(selection: $selectedTab) {
+            ForEach(SidebarTab.allCases) { tab in
+                Tab(tab.rawValue, systemImage: tab.icon, value: tab) {
+                    NavigationStack { tab.rootView }
+                        .id(dataStore.activeHouseholdId)
+                }
+            }
+        }
+        .tabViewStyle(.sidebarAdaptable)
+        .tabViewSidebarHeader {
+            HouseholdSwitcher()
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// macOS 14 fallback: the detail stack is rebuilt per selection.
+    private var splitLayout: some View {
         NavigationSplitView {
             List(SidebarTab.allCases, selection: $selectedTab) { tab in
                 Label(tab.rawValue, systemImage: tab.icon)
@@ -117,18 +149,23 @@ struct MacContentView: View {
                     .background(.bar)
             }
         } detail: {
-            NavigationStack {
-                switch selectedTab {
-                case .home: DashboardView()
-                case .tasks: TaskListView()
-                case .schedule: ScheduleView()
-                case .leaderboard: HouseholdView()
-                case .stats: StatsView()
-                case .profile: ProfileView()
-                case .settings: SettingsView()
-                }
-            }
-            .id(selectedTab)
+            NavigationStack { selectedTab.rootView }
+                .id("\(selectedTab.id)-\(dataStore.activeHouseholdId)")
+        }
+    }
+}
+
+extension MacContentView.SidebarTab {
+    @ViewBuilder
+    var rootView: some View {
+        switch self {
+        case .home: DashboardView()
+        case .tasks: TaskListView()
+        case .schedule: ScheduleView()
+        case .leaderboard: HouseholdView()
+        case .stats: StatsView()
+        case .profile: ProfileView()
+        case .settings: SettingsView()
         }
     }
 }
@@ -138,21 +175,32 @@ struct MacContentView: View {
 
 #if os(iOS)
 struct IOSContentView: View {
+    @Environment(DataStore.self) private var dataStore
+
     var body: some View {
+        // Each stack is keyed on the active household: switching households
+        // pops every tab to its root and dismisses sheets presented from it,
+        // so no screen keeps showing the previous household's data.
+        let household = dataStore.activeHouseholdId
         TabView {
             NavigationStack { DashboardView() }
+                .id(household)
                 .tabItem { Label("Home", systemImage: "house.fill") }
 
             NavigationStack { TaskListView() }
+                .id(household)
                 .tabItem { Label("Tasks", systemImage: "checklist") }
 
             NavigationStack { ScheduleView() }
+                .id(household)
                 .tabItem { Label("Schedule", systemImage: "calendar") }
 
             NavigationStack { HouseholdView() }
+                .id(household)
                 .tabItem { Label("Leaderboard", systemImage: "trophy.fill") }
 
             NavigationStack { ProfileView() }
+                .id(household)
                 .tabItem { Label("Profile", systemImage: "person.crop.circle.fill") }
         }
         .tint(Theme.hearthGold)

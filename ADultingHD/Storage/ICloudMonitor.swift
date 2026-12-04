@@ -10,6 +10,8 @@ private let logger = Logger(subsystem: "net.shadowpuppet.ADultingHD", category: 
 
 extension Notification.Name {
     static let dataDidSync = Notification.Name("dataDidSync")
+    /// iCloud has reported which files exist (including undownloaded ones).
+    static let iCloudInitialGatherDidFinish = Notification.Name("iCloudInitialGatherDidFinish")
 }
 
 enum CloudConfig {
@@ -92,6 +94,7 @@ final class ICloudMonitor {
         // reload — covers fresh installs where files exist in iCloud but haven't
         // been downloaded to this device yet.
         triggerEvictedDownloads()
+        NotificationCenter.default.post(name: .iCloudInitialGatherDidFinish, object: nil)
         scheduleReload()
     }
 

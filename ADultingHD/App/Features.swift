@@ -28,6 +28,7 @@ enum Features {
 enum PrefKey {
     static let householdSharingEnabled = "householdSharingEnabled"
     static let hasCompletedOnboarding = "hasCompletedOnboarding"
+    static let taskDueAlertsEnabled = "taskDueAlertsEnabled"
     static let onboardingHouseholdName = "onboardingHouseholdName"
     static let onboardingPlayerName = "onboardingPlayerName"
     static let householdsLayoutMigratedV2 = "householdsLayoutMigratedV2"

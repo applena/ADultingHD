@@ -11,8 +11,15 @@ struct TaskDetailView: View {
     @State private var showEditSheet = false
     @State private var showDeleteConfirm = false
 
+    /// The live task. `task` is only a fallback for the frame in which the
+    /// task disappears (deleted, or the household switched); the view then
+    /// dismisses itself instead of offering actions that can't apply.
     private var currentTask: HouseholdTask {
         dataStore.tasks.first { $0.id == task.id } ?? task
+    }
+
+    private var taskExists: Bool {
+        dataStore.tasks.contains { $0.id == task.id }
     }
 
     private var recentCompletions: [TaskCompletion] {
@@ -62,6 +69,9 @@ struct TaskDetailView: View {
                     Image(systemName: "ellipsis.circle")
                 }
             }
+        }
+        .onChange(of: taskExists) { _, exists in
+            if !exists { dismiss() }
         }
         .sheet(isPresented: $showEditSheet) {
             EditTaskView(task: currentTask)

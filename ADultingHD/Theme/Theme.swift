@@ -13,18 +13,42 @@ enum Theme {
     static let sky = Color(red: 0.44, green: 0.66, blue: 0.91)
     static let plum = Color(red: 0.46, green: 0.36, blue: 0.78)
 
-    /// The design system uses navy as the primary action color. Keeping this
-    /// alias lets existing screens use the same semantic name while still
-    /// honoring the new visual direction.
-    static let accent = adventureBlue
+    /// Navy is the primary action color. As a foreground (text, icons) it
+    /// needs a light variant in Dark Mode; fills under white text use
+    /// `accentFill`, which stays navy.
+    static let accent = adaptive(light: adventureBlue, dark: Color(red: 0.55, green: 0.74, blue: 0.96))
+    static let accentFill = adventureBlue
 
-    // Gamification — curated soft palette
-    static let xpGold = hearthGold
-    static let streakOrange = hearthGold
+    // Gamification — curated soft palette. Foreground tokens are adaptive so
+    // text and icons reach WCAG AA (4.5:1) on the system background in both
+    // modes; the fixed palette colors above stay for fills and decoration.
+    static let xpGold = adaptive(light: Color(red: 0.62, green: 0.35, blue: 0.0), dark: hearthGold)
+    static let streakOrange = xpGold
     static let levelPurple = plum
-    static let successGreen = leafGreen
-    static let warningRed = coral
+    static let successGreen = adaptive(light: leafGreen, dark: Color(red: 0.47, green: 0.80, blue: 0.55))
+    /// Fill behind white text ("Mark Complete").
+    static let successFill = leafGreen
+    static let warningRed = adaptive(light: Color(red: 0.76, green: 0.20, blue: 0.20), dark: coral)
     static let overdueRed = warningRed.opacity(0.85)
+
+    // MARK: On the navy Home ("twilight") surface
+    // Home draws on a fixed dark surface in both Light and Dark Mode, so its
+    // content uses these fixed light tokens, never `accent`/`successGreen`.
+    static let twilightSurface = adventureBlue.opacity(0.72)
+    static let onTwilightPrimary = cream
+    static let onTwilightAccent = Color(red: 0.62, green: 0.79, blue: 0.98)
+    static let onTwilightSuccess = Color(red: 0.52, green: 0.86, blue: 0.60)
+
+    /// A color that resolves differently in Light and Dark Mode.
+    static func adaptive(light: Color, dark: Color) -> Color {
+        #if os(iOS)
+        Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : UIColor(light) })
+        #else
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(dark) : NSColor(light)
+        })
+        #endif
+    }
 
     // Compatibility aliases for older call sites.
     static let mint = leafGreen
@@ -143,7 +167,7 @@ struct SuccessActionButtonStyle: ButtonStyle {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity)
             .padding()
-            .background(Theme.successGreen, in: RoundedRectangle(cornerRadius: Theme.cornerRadius))
+            .background(Theme.successFill, in: RoundedRectangle(cornerRadius: Theme.cornerRadius))
             .foregroundStyle(.white)
             .opacity(configuration.isPressed ? 0.85 : 1)
     }
@@ -166,6 +190,17 @@ extension View {
             .overlay {
                 RoundedRectangle(cornerRadius: Theme.cornerRadius)
                     .strokeBorder(Theme.adventureBlue.opacity(0.10))
+            }
+    }
+
+    /// Card on the navy Home surface: same shape as `card()`, twilight fill.
+    func twilightCard() -> some View {
+        self
+            .padding(Theme.cardPadding)
+            .background(Theme.twilightSurface, in: RoundedRectangle(cornerRadius: Theme.cornerRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.cornerRadius)
+                    .strokeBorder(Theme.onTwilightPrimary.opacity(0.08))
             }
     }
 

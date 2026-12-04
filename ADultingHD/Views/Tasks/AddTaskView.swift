@@ -366,7 +366,7 @@ struct SchedulePickerSection: View {
                 if weekdays.count != frequency.weekdayCount {
                     Text(frequency.weekdayCount == 1 ? "Pick one day to continue." : "Pick two days to continue.")
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Theme.warningRed)
                 }
             }
         } else if frequency == .yearly {

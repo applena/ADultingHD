@@ -148,6 +148,10 @@ final class DataStore {
 
     func configure(notificationManager: NotificationManager) {
         self.notificationManager = notificationManager
+        notificationManager.onTaskDueAlertsEnabled = { [weak self, weak notificationManager] in
+            guard let self, let notificationManager else { return }
+            for task in self.activeTasks { notificationManager.scheduleTaskReminder(for: task) }
+        }
     }
 
     // MARK: - Derived State
@@ -346,8 +350,15 @@ final class DataStore {
             }
             loadedIndex = savedIndex
         } else if householdIndex.households.isEmpty {
-            loadedIndex = makeFreshDefaultIndex()
-            await store.saveHouseholdIndex(loadedIndex)
+            // A fresh install may see iCloud placeholders before the user's
+            // synced index downloads. Wait briefly for it rather than writing
+            // a bootstrap that could replace it.
+            if await store.cloudMayHoldUndownloadedIndex(), let synced = await waitForSyncedHouseholdIndex() {
+                loadedIndex = synced
+            } else {
+                loadedIndex = makeFreshDefaultIndex()
+                await store.saveBootstrapHouseholdIndex(loadedIndex)
+            }
         } else {
             loadedIndex = householdIndex
         }
@@ -956,11 +967,14 @@ final class DataStore {
         }
     }
 
+    /// Adds the chosen starter tasks to the active household. Never removes
+    /// or replaces anything: names already present (case- and
+    /// whitespace-insensitive) are skipped.
     private func seedOnboardingTasksWhileSerialized(
         recommendedTasks: [CatalogTask],
         customTasks: [HouseholdTask]
     ) async {
-        var names = Set<String>()
+        var names = Set(tasks.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
         let today = Calendar.current.startOfDay(for: Date())
         let catalogTasks = recommendedTasks.compactMap { catalogTask -> HouseholdTask? in
             let key = catalogTask.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -980,9 +994,9 @@ final class DataStore {
         let selectedTasks = catalogTasks + additionalTasks
         guard !selectedTasks.isEmpty else { return }
 
-        tasks = selectedTasks
+        tasks.append(contentsOf: selectedTasks)
         registerPersonalTaskOwnership(for: selectedTasks, householdID: activeHouseholdId)
-        for task in tasks { syncReminder(for: task) }
+        for task in selectedTasks { syncReminder(for: task) }
         await persistActiveTasksWhileSerialized()
     }
 
@@ -1345,6 +1359,20 @@ final class DataStore {
             logger.info("🏠 Switched to household \(id.uuidString, privacy: .public)")
         }
         await resumeHouseholdSharing()
+    }
+
+    /// The user already has data here (a returning user, a reinstall, or
+    /// data that synced down), so first-run setup must not run.
+    var hasExistingUserData: Bool {
+        !tasks.isEmpty || !completions.isEmpty || profile.totalXP > 0
+    }
+
+    /// The active household is still the untouched one created at first
+    /// launch: owned, unshared, alone, and empty. Only such a household may be
+    /// renamed by onboarding.
+    var activeHouseholdIsUntouchedBootstrap: Bool {
+        let household = activeHousehold
+        return !household.isShared && household.members.count <= 1 && !hasExistingUserData
     }
 
     func renameActiveProfile(to newName: String) async {
@@ -1811,8 +1839,23 @@ final class DataStore {
     }
 
     /// Start listening for remote iCloud and CloudKit changes. Safe to call once.
+    /// Polls for a downloading household index for up to `timeout`.
+    private func waitForSyncedHouseholdIndex(timeout: Duration = .seconds(8)) async -> HouseholdIndex? {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(400))
+            if let index = await store.loadHouseholdIndex() { return index }
+        }
+        logger.info("☁️ Synced household index did not arrive in time; starting with a local bootstrap")
+        return nil
+    }
+
     func startSyncObserver() {
         guard syncObserverTokens.isEmpty else { return }
+
+        observe(.iCloudInitialGatherDidFinish, into: &syncObserverTokens) { [weak self] in
+            await self?.store.finishCloudReconciliationIfRemoteEmpty()
+        }
 
         observe(.dataDidSync, into: &syncObserverTokens) { [weak self] in
             await self?.load()

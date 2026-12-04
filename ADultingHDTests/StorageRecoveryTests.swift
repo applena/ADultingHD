@@ -65,6 +65,75 @@ final class StorageRecoveryTests: XCTestCase {
         XCTAssertNotEqual(first.profile.id, second.profile.id)
     }
 
+    private func makeIndex(named name: String) -> HouseholdIndex {
+        let household = Household.newLocal(name: name, members: [UserProfile()])
+        return HouseholdIndex(households: [household], activeHouseholdId: household.id,
+                              schemaVersion: HouseholdIndex.currentSchemaVersion)
+    }
+
+    func testUndownloadedCloudIndexIsDetectedAndBootstrapIsNotMirrored() async throws {
+        let root = try temporaryDirectory()
+        let local = root.appendingPathComponent("local")
+        let cloud = root.appendingPathComponent("cloud")
+        try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+        // iCloud has the user's index, but only as a placeholder so far.
+        try Data().write(to: cloud.appendingPathComponent(".households.json.icloud"))
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+
+        let pending = await store.cloudMayHoldUndownloadedIndex()
+        XCTAssertTrue(pending)
+        await store.saveBootstrapHouseholdIndex(makeIndex(named: "Bootstrap"))
+        await store.saveProfile(UserProfile())
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cloud.appendingPathComponent("households.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cloud.appendingPathComponent("profile.json").path))
+        // Gathering finished, but iCloud still lists an index: keep waiting.
+        await store.finishCloudReconciliationIfRemoteEmpty()
+        let stillWaiting = await store.isAwaitingCloudReconciliation
+        XCTAssertTrue(stillWaiting)
+    }
+
+    func testRemoteIndexWinsOverNewerUnmirroredBootstrap() async throws {
+        let root = try temporaryDirectory()
+        let local = root.appendingPathComponent("local")
+        let cloud = root.appendingPathComponent("cloud")
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        let remote = makeIndex(named: "Maple House")
+        var remoteProfile = UserProfile()
+        remoteProfile.totalXP = 900
+        try write(try encode(remote), at: cloud.appendingPathComponent("households.json"), modified: older)
+        try write(try encode(remoteProfile), at: cloud.appendingPathComponent("profile.json"), modified: older)
+
+        await store.saveBootstrapHouseholdIndex(makeIndex(named: "Bootstrap"))
+        await store.saveProfile(UserProfile()) // newer than the remote copy
+
+        let loaded = await store.loadHouseholdIndex()
+        XCTAssertEqual(loaded?.households.map(\.name), ["Maple House"])
+        let profile = await store.loadProfile()
+        XCTAssertEqual(profile.totalXP, 900, "The synced profile must load instead of the bootstrap one")
+        let waiting = await store.isAwaitingCloudReconciliation
+        XCTAssertFalse(waiting)
+    }
+
+    func testBootstrapIsMirroredOnceICloudHoldsNoIndex() async throws {
+        let root = try temporaryDirectory()
+        let local = root.appendingPathComponent("local")
+        let cloud = root.appendingPathComponent("cloud")
+        try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+
+        let pending = await store.cloudMayHoldUndownloadedIndex()
+        XCTAssertFalse(pending)
+        await store.saveBootstrapHouseholdIndex(makeIndex(named: "New Home"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cloud.appendingPathComponent("households.json").path))
+
+        await store.finishCloudReconciliationIfRemoteEmpty()
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cloud.appendingPathComponent("households.json").path))
+        let waiting = await store.isAwaitingCloudReconciliation
+        XCTAssertFalse(waiting)
+    }
+
     func testEveryWorkspaceFileFallsBackToOlderValidLocalCopyWithoutRewritingIt() async throws {
         let root = try temporaryDirectory()
         let local = root.appendingPathComponent("local")

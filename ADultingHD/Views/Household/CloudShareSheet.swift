@@ -319,7 +319,7 @@ private struct MacInviteSheet: View {
             .frame(height: 44)
             if let errorMessage {
                 Text(errorMessage)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Theme.warningRed)
                     .multilineTextAlignment(.center)
             }
             Button("Done", action: onDismiss)
