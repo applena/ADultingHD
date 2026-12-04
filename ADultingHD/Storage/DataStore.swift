@@ -1582,16 +1582,23 @@ final class DataStore {
     /// only offered during onboarding.
     func createHousehold(name: String) async {
         await householdWorkspaceStore.withSerializedAccess {
-            let id = UUID()
-            let household = Household.newLocal(
-                id: id,
-                name: name.isEmpty ? "New Household" : name,
-                members: [profile],
-                zoneName: ZoneName.uniqueHousehold(for: id)
-            )
+            let household = newLocalHousehold(named: name.isEmpty ? "New Household" : name)
             await performHouseholdTransitionWhileSerialized(.upsertAndActivate(household))
-            logger.info("🏠 Created household '\(name, privacy: .private)' \(id.uuidString, privacy: .public)")
+            logger.info("🏠 Created household '\(name, privacy: .private)' \(household.id.uuidString, privacy: .public)")
         }
+    }
+
+    /// A new household this user owns, with only them in it.
+    private func newLocalHousehold(named name: String = "My Household") -> Household {
+        let id = UUID()
+        return Household.newLocal(id: id, name: name, members: [profile], zoneName: ZoneName.uniqueHousehold(for: id))
+    }
+
+    /// The active household is someone else's and there is another one to
+    /// bring chores from.
+    var canBringChoresIntoActiveHousehold: Bool {
+        Features.cloudKitSharing && !activeHousehold.ownerIsCurrentUser
+            && !householdMergeSources(excluding: activeHouseholdId).isEmpty
     }
 
     /// Immediately leaves an already-accepted shared household and starts a
@@ -1608,14 +1615,7 @@ final class DataStore {
             if let existingLocal = householdIndex.households.first(where: \.ownerIsCurrentUser) {
                 transition = .removeAndActivate(removedID: joined.id, activeID: existingLocal.id)
             } else {
-                let localID = UUID()
-                let local = Household.newLocal(
-                    id: localID,
-                    name: "My Household",
-                    members: [profile],
-                    zoneName: ZoneName.uniqueHousehold(for: localID)
-                )
-                transition = .replaceAndActivate(removedID: joined.id, household: local)
+                transition = .replaceAndActivate(removedID: joined.id, household: newLocalHousehold())
             }
             await performHouseholdTransitionWhileSerialized(transition)
             pendingNameClash = nil
@@ -1704,14 +1704,10 @@ final class DataStore {
         }
     }
 
-    /// Delete a household. Refuses to delete the last remaining household. If
-    /// the active household is deleted, falls back to the first remaining one.
+    /// Delete (or leave) a household. If it was active, switch to another
+    /// one; if it was the last, start over in a new empty household.
     func deleteHousehold(_ id: UUID) async throws {
         try await householdWorkspaceStore.withSerializedAccess {
-            guard householdIndex.households.count > 1 else {
-                logger.info("🏠 Refusing to delete last household")
-                return
-            }
             guard let target = householdIndex.households.first(where: { $0.id == id }) else { return }
 
             // Remove the server-side share before deleting the local row.
@@ -1720,14 +1716,15 @@ final class DataStore {
             try await removeCloudKitDataBeforeLocalDeletion(from: [target])
             retainOrphanedPersonalTaskOwnership(from: target)
 
-            if activeHouseholdId == id,
-               let nextHousehold = householdIndex.households.first(where: { $0.id != id }) {
-                await performHouseholdTransitionWhileSerialized(
-                    .removeAndActivate(removedID: id, activeID: nextHousehold.id)
-                )
+            let transition: HouseholdWorkspaceStore.Transition
+            if activeHouseholdId != id {
+                transition = .removeInactive(id)
+            } else if let next = householdIndex.households.first(where: { $0.id != id }) {
+                transition = .removeAndActivate(removedID: id, activeID: next.id)
             } else {
-                await performHouseholdTransitionWhileSerialized(.removeInactive(id))
+                transition = .replaceAndActivate(removedID: id, household: newLocalHousehold())
             }
+            await performHouseholdTransitionWhileSerialized(transition)
             logger.info("🏠 Deleted household \(id.uuidString, privacy: .public)")
         }
     }

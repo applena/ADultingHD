@@ -5,8 +5,9 @@ it works, how it was set up, and what to do when it breaks.
 
 ## What it does
 
-A household owner in ADultingHD taps **Settings → Households → Invite
-someone**. The app creates a
+A household owner in ADultingHD taps **Invite Someone** on the Household
+screen (Settings → Household & Members, or Manage Household… in the
+household switcher). The app creates a
 `CKShare` over a root record in the user's private CloudKit container,
 then presents Apple's native `UICloudSharingController` sheet. The
 owner picks one or more contacts by name/email/phone or sends via
@@ -93,7 +94,7 @@ device updates.
 | `ADultingHD/Storage/DataStore.swift` | `prepareHouseholdShare()` creates the share and awaits a fail-closed initial snapshot upload before returning `PreparedHouseholdShare`. `stagePendingOnboardingShare(...)` previews first-launch metadata without accepting it; `acceptPendingOnboardingShare(...)` commits the chosen invite and display name |
 | `ADultingHD/Models/Household.swift` | `Household` value type with explicit `.owned` / `.joined(ownerUserRecordName:inviterName:)` ownership. `HouseholdIndex.currentSchemaVersion = 5` |
 | `ADultingHD/Views/Household/CloudShareSheet.swift` | Native participant management using `UICloudSharingController` on iOS and `NSSharingService.cloudSharing` on macOS; invite-only read/write access |
-| `ADultingHD/Views/Household/HouseholdListView.swift` | Settings path: "Invite someone" button → presents `CloudShareSheet` |
+| `ADultingHD/Views/Household/HouseholdScreen.swift` | Settings path: "Invite someone" button → presents `CloudShareSheet` |
 | `ADultingHD/Views/Welcome/WelcomeView.swift` | Coordinates action-first create and join onboarding. Invite recipients enter their name on page one and can decline into the default house-creation route |
 | `ADultingHD/App/AppDelegate.swift` | Implements `userDidAcceptCloudKitShareWith` on iOS and macOS. Enqueues into `IncomingShareInbox` so cold-launch invites aren't lost before SwiftUI's `.task` runs. Also defines `ShareAcceptance.activityType` for the warm-launch `onContinueUserActivity` path |
 | `ADultingHD/App/ADultingHDApp.swift` | Drains the deduplicated metadata/URL inbox after load, stages invitations, and resumes sharing |

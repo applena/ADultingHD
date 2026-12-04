@@ -123,7 +123,7 @@ struct StatsView: View {
             let superstar = WeeklyLeaderboard.superstar(among: entries)
             VStack(alignment: .leading, spacing: 10) {
                 NavigationLink {
-                    HouseholdView()
+                    LeaderboardView()
                 } label: {
                     Label("Household leaderboard", systemImage: "list.number")
                 }

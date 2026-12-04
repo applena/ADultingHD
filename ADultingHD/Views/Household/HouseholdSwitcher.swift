@@ -6,10 +6,8 @@ import SwiftUI
 /// sidebar header (macOS).
 struct HouseholdSwitcher: View {
     @Environment(DataStore.self) private var dataStore
-    @Environment(StoreManager.self) private var storeManager
-    @State private var showCreateSheet = false
-    @State private var showProUpgrade = false
     @State private var mergeDestination: Household?
+    @State private var showHouseholdScreen = false
 
     var body: some View {
         Menu {
@@ -29,8 +27,14 @@ struct HouseholdSwitcher: View {
 
             Divider()
 
-            if Features.cloudKitSharing, !dataStore.activeHousehold.ownerIsCurrentUser,
-               !dataStore.householdMergeSources(excluding: dataStore.activeHouseholdId).isEmpty {
+            Button {
+                showHouseholdScreen = true
+            } label: {
+                Label("Manage Household…", systemImage: "person.2.badge.gearshape")
+            }
+            .accessibilityIdentifier("household-manage")
+
+            if dataStore.canBringChoresIntoActiveHousehold {
                 Button {
                     mergeDestination = dataStore.activeHousehold
                 } label: {
@@ -40,19 +44,7 @@ struct HouseholdSwitcher: View {
                 .accessibilityIdentifier("household-merge-chores")
             }
 
-            Button {
-                if storeManager.isPro {
-                    showCreateSheet = true
-                } else {
-                    showProUpgrade = true
-                }
-            } label: {
-                if storeManager.isPro {
-                    Label("New Household…", systemImage: "plus")
-                } else {
-                    Label("New Household… (Pro)", systemImage: "crown.fill")
-                }
-            }
+            CreateHouseholdButton(title: "New Household…")
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "house.fill")
@@ -78,11 +70,18 @@ struct HouseholdSwitcher: View {
         .sheet(item: $mergeDestination) { destination in
             HouseholdChoreMergeView(destination: destination)
         }
-        .sheet(isPresented: $showCreateSheet) {
-            CreateHouseholdSheet(isPresented: $showCreateSheet)
-        }
-        .sheet(isPresented: $showProUpgrade) {
-            ProUpgradeView()
+        .sheet(isPresented: $showHouseholdScreen) {
+            NavigationStack {
+                HouseholdScreen()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showHouseholdScreen = false }
+                        }
+                    }
+            }
+            #if os(macOS)
+            .frame(minWidth: 420, minHeight: 520)
+            #endif
         }
     }
 }

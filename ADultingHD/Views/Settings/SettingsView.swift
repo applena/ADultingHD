@@ -336,35 +336,18 @@ struct SettingsView: View {
                 playerNameField
             }
 
-            Section("Current") {
-                LabeledContent("Active Household", value: dataStore.activeHousehold.name)
-            }
-
-            if storeManager.isPro {
-                Section("Your Households") {
-                    NavigationLink {
-                        HouseholdListView()
+            Section {
+                NavigationLink {
+                    HouseholdScreen()
+                } label: {
+                    LabeledContent {
+                        Text(dataStore.activeHousehold.name)
                     } label: {
-                        Label {
-                            HStack {
-                                Text("Manage Households")
-                                Spacer()
-                                Text("\(dataStore.listHouseholds().count)")
-                                    .foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: "house.lodge.fill")
-                        }
+                        Label("Household & Members", systemImage: "house.lodge.fill")
                     }
                 }
-            } else {
-                Section("Multiple Households") {
-                    ProPromptCard(title: "Manage Multiple Households", icon: "house.lodge.fill")
-                    Button { showProUpgrade = true } label: {
-                        Label("Unlock with Pro", systemImage: "crown.fill")
-                            .foregroundStyle(Theme.xpGold)
-                    }
-                }
+            } footer: {
+                Text("Invite people, rename, leave, or switch households.")
             }
         }
         .formStyle(.grouped)

@@ -18,7 +18,7 @@ struct HouseholdChoreSourcePicker: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier(accessibilityID)
-                Text("Only shared chores are copied. Personal tasks stay private, and your original home stays available. Existing destination chores keep their edits. Members and completion history are not copied. Supply stock stays on your devices.")
+                Text("Copies shared chores only; your other household stays as it is.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -39,7 +39,8 @@ struct HouseholdChoreMergeView: View {
     private var isMerging: Bool { state == .merging }
 
     var body: some View {
-        NavigationStack {
+        let sources = dataStore.householdMergeSources(excluding: destination.id)
+        return NavigationStack {
             Form {
                 Section {
                     Text("Bring shared chores into \(destination.name).")
@@ -48,7 +49,7 @@ struct HouseholdChoreMergeView: View {
                             .accessibilityIdentifier("household-merge-success")
                     } else {
                         HouseholdChoreSourcePicker(
-                            sources: dataStore.householdMergeSources(excluding: destination.id),
+                            sources: sources,
                             selection: $sourceID
                         )
                         .disabled(isMerging)
@@ -73,6 +74,10 @@ struct HouseholdChoreMergeView: View {
                 }
             }
             .navigationTitle("Bring your chores")
+            .onAppear {
+                // With one possible source, start with it chosen.
+                if sourceID == nil, sources.count == 1 { sourceID = sources[0].id }
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(state == .complete ? "Done" : "Cancel") { dismiss() }
