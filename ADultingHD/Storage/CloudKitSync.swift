@@ -286,51 +286,18 @@ final class CloudKitSync: ObservableObject {
             + personalIDs.map {
                 PersonalTaskTombstone(taskID: $0).toCKRecord(zoneID: zoneID, parentRecordID: rootID)
             }
-        let taskRecordNames = Set(personalIDs.map(\.uuidString))
-        let releasedTaskRecordNames = Set(deletingPersonalTaskIDs.map(\.uuidString))
-        let releasedTombstoneRecordNames = Set(deletingPersonalTaskIDs.map {
-            PersonalTaskTombstone.recordID(for: $0, zoneID: zoneID).recordName
-        })
-        let taskIDsToDelete: Set<CKRecord.ID>
-        let releasedTaskIDsToDelete: Set<CKRecord.ID>
-        let completionIDsToDelete: Set<CKRecord.ID>
-        let releasedTombstoneIDs: Set<CKRecord.ID>
+        let cleanup: PersonalTaskCleanup
         do {
-            taskIDsToDelete = try await existingRecordIDs(
-                ofType: RecordType.task,
-                recordNames: taskRecordNames,
-                from: db,
-                zoneID: zoneID
-            )
-            releasedTaskIDsToDelete = try await existingRecordIDs(
-                ofType: RecordType.task,
-                recordNames: releasedTaskRecordNames,
-                from: db,
-                zoneID: zoneID
-            )
-            completionIDsToDelete = Set(try await remoteCompletionIDs(for: personalIDs, from: db, zoneID: zoneID))
-            releasedTombstoneIDs = try await existingRecordIDs(
-                ofType: RecordType.personalTaskTombstone,
-                recordNames: releasedTombstoneRecordNames,
-                from: db,
-                zoneID: zoneID
+            cleanup = try await personalTaskCleanup(
+                personalIDs: personalIDs, releasedIDs: deletingPersonalTaskIDs, in: db, zoneID: zoneID
             )
         } catch {
             logger.error("☁️ Could not enumerate personal cleanup records: \(error.localizedDescription)")
             syncError = error.localizedDescription
             return false
         }
-        // A previously personal task record may still carry `isPersonal = 1`.
-        // Delete that record before saving the household-scoped replacement;
-        // omitting the field with `.changedKeys` does not clear it remotely.
-        guard await saveRecords([], deleting: Array(releasedTaskIDsToDelete), in: db) else { return false }
-        let saved = await saveRecords(
-            records,
-            deleting: Array(taskIDsToDelete)
-                + Array(completionIDsToDelete)
-                + Array(releasedTombstoneIDs),
-            in: db
-        )
+        guard await saveRecords([], deleting: cleanup.releasedTaskRecords, in: db) else { return false }
+        let saved = await saveRecords(records, deleting: cleanup.recordsToDelete, in: db)
         guard saved else { return false }
         return await purgePersonalCompletions(
             for: personalIDs,
@@ -396,46 +363,18 @@ final class CloudKitSync: ObservableObject {
             // devices can authoritatively publish their profile changes.
             + [profile.toCKRecord(zoneID: zoneID, parentRecordID: rootID)]
 
-        let taskRecordNames = Set(personalIDs.map(\.uuidString))
-        let releasedTaskRecordNames = Set(deletingPersonalTaskIDs.map(\.uuidString))
-        let releasedTombstoneRecordNames = Set(deletingPersonalTaskIDs.map {
-            PersonalTaskTombstone.recordID(for: $0, zoneID: zoneID).recordName
-        })
-        let taskIDsToDelete: Set<CKRecord.ID>
-        let releasedTaskIDsToDelete: Set<CKRecord.ID>
-        let completionIDsToDelete: Set<CKRecord.ID>
-        let releasedTombstoneIDs: Set<CKRecord.ID>
+        let cleanup: PersonalTaskCleanup
         do {
-            taskIDsToDelete = try await existingRecordIDs(
-                ofType: RecordType.task,
-                recordNames: taskRecordNames,
-                from: db,
-                zoneID: zoneID
-            )
-            releasedTaskIDsToDelete = try await existingRecordIDs(
-                ofType: RecordType.task,
-                recordNames: releasedTaskRecordNames,
-                from: db,
-                zoneID: zoneID
-            )
-            completionIDsToDelete = Set(try await remoteCompletionIDs(for: personalIDs, from: db, zoneID: zoneID))
-            releasedTombstoneIDs = try await existingRecordIDs(
-                ofType: RecordType.personalTaskTombstone,
-                recordNames: releasedTombstoneRecordNames,
-                from: db,
-                zoneID: zoneID
+            cleanup = try await personalTaskCleanup(
+                personalIDs: personalIDs, releasedIDs: deletingPersonalTaskIDs, in: db, zoneID: zoneID
             )
         } catch {
             throw CloudKitSyncError.shareCreationFailed(
                 detail: "could not enumerate personal cleanup records: \(error.localizedDescription)"
             )
         }
-        // Recreate released records so a legacy `isPersonal = 1` field cannot
-        // survive a `.changedKeys` update that omits the field.
-        try await saveRequiredRecords([], deleting: Array(releasedTaskIDsToDelete), in: db)
-        let recordsToDelete = Array(taskIDsToDelete)
-            + Array(completionIDsToDelete)
-            + Array(releasedTombstoneIDs)
+        try await saveRequiredRecords([], deleting: cleanup.releasedTaskRecords, in: db)
+        let recordsToDelete = cleanup.recordsToDelete
 
         // Keep the combined save + delete count within CloudKit's operation
         // limit while retaining exact per-record validation for every batch.
@@ -464,6 +403,43 @@ final class CloudKitSync: ObservableObject {
             )
         }
         logger.info("☁️ Initial share snapshot uploaded: \(records.count) records")
+    }
+
+    /// Remote records to remove when tasks become personal or stop being
+    /// personal.
+    private struct PersonalTaskCleanup {
+        /// Task records of tasks leaving personal mode. They may still carry
+        /// `isPersonal = 1`, which a `.changedKeys` save that omits the field
+        /// does not clear, so they are deleted before the replacement is saved.
+        var releasedTaskRecords: [CKRecord.ID]
+        /// Personal tasks' shared records and completions, and the released
+        /// tasks' tombstones.
+        var recordsToDelete: [CKRecord.ID]
+    }
+
+    private func personalTaskCleanup(
+        personalIDs: Set<UUID>,
+        releasedIDs: Set<UUID>,
+        in db: CKDatabase,
+        zoneID: CKRecordZone.ID
+    ) async throws -> PersonalTaskCleanup {
+        let personalTaskRecords = try await existingRecordIDs(
+            ofType: RecordType.task, recordNames: Set(personalIDs.map(\.uuidString)), from: db, zoneID: zoneID
+        )
+        let releasedTaskRecords = try await existingRecordIDs(
+            ofType: RecordType.task, recordNames: Set(releasedIDs.map(\.uuidString)), from: db, zoneID: zoneID
+        )
+        let personalCompletions = try await remoteCompletionIDs(for: personalIDs, from: db, zoneID: zoneID)
+        let releasedTombstones = try await existingRecordIDs(
+            ofType: RecordType.personalTaskTombstone,
+            recordNames: Set(releasedIDs.map { PersonalTaskTombstone.recordID(for: $0, zoneID: zoneID).recordName }),
+            from: db,
+            zoneID: zoneID
+        )
+        return PersonalTaskCleanup(
+            releasedTaskRecords: Array(releasedTaskRecords),
+            recordsToDelete: Array(personalTaskRecords) + personalCompletions + Array(releasedTombstones)
+        )
     }
 
     private func saveRecords(_ records: [CKRecord], deleting recordIDs: [CKRecord.ID] = [], in db: CKDatabase) async -> Bool {
