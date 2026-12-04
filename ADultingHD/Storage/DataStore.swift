@@ -1887,77 +1887,14 @@ final class DataStore {
     }
 
     private func detectHouseholdChanges(preProfiles: [UserProfile], preCompletionIDs: Set<UUID>, preRank: Int?) {
-        guard householdProfiles.count > 1 else { return }
-
-        let knownMemberIDs = Set(preProfiles.map(\.id))
-        let preXP = Dictionary(uniqueKeysWithValues: preProfiles.map { ($0.id, $0.totalXP) })
-        let preLevels = Dictionary(uniqueKeysWithValues: preProfiles.map { ($0.id, $0.level) })
-        let preAchievs = Dictionary(uniqueKeysWithValues: preProfiles.map { ($0.id, Set($0.unlockedAchievements)) })
-
-        var newActivities: [HouseholdActivity] = []
-
-        for member in householdProfiles where member.id != profile.id {
-            if !knownMemberIDs.contains(member.id) {
-                newActivities.append(HouseholdActivity(
-                    profileId: member.id, profileName: member.name,
-                    avatarState: member.avatarState,
-                    event: .joinedHousehold, timestamp: Date()
-                ))
-                continue
-            }
-            let prevXP = preXP[member.id] ?? 0
-            guard prevXP > 0 else { continue }  // skip members not seen before (avoid false level-up on add)
-
-            // Level up
-            let prevLevel = preLevels[member.id] ?? 0
-            if member.level > prevLevel {
-                newActivities.append(HouseholdActivity(
-                    profileId: member.id, profileName: member.name,
-                    avatarState: member.avatarState,
-                    event: .leveledUp(level: member.level), timestamp: Date()
-                ))
-            }
-
-            // New achievements
-            let prevAch = preAchievs[member.id] ?? []
-            for achievId in Set(member.unlockedAchievements).subtracting(prevAch) {
-                let name = allAchievements.first { $0.id == achievId }?.name ?? achievId
-                newActivities.append(HouseholdActivity(
-                    profileId: member.id, profileName: member.name,
-                    avatarState: member.avatarState,
-                    event: .achievementUnlocked(name: name), timestamp: Date()
-                ))
-            }
-
-            // New completions attributed to this member
-            let memberCompletions = completions.filter {
-                $0.profileId == member.id && !preCompletionIDs.contains($0.id)
-            }
-            for c in memberCompletions.prefix(5) {
-                newActivities.append(HouseholdActivity(
-                    profileId: member.id, profileName: member.name,
-                    avatarState: member.avatarState,
-                    event: .completedTask(name: c.taskName, xp: c.xpEarned), timestamp: c.completedAt
-                ))
-            }
-        }
-
-        // Rank drop: did someone pass the current user?
-        let postRank = leaderboard.firstIndex(where: { $0.id == profile.id }).map { $0 + 1 }
-        if let pre = preRank, let post = postRank, post > pre {
-            // Find members who were at or below our XP before but are now ahead
-            let passers = leaderboard.prefix(post - 1).filter { member in
-                (preXP[member.id] ?? member.totalXP) <= profile.totalXP
-            }
-            for passer in passers.prefix(1) {
-                newActivities.append(HouseholdActivity(
-                    profileId: passer.id, profileName: passer.name,
-                    avatarState: passer.avatarState,
-                    event: .passedYou(newRank: post), timestamp: Date()
-                ))
-            }
-        }
-
+        let newActivities = HouseholdActivityDetector.activities(
+            before: .init(profiles: preProfiles, completionIDs: preCompletionIDs, rank: preRank),
+            members: householdProfiles,
+            leaderboard: leaderboard,
+            completions: completions,
+            currentUser: profile,
+            now: Date()
+        )
         guard !newActivities.isEmpty else { return }
 
         householdActivityFeed = Array((newActivities + householdActivityFeed).prefix(50))

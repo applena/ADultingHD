@@ -1205,7 +1205,7 @@ private extension CKDatabase {
     }
 }
 
-private extension String {
+extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 
     var trimmedNilIfEmpty: String? {
