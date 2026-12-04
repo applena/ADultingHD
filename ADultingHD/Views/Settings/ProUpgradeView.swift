@@ -5,7 +5,7 @@ struct ProUpgradeView: View {
     @Environment(\.dismiss) private var dismiss
 
     private let features: [(icon: String, title: String, detail: String)] = [
-        ("person.3.fill", "Household Profiles", "Add family members and compete on the leaderboard"),
+        ("house.lodge.fill", "More Households", "Keep separate chore lists for a second home, office, or cabin"),
         ("chart.bar.fill", "Advanced Analytics", "XP charts, completion trends, category breakdown, streak calendar"),
         ("medal.fill", "All 18 Achievements", "Unlock the complete achievement collection"),
         ("paintpalette.fill", "Full Avatar Shop", "38 items: characters, hats, glasses, accessories, backgrounds"),

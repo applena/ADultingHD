@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Modal for naming and creating a new household. Used by both
-/// `HouseholdSwitcher` and `HouseholdListView`.
+/// `HouseholdSwitcher` and `HouseholdScreen`.
 struct CreateHouseholdSheet: View {
     @Environment(DataStore.self) private var dataStore
     @Binding var isPresented: Bool

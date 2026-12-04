@@ -161,7 +161,7 @@ extension MacContentView.SidebarTab {
         case .home: DashboardView()
         case .tasks: TaskListView()
         case .schedule: ScheduleView()
-        case .leaderboard: HouseholdView()
+        case .leaderboard: LeaderboardView()
         case .stats: StatsView()
         case .profile: ProfileView()
         case .settings: SettingsView()
@@ -194,7 +194,7 @@ struct IOSContentView: View {
                 .id(household)
                 .tabItem { Label("Schedule", systemImage: "calendar") }
 
-            NavigationStack { HouseholdView() }
+            NavigationStack { LeaderboardView() }
                 .id(household)
                 .tabItem { Label("Leaderboard", systemImage: "trophy.fill") }
 

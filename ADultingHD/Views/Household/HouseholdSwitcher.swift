@@ -10,6 +10,7 @@ struct HouseholdSwitcher: View {
     @State private var showCreateSheet = false
     @State private var showProUpgrade = false
     @State private var mergeDestination: Household?
+    @State private var showHouseholdScreen = false
 
     var body: some View {
         Menu {
@@ -28,6 +29,13 @@ struct HouseholdSwitcher: View {
             }
 
             Divider()
+
+            Button {
+                showHouseholdScreen = true
+            } label: {
+                Label("Manage Household…", systemImage: "person.2.badge.gearshape")
+            }
+            .accessibilityIdentifier("household-manage")
 
             if Features.cloudKitSharing, !dataStore.activeHousehold.ownerIsCurrentUser,
                !dataStore.householdMergeSources(excluding: dataStore.activeHouseholdId).isEmpty {
@@ -83,6 +91,19 @@ struct HouseholdSwitcher: View {
         }
         .sheet(isPresented: $showProUpgrade) {
             ProUpgradeView()
+        }
+        .sheet(isPresented: $showHouseholdScreen) {
+            NavigationStack {
+                HouseholdScreen()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showHouseholdScreen = false }
+                        }
+                    }
+            }
+            #if os(macOS)
+            .frame(minWidth: 420, minHeight: 520)
+            #endif
         }
     }
 }

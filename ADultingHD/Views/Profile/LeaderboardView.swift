@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct HouseholdView: View {
+struct LeaderboardView: View {
     @Environment(DataStore.self) private var dataStore
 
     @State private var metric: ContributionMetric = .tasks
@@ -39,7 +39,7 @@ struct HouseholdView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("leaderboard-root-header")
 
-                if Features.cloudKitSharing {
+                if Features.cloudKitSharing, dataStore.activeHousehold.ownerIsCurrentUser {
                     Button {
                         Task { await sharePresentation.prepare(using: dataStore) }
                     } label: {
@@ -203,15 +203,6 @@ struct HouseholdView: View {
                 }
             }
 
-            // Invite hint — CloudKit sharing is the only way to add members;
-            // solo households show a pointer to the Households screen.
-            if dataStore.householdProfiles.count == 1 {
-                Section {
-                    Label("Invite household members from Settings → Households.", systemImage: "person.crop.circle.badge.plus")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
         }
         .rootTabScrollClearance()
     }

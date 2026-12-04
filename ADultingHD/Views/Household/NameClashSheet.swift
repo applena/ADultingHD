@@ -42,7 +42,7 @@ struct NameClashSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 8)
 
-                    TextField("Your household name", text: $newName)
+                    TextField("Your name", text: $newName)
                         .textFieldStyle(.roundedBorder)
                         .font(.body)
                         #if os(iOS)

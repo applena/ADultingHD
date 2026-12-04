@@ -1658,14 +1658,10 @@ final class DataStore {
         }
     }
 
-    /// Delete a household. Refuses to delete the last remaining household. If
-    /// the active household is deleted, falls back to the first remaining one.
+    /// Delete (or leave) a household. If it was active, switch to another
+    /// one; if it was the last, start over in a new empty household.
     func deleteHousehold(_ id: UUID) async throws {
         try await householdWorkspaceStore.withSerializedAccess {
-            guard householdIndex.households.count > 1 else {
-                logger.info("🏠 Refusing to delete last household")
-                return
-            }
             guard let target = householdIndex.households.first(where: { $0.id == id }) else { return }
 
             // Remove the server-side share before deleting the local row.
@@ -1679,6 +1675,15 @@ final class DataStore {
                 await performHouseholdTransitionWhileSerialized(
                     .removeAndActivate(removedID: id, activeID: nextHousehold.id)
                 )
+            } else if activeHouseholdId == id {
+                let freshID = UUID()
+                let fresh = Household.newLocal(
+                    id: freshID,
+                    name: "My Household",
+                    members: [profile],
+                    zoneName: ZoneName.uniqueHousehold(for: freshID)
+                )
+                await performHouseholdTransitionWhileSerialized(.replaceAndActivate(removedID: id, household: fresh))
             } else {
                 await performHouseholdTransitionWhileSerialized(.removeInactive(id))
             }

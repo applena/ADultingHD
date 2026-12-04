@@ -21,12 +21,11 @@ tracking, and cross-device household sharing via iCloud.
 - Supply tracking (toilet paper, paper towels, etc.) with low-stock
   reminders
 - Customizable avatar shop — earn coins, unlock gear
-- **Pro unlock** (`$9.99` one-time IAP) — multi-household support,
-  invite collaborators, advanced stats, full avatar shop, unlimited
-  custom tasks
+- **Pro unlock** (`$9.99` one-time IAP) — more than one household,
+  advanced stats, full avatar shop, unlimited custom tasks
 - **iCloud Documents sync** — tasks/completions/profile mirror to your
   iCloud so your data follows you across devices you own
-- **CloudKit household sharing** (Pro) — invite roommates or family
+- **CloudKit household sharing** (free) — invite roommates or family
   members via Apple's native share sheet; everyone sees the same
   tasks and competes on the household leaderboard
 
