@@ -15,13 +15,13 @@ struct ContentView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-            } else if let error = dataStore.invitationLinkError {
+            } else if let diagnostic = dataStore.invitationLinkError {
                 ContentUnavailableView {
                     Label("Couldn't open invite", systemImage: "envelope.badge")
                 } description: {
-                    Text(error)
+                    HouseholdErrorDetails(diagnostic: diagnostic, font: .body)
                 } actions: {
-                    Button("Back to households") { dataStore.invitationLinkError = nil }
+                    Button(hasCompletedOnboarding ? "Back" : "Continue") { dataStore.invitationLinkError = nil }
                 }
                 .accessibilityIdentifier("household-invitation-link-error")
             } else if let invitation = dataStore.pendingHouseholdInvitation {
@@ -30,14 +30,6 @@ struct ContentView: View {
             } else {
                 regularContent
             }
-        }
-        .alert("Couldn't open household invite", isPresented: Binding(
-            get: { dataStore.invitationLinkError != nil },
-            set: { if !$0 { dataStore.invitationLinkError = nil } }
-        )) {
-            Button("OK", role: .cancel) { dataStore.invitationLinkError = nil }
-        } message: {
-            Text(dataStore.invitationLinkError ?? "Open the invitation link again to try joining.")
         }
     }
 

@@ -11,7 +11,7 @@ struct ProfileView: View {
     private var totalCount: Int { allAchievements.count }
 
     private var visibleAchievements: [Achievement] {
-        if storeManager.isPro { return allAchievements }
+        if storeManager.unlocks(.achievements) { return allAchievements }
         return allAchievements.filter { StoreManager.freeAchievementIDs.contains($0.id) }
     }
 
@@ -191,16 +191,17 @@ struct ProfileView: View {
                     .foregroundStyle(.secondary)
             }
 
+            let ownCompletions = dataStore.personalCompletions
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: Theme.gridColumns), spacing: 8) {
                 ForEach(visibleAchievements) { achievement in
                     let unlocked = dataStore.profile.unlockedAchievements.contains(achievement.id)
-                    let progress = achievement.progressFraction(dataStore.profile, dataStore.completions)
+                    let progress = achievement.progressFraction(dataStore.profile, ownCompletions)
                     AchievementCard(achievement: achievement, unlocked: unlocked, progress: progress)
                 }
             }
 
-            if !storeManager.isPro {
-                ProPromptCard(title: "All 18 Achievements", icon: "medal.fill")
+            if !storeManager.unlocks(.achievements) {
+                ProPromptCard(feature: .achievements)
             }
         }
         .card()

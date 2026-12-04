@@ -1126,6 +1126,16 @@ enum CloudKitSyncError: Error, LocalizedError {
             return "This invitation belongs to another app. Open an ADultingHD household invitation."
         }
     }
+
+    /// The CloudKit error a share or cleanup failure wraps, if any.
+    var underlyingCKError: CKError? {
+        switch self {
+        case .shareCreationFailed(let underlying, _), .householdCleanupFailed(let underlying, _):
+            underlying as? CKError
+        default:
+            nil
+        }
+    }
 }
 
 /// CloudKit uses `batchRequestFailed` for records that were rejected only

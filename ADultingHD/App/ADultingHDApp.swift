@@ -49,6 +49,9 @@ struct ADultingHDApp: App {
                         defaults.removeObject(forKey: PrefKey.onboardingPlayerName)
                     }
                     #endif
+                    // Entitlement first: it is local, while the steps below
+                    // can wait on a CloudKit pull.
+                    Task { await storeManager.refreshEntitlement() }
                     dataStore.configure(notificationManager: notificationManager)
                     await dataStore.load()
                     #if DEBUG

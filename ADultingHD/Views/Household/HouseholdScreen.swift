@@ -97,7 +97,7 @@ struct HouseholdScreen: View {
                     } catch {
                         deleteFailure = (
                             target.ownerIsCurrentUser ? "Couldn't delete household" : "Couldn't leave household",
-                            error.localizedDescription
+                            householdShareDiagnostic(for: error, context: .remove).message
                         )
                     }
                 }

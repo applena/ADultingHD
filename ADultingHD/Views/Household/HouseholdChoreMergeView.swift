@@ -33,7 +33,7 @@ struct HouseholdChoreMergeView: View {
     let destination: Household
     @State private var sourceID: UUID?
     private enum MergeState: Equatable {
-        case ready, merging, complete, failed(String)
+        case ready, merging, complete, failed(HouseholdShareDiagnostic)
     }
     @State private var state = MergeState.ready
     private var isMerging: Bool { state == .merging }
@@ -53,8 +53,8 @@ struct HouseholdChoreMergeView: View {
                             selection: $sourceID
                         )
                         .disabled(isMerging)
-                        if case .failed(let errorMessage) = state {
-                            Text(errorMessage).foregroundStyle(Theme.warningRed)
+                        if case .failed(let diagnostic) = state {
+                            HouseholdErrorDetails(diagnostic: diagnostic)
                         }
                         Button(isMerging ? "Merging chores…" : "Merge shared chores") {
                             guard let sourceID else { return }
@@ -64,7 +64,7 @@ struct HouseholdChoreMergeView: View {
                                     try await dataStore.mergeChores(from: sourceID, into: destination.id)
                                     state = .complete
                                 } catch {
-                                    state = .failed(error.localizedDescription)
+                                    state = .failed(householdShareDiagnostic(for: error, context: .merge))
                                 }
                             }
                         }

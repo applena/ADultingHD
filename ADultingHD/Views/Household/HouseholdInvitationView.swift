@@ -8,7 +8,7 @@ struct HouseholdInvitationView: View {
 
     @State private var wantsMerge = false
     @State private var mergeSourceID: UUID?
-    @State private var errorMessage: String?
+    @State private var failure: HouseholdShareDiagnostic?
 
     private var mergeSources: [Household] { dataStore.invitationMergeSources }
     private var isExistingHousehold: Bool { invitation.existingHouseholdID != nil }
@@ -29,11 +29,8 @@ struct HouseholdInvitationView: View {
                     if !isExistingHousehold || !mergeSources.isEmpty {
                         choices
                     }
-                    if let errorMessage {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.warningRed)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if let failure {
+                        HouseholdErrorDetails(diagnostic: failure, font: .subheadline)
                             .accessibilityIdentifier("household-invitation-error")
                     }
                     actions
@@ -162,7 +159,7 @@ struct HouseholdInvitationView: View {
     }
 
     private var acceptTitle: String {
-        if errorMessage != nil { return "Try again" }
+        if failure != nil { return "Try again" }
         if isExistingHousehold && !wantsMerge { return "Open household" }
         return wantsMerge ? "Join and merge chores" : "Join household"
     }
@@ -170,12 +167,12 @@ struct HouseholdInvitationView: View {
     private func accept() {
         guard canAccept else { return }
         let sourceID = wantsMerge ? selectedSource?.id : nil
-        errorMessage = nil
+        failure = nil
         Task {
             do {
                 try await dataStore.acceptPendingHouseholdInvitation(id: invitation.id, mergeFrom: sourceID)
             } catch {
-                errorMessage = error.localizedDescription
+                failure = householdShareDiagnostic(for: error, context: wantsMerge ? .merge : .join)
             }
         }
     }

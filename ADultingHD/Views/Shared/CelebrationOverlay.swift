@@ -16,8 +16,6 @@ enum CelebrationType: Equatable {
     /// An ordinary completion: a brief XP toast, not a full-screen moment.
     case taskComplete(xp: Int)
 
-    static let streakMilestones: Set<Int> = [3, 7, 14, 30, 100]
-
     /// What one completion celebrates, in the order it is shown: the XP
     /// toast first, then each bigger moment it caused.
     static func sequence(
@@ -25,12 +23,15 @@ enum CelebrationType: Equatable {
         previousLevel: Int,
         newLevel: Int,
         newAchievementName: String?,
+        previousStreak: Int,
         streak: Int
     ) -> [CelebrationType] {
         var types: [CelebrationType] = [.taskComplete(xp: xpGained)]
         if newLevel > previousLevel { types.append(.levelUp(newLevel)) }
         if let newAchievementName { types.append(.achievement(newAchievementName)) }
-        if streakMilestones.contains(streak) { types.append(.streakMilestone(streak)) }
+        // Only the completion that reached the milestone, not every later
+        // one that day.
+        if streak != previousStreak, RewardEngine.streakMilestones.contains(streak) { types.append(.streakMilestone(streak)) }
         return types
     }
 

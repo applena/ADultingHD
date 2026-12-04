@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Invite someone to the active household, with the error (and its code to
-/// copy) when preparing the share fails. Pair with `householdShareSheet`.
+/// Invite someone to the active household, with the error when preparing
+/// the share fails. Pair with `householdShareSheet`.
 struct HouseholdInviteButton: View {
     @Environment(DataStore.self) private var dataStore
     let sharePresentation: HouseholdSharePresentation
@@ -15,25 +15,8 @@ struct HouseholdInviteButton: View {
         }
         .disabled(sharePresentation.isPreparing)
         .accessibilityIdentifier("household-invite")
-        if let errorMessage = sharePresentation.errorMessage {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(Theme.warningRed)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let errorCode = sharePresentation.errorCode {
-                    Text("Error code: \(errorCode)")
-                        .font(.caption2.monospaced().weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                    Button {
-                        sharePresentation.copyErrorDetails()
-                    } label: {
-                        Label("Copy error details", systemImage: "doc.on.doc")
-                    }
-                    .font(.caption.weight(.semibold))
-                }
-            }
+        if let diagnostic = sharePresentation.diagnostic {
+            HouseholdErrorDetails(diagnostic: diagnostic)
         }
     }
 }
@@ -48,9 +31,9 @@ struct CreateHouseholdButton: View {
 
     var body: some View {
         Button {
-            if storeManager.isPro { showCreateSheet = true } else { showProUpgrade = true }
+            if storeManager.unlocks(.households) { showCreateSheet = true } else { showProUpgrade = true }
         } label: {
-            if storeManager.isPro {
+            if storeManager.unlocks(.households) {
                 Label(title, systemImage: systemImage)
             } else {
                 Label("\(title) (Pro)", systemImage: "crown.fill")

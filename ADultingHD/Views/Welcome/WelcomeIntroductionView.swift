@@ -128,7 +128,7 @@ struct WelcomeIntroductionView: View {
     @State private var flow = WelcomeOnboardingFlow()
     @State private var didConfigureFlow = false
     @State private var isSaving = false
-    @State private var joinError: String?
+    @State private var joinError: HouseholdShareDiagnostic?
     @State private var mergeSourceID: UUID?
     @State private var hasSentInvite = false
     @State private var invitePresentationWasInvalidated = false
@@ -423,10 +423,7 @@ struct WelcomeIntroductionView: View {
                 .disabled(isBusy)
             }
             if let joinError {
-                Label(joinError, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(Theme.warningRed)
-                    .fixedSize(horizontal: false, vertical: true)
+                HouseholdErrorDetails(diagnostic: joinError)
             } else {
                 Label(
                     "Your name will appear as \(playerName.trimmingCharacters(in: .whitespacesAndNewlines)).",
@@ -487,28 +484,8 @@ struct WelcomeIntroductionView: View {
 
     @ViewBuilder
     private var inviteStatus: some View {
-        if let errorMessage = sharePresentation.errorMessage {
-            VStack(alignment: .leading, spacing: 8) {
-                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.warningRed)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if let errorCode = sharePresentation.errorCode {
-                    Text("Error code: \(errorCode)")
-                        .font(.caption.monospaced().weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-
-                    Button {
-                        sharePresentation.copyErrorDetails()
-                    } label: {
-                        Label("Copy error details", systemImage: "doc.on.doc")
-                    }
-                    .font(.caption.weight(.semibold))
-                    .accessibilityIdentifier("onboarding-copy-invite-error")
-                }
-            }
+        if let diagnostic = sharePresentation.diagnostic {
+            HouseholdErrorDetails(diagnostic: diagnostic, font: .subheadline)
         } else if hasSentInvite {
             Label("Invite sent", systemImage: "checkmark.circle.fill")
                 .font(.subheadline.weight(.semibold))
@@ -745,7 +722,7 @@ struct WelcomeIntroductionView: View {
             } catch {
                 isSaving = false
                 if flow.route.pendingInviteID == pendingInviteID {
-                    joinError = error.localizedDescription
+                    joinError = householdShareDiagnostic(for: error, context: mergeSourceID == nil ? .join : .merge)
                 }
             }
         }

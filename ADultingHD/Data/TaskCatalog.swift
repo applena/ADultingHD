@@ -47,6 +47,7 @@ struct CatalogTask: Identifiable {
             isActive: true
         )
         task.room = suggestedRoom
+        task.templateID = "catalog:\(name)"
         return task.withDefaultSchedule()
     }
 }

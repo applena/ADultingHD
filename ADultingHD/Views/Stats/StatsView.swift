@@ -58,12 +58,12 @@ struct StatsView: View {
                     statsHeader
                     superstarSection
                     scopePicker
-                    if storeManager.isPro {
+                    if storeManager.unlocks(.analytics) {
                         xpPerDayChart(aggregates: aggregates)
                         completionTrendChart(aggregates: aggregates)
                         roomBreakdownChart(aggregates: aggregates)
                     } else {
-                        ProPromptCard(title: "Pro Analytics", icon: "chart.bar.fill")
+                        ProPromptCard(feature: .analytics)
                     }
                     streakCalendar(aggregates: aggregates)
                 }
@@ -81,7 +81,7 @@ struct StatsView: View {
             statsHeader
             superstarSection
             scopePicker
-            if storeManager.isPro {
+            if storeManager.unlocks(.analytics) {
                 HStack(alignment: .top, spacing: Theme.sectionSpacing) {
                     xpPerDayChart(aggregates: aggregates).frame(maxWidth: .infinity)
                     completionTrendChart(aggregates: aggregates).frame(maxWidth: .infinity)
@@ -91,7 +91,7 @@ struct StatsView: View {
                     streakCalendar(aggregates: aggregates).frame(maxWidth: .infinity)
                 }
             } else {
-                ProPromptCard(title: "Pro Analytics", icon: "chart.bar.fill")
+                ProPromptCard(feature: .analytics)
                 streakCalendar(aggregates: aggregates)
             }
         }

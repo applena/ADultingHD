@@ -66,6 +66,7 @@ struct SeasonalSuggestion: Identifiable {
             isActive: true
         )
         task.room = suggestedRoom
+        task.templateID = "seasonal:\(name)"
         return task
     }
 }

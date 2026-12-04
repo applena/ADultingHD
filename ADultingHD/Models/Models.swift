@@ -181,8 +181,7 @@ enum Weekday: Int, CaseIterable, Identifiable {
 extension Calendar {
     /// The calendar week (per this calendar's `.weekOfYear` boundary)
     /// containing `date`. The single source of truth for "this week" —
-    /// shared by `DataStore`'s weekly consistency bonus
-    /// (`earnedWeeklyConsistencyBonus`/`bonusPeriodKey`) and
+    /// shared by `RewardEngine`'s weekly consistency bonus and
     /// `WeeklyLeaderboard`'s XP aggregation — so both agree on where a week
     /// starts and ends.
     func weekInterval(containing date: Date) -> DateInterval? {
@@ -308,6 +307,13 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
     /// normal occurrence: it becomes overdue via carry-forward once the
     /// moved-to day passes, same as `Recurrence`'s existing semantics.
     var scheduledOverrideDate: Date? = nil
+    /// The built-in template this task was added from ("catalog:<name>" or
+    /// "seasonal:<name>"), kept through renames. Local only, like
+    /// `createdAt`: it is not in the CloudKit schema.
+    var templateID: String? = nil
+    /// Profile id of whoever added the task on this device. Local only, so
+    /// a housemate's tasks arrive without it.
+    var createdBy: UUID? = nil
 
     /// Compatibility projection for older UI/data code and the CloudKit
     /// fallback field. New code should display/group by `room`; a custom or
@@ -360,6 +366,10 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
     /// A no-schedule task with no one-time date: there is nothing to be due
     /// on, so it is neither due work nor "done" until it is completed.
     private var isOpenEnded: Bool { frequency == .unscheduled && scheduledOverrideDate == nil }
+
+    /// Recurs on fixed weekdays or a fixed day of the month, rather than a
+    /// number of days after the last completion.
+    var hasFixedScheduleDay: Bool { !scheduledWeekdays.isEmpty || scheduledDayOfMonth != nil }
 
     /// Not yet done, no date: listed under Home's "Anytime", never counted as due.
     var isAnytime: Bool { isActive && isOpenEnded && lastCompleted == nil }
@@ -614,6 +624,8 @@ extension HouseholdTask {
         case checklist
         case scheduledOverrideDate
         case scheduledOverrideDay
+        case templateID
+        case createdBy
     }
 
     /// Decode older task files that predate optional schedule, assignment,
@@ -659,6 +671,8 @@ extension HouseholdTask {
             scheduledOverrideDate = try container.decodeIfPresent(Date.self, forKey: .scheduledOverrideDate)
                 .map { CalendarDay.normalized($0) }
         }
+        templateID = try container.decodeIfPresent(String.self, forKey: .templateID)
+        createdBy = try container.decodeIfPresent(UUID.self, forKey: .createdBy)
     }
 
 
@@ -698,6 +712,8 @@ extension HouseholdTask {
             try container.encode(CalendarDay.string(for: scheduledOverrideDate), forKey: .scheduledOverrideDay)
             try container.encode(CalendarDay.normalized(scheduledOverrideDate), forKey: .scheduledOverrideDate)
         }
+        try container.encodeIfPresent(templateID, forKey: .templateID)
+        try container.encodeIfPresent(createdBy, forKey: .createdBy)
     }
 }
 
@@ -759,11 +775,10 @@ struct TaskCompletion: Codable, Identifiable {
 
     /// Daily/weekly/monthly consistency bonus XP this completion happened to
     /// trigger, keyed by period name ("daily"/"weekly"/"monthly") — see
-    /// `DataStore.applyPeriodBonusesIfEarned`. nil for legacy data or a
-    /// completion that triggered no period bonus. Recorded so
-    /// `DataStore.uncompleteTask` can reverse exactly the bonus this specific
-    /// completion earned (and only this one — the award is a first-completion-
-    /// in-the-period gate, so no other completion in the same period carries it).
+    /// `RewardEngine.periodBonuses`. nil for legacy data or a completion that
+    /// triggered no period bonus. It is also the "already awarded" record:
+    /// a period is paid once per user, to the first completion that earns
+    /// it, so undoing that completion lets the period be earned again.
     var periodBonuses: [String: Int]?
 
     /// The one-time due date cleared by this completion, retained so undo can
@@ -996,9 +1011,7 @@ struct Achievement: Identifiable, Hashable {
             let calendar = Calendar.current
             let grouped = Dictionary(grouping: completions) { calendar.startOfDay(for: $0.completedAt) }
             return grouped.values.map(\.count).max() ?? 0
-        case "early_bird":
-            return profile.unlockedAchievements.contains("early_bird") ? 1 : 0
-        case "all_kitchen", "all_bathroom":
+        case "early_bird", "room_sweep":
             return profile.unlockedAchievements.contains(id) ? 1 : 0
         default:
             return 0
@@ -1027,8 +1040,7 @@ let allAchievements: [Achievement] = [
     Achievement(id: "level_5", name: "Leveling Up", description: "Reach level 5", icon: "arrow.up.circle", requirement: "Reach level 5", flavorText: "Level 5! You've graduated from 'figuring it out.'", targetValue: 5),
     Achievement(id: "level_10", name: "Double Digits", description: "Reach level 10", icon: "arrow.up.circle.fill", requirement: "Reach level 10", flavorText: "Double digits. The neighbors are impressed.", targetValue: 10),
     Achievement(id: "level_25", name: "Quarter Century", description: "Reach level 25", icon: "crown", requirement: "Reach level 25", flavorText: "Level 25. You practically run this house.", targetValue: 25),
-    Achievement(id: "all_kitchen", name: "Kitchen King", description: "Complete all kitchen tasks in one day", icon: "fork.knife", requirement: "All kitchen tasks in a day", flavorText: "The kitchen has never been this clean. Ever.", targetValue: 1),
-    Achievement(id: "all_bathroom", name: "Bathroom Boss", description: "Complete all bathroom tasks in one day", icon: "shower", requirement: "All bathroom tasks in a day", flavorText: "Sparkling from tile to toilet. Respect.", targetValue: 1),
+    Achievement(id: "room_sweep", name: "Room Sweep", description: "Finish every due task in one room in a day", icon: "sparkles", requirement: "Clear a room's due tasks (at least two) in a day", flavorText: "One room, spotless. The rest of the house is jealous.", targetValue: 1),
     Achievement(id: "early_bird", name: "Early Bird", description: "Complete a task before it's due", icon: "sunrise", requirement: "Complete a task early", flavorText: "Ahead of schedule? Who even are you?", targetValue: 1),
     Achievement(id: "five_in_day", name: "Productive Day", description: "Complete 5 tasks in one day", icon: "sparkles", requirement: "5 tasks in one day", flavorText: "Five in a day! That's a power session.", targetValue: 5),
     Achievement(id: "xp_1000", name: "XP Collector", description: "Earn 1,000 total XP", icon: "bitcoinsign.circle", requirement: "1,000 total XP", flavorText: "A thousand points of clean.", targetValue: 1000),

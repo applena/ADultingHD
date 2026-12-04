@@ -27,8 +27,35 @@ final class CloudKitRecordTests: XCTestCase {
 
         let diagnostic = householdShareDiagnostic(for: error)
 
-        XCTAssertEqual(diagnostic.message, "iCloud isn’t available. Check that you’re signed in and try again.")
+        XCTAssertEqual(diagnostic.message, "Sign in to iCloud to invite people.")
         XCTAssertEqual(diagnostic.code, "INV-ICLOUD")
+    }
+
+    func testRecipientDiagnosticsAreFriendlyAndKeepDetailsSeparate() {
+        let unavailable = householdShareDiagnostic(
+            for: CloudKitSyncError.iCloudUnavailable(status: "iCloud account status: noAccount"),
+            context: .join
+        )
+        XCTAssertEqual(unavailable.message, "Sign in to iCloud to join this household.")
+        XCTAssertTrue(unavailable.technicalDetails.contains("status:"))
+
+        let offline = householdShareDiagnostic(for: CKError(.networkUnavailable), context: .openInvite)
+        XCTAssertEqual(offline.message, "Couldn’t reach iCloud. Check your connection and try again.")
+        XCTAssertEqual(offline.code, "INV-CK-\(CKError.Code.networkUnavailable.rawValue)")
+
+        let gone = householdShareDiagnostic(for: CKError(.unknownItem), context: .openInvite)
+        XCTAssertEqual(gone.message, "This invitation is no longer valid. Ask for a new one.")
+
+        let wrapped = householdShareDiagnostic(
+            for: CloudKitSyncError.shareCreationFailed(underlying: CKError(.networkFailure)),
+            context: .merge
+        )
+        XCTAssertEqual(wrapped.message, "Couldn’t reach iCloud. Check your connection and try again.")
+
+        for diagnostic in [unavailable, offline, gone, wrapped] {
+            XCTAssertFalse(diagnostic.message.contains("status:"))
+            XCTAssertFalse(diagnostic.message.contains(diagnostic.code))
+        }
     }
 
     func testHouseholdShareDiagnosticFallbackCodeIsStable() {
