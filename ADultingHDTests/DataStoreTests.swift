@@ -377,6 +377,63 @@ final class DataStoreTests: XCTestCase {
         XCTAssertEqual(dataStore.tasks.first?.isDoneOneTime, true)
     }
 
+    func testCloudMirrorSendsOnlyWhatChanged() {
+        var mirror = DataStore.CloudMirror()
+        var tasks = (0..<3).map { _ in makeTask() }
+        let history = tasks.map { completion(of: $0, at: Date()) }
+        let profile = Data("profile".utf8)
+
+        // First save: everything is new.
+        let first = mirror.takeChanges(tasks: tasks, shareableCompletions: history, profileData: profile,
+                                       personalTaskIDs: [], hasPendingReleases: false)
+        XCTAssertEqual(first?.tasks.count, 3)
+        XCTAssertEqual(first?.completions.count, 3)
+        XCTAssertEqual(first?.profileChanged, true)
+
+        // Nothing changed: nothing to send.
+        XCTAssertNil(mirror.takeChanges(tasks: tasks, shareableCompletions: history, profileData: profile,
+                                        personalTaskIDs: [], hasPendingReleases: false))
+
+        // One completion: one task, one completion, the profile.
+        tasks[1].lastCompleted = Date()
+        let done = completion(of: tasks[1], at: Date())
+        let next = mirror.takeChanges(tasks: tasks, shareableCompletions: history + [done], profileData: Data("xp".utf8),
+                                      personalTaskIDs: [], hasPendingReleases: false)
+        XCTAssertEqual(next?.tasks.map(\.id), [tasks[1].id])
+        XCTAssertEqual(next?.completions.map(\.id), [done.id])
+        XCTAssertEqual(next?.profileChanged, true)
+
+        // Marking a task personal sends a task push even with no edits.
+        let personal = mirror.takeChanges(tasks: tasks, shareableCompletions: history + [done], profileData: Data("xp".utf8),
+                                          personalTaskIDs: [tasks[0].id], hasPendingReleases: false)
+        XCTAssertEqual(personal?.pushesTasks, true)
+        XCTAssertEqual(personal?.tasks.isEmpty, true)
+    }
+
+    func testRemoteDeletionNeedsACompleteFetchAndSkipsPrivateTasks() {
+        let kept = UUID(), deleted = UUID(), personal = UUID()
+        let seen: Set<UUID> = [kept, deleted, personal]
+        XCTAssertEqual(DataStore.remotelyDeletedIDs(seen: seen, fetched: [kept], privateTaskIDs: [personal]), [deleted])
+        // Without a complete fetch nothing counts as deleted.
+        XCTAssertEqual(DataStore.remotelyDeletedIDs(seen: seen, fetched: nil, privateTaskIDs: []), [])
+        // First pull after updating: nothing seen yet, nothing deleted.
+        XCTAssertEqual(DataStore.remotelyDeletedIDs(seen: [], fetched: [kept], privateTaskIDs: []), [])
+    }
+
+    func testCloudSyncStateIsKeptLocallyPerHousehold() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let cloud = root.appendingPathComponent("cloud")
+        let store = TaskStore(directory: root.appendingPathComponent("local"), cloudDirectory: cloud)
+        let householdID = UUID()
+        let state = CloudSyncState(seenRecordIDs: [UUID()], pendingDeletions: [UUID()])
+        await store.saveCloudSyncState(state, for: householdID)
+        let loaded = await store.loadCloudSyncState(for: householdID)
+        XCTAssertEqual(loaded, state)
+        // Never mirrored to iCloud Documents.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cloud.appendingPathComponent("households").path))
+    }
+
     func testCompleterIdentifiesMemberAndTreatsLegacyAsSelf() {
         let dataStore = DataStore()
         let task = makeTask()

@@ -137,14 +137,7 @@ struct HouseholdListView: View {
         } message: {
             Text(deleteError ?? "The household could not be cleaned up.")
         }
-        .sheet(item: sharePresentation.payloadBinding) { payload in
-            CloudShareSheet(
-                share: payload.share,
-                container: payload.container,
-                householdName: payload.householdName,
-                onDismiss: sharePresentation.dismiss
-            )
-        }
+        .householdShareSheet(sharePresentation)
     }
 
     private func householdRow(_ household: Household, canDelete: Bool) -> some View {

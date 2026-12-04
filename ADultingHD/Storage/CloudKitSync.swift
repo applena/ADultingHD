@@ -253,6 +253,23 @@ final class CloudKitSync: ObservableObject {
         }
     }
 
+    /// Whether an owned household's recorded share exists and has anyone
+    /// in it besides the owner. Throws when CloudKit can't tell.
+    func ownedShareHasParticipants(for household: Household) async throws -> Bool {
+        guard isAvailable else {
+            throw CloudKitSyncError.iCloudUnavailable(status: syncError ?? "unknown")
+        }
+        guard let shareRecordName = household.shareRecordName else { return false }
+        do {
+            let shareID = CKRecord.ID(recordName: shareRecordName, zoneID: zoneID(for: household))
+            let share = try await privateDB.record(for: shareID) as? CKShare
+            return share?.participants.contains { $0.role != .owner } ?? false
+        } catch {
+            guard isMissingCloudKitObject(error) else { throw error }
+            return false
+        }
+    }
+
     // MARK: - Push (local → CloudKit)
 
     @discardableResult
@@ -326,16 +343,27 @@ final class CloudKitSync: ObservableObject {
         )
     }
 
-    func pushProfile(_ profile: UserProfile, household: Household) async {
-        guard isAvailable else { return }
+    func pushProfile(_ profile: UserProfile, household: Household) async -> Bool {
+        guard isAvailable else { return false }
         let record = profile.toCKRecord(zoneID: zoneID(for: household), parentRecordID: rootRecordID(for: household))
-        _ = await saveRecords([record], in: database(for: household))
+        return await saveRecords([record], in: database(for: household))
     }
 
-    func pushCompletion(_ completion: TaskCompletion, household: Household) async {
-        guard isAvailable else { return }
-        let record = completion.toCKRecord(zoneID: zoneID(for: household), parentRecordID: rootRecordID(for: household))
-        _ = await saveRecords([record], in: database(for: household))
+    /// Delete task and completion records (by id) in one request.
+    func deleteRecords(_ ids: Set<UUID>, household: Household) async -> Bool {
+        guard isAvailable else { return false }
+        let zoneID = zoneID(for: household)
+        return await saveRecords([], deleting: ids.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) },
+                                 in: database(for: household))
+    }
+
+    /// New completions in one batched request.
+    func pushCompletions(_ completions: [TaskCompletion], household: Household) async -> Bool {
+        guard isAvailable else { return false }
+        let zoneID = zoneID(for: household)
+        let rootID = rootRecordID(for: household)
+        let records = completions.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
+        return await saveRecords(records, in: database(for: household))
     }
 
     /// Upload every record a newly invited participant needs before the share
@@ -648,7 +676,8 @@ final class CloudKitSync: ObservableObject {
                 failures.append("delete \(recordID.recordName): no result returned")
                 continue
             }
-            if case .failure(let error) = result {
+            // A record that's already gone is already deleted.
+            if case .failure(let error) = result, !isMissingCloudKitObject(error) {
                 failures.append("delete \(recordID.recordName): \(cloudKitErrorDetails(error))")
             }
         }
@@ -736,7 +765,8 @@ final class CloudKitSync: ObservableObject {
                 completions: c.compactMap { TaskCompletion(from: $0) },
                 profiles:    decodedProfiles,
                 inviterName: inviterName,
-                personalTaskIDs: personalTaskIDs
+                personalTaskIDs: personalTaskIDs,
+                recordIDs: Set((t + c).compactMap { UUID(uuidString: $0.recordID.recordName) })
             )
             logger.info("☁️ Pulled \(payload.tasks.count) tasks, \(payload.completions.count) completions, \(payload.profiles.count) profiles and \(payload.personalTaskIDs.count) personal task markers from \(household.zoneName, privacy: .private)")
             return payload
@@ -1060,6 +1090,10 @@ struct CloudKitPayload {
     let profiles: [UserProfile]
     let inviterName: String?
     let personalTaskIDs: Set<UUID>
+    /// Every task and completion record in the zone, decodable or not, from
+    /// a complete fetch. A record this device saw before that is missing
+    /// here was deleted. Nil when the payload isn't a full zone fetch.
+    var recordIDs: Set<UUID>? = nil
 }
 
 // MARK: - Errors

@@ -246,6 +246,11 @@ struct SettingsView: View {
                             .font(.subheadline)
                         if isSyncing {
                             Text("Syncing…").font(.caption).foregroundStyle(.secondary)
+                        } else if dataStore.activeHousehold.isCloudBacked, let problem = dataStore.cloudSyncProblem {
+                            Text(problem.message)
+                                .font(.caption)
+                                .foregroundStyle(Theme.warningRed)
+                                .fixedSize(horizontal: false, vertical: true)
                         } else if let lastSync {
                             Text(lastSync.succeeded
                                  ? "Synced \(lastSync.date.formatted(.relative(presentation: .named)))"

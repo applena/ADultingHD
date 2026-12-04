@@ -43,6 +43,13 @@ struct Household: Identifiable, Codable {
         return false
     }
 
+    /// Every task ID this household treats as private: marked personal here,
+    /// marked personal in its CloudKit zone, or waiting for that mark to be
+    /// released. Completions for these tasks are never uploaded.
+    var allPrivateTaskIDs: Set<UUID> {
+        personalTaskIDs.union(cloudPersonalTaskIDs).union(pendingPersonalTaskReleases)
+    }
+
     /// Backed by a CloudKit zone: this user shared it, or joined someone
     /// else's. Only such households have anything to push to or pull from.
     var isCloudBacked: Bool { shareRecordName != nil || !ownerIsCurrentUser }
@@ -236,4 +243,15 @@ struct HouseholdIndex: Codable {
     var activeHousehold: Household? {
         households.first { $0.id == activeHouseholdId }
     }
+}
+
+/// This device's CloudKit bookkeeping for one shared household. Device
+/// state, so it is stored locally only (never in the synced index).
+struct CloudSyncState: Codable, Equatable {
+    /// Task and completion record ids this device has seen in the zone. One
+    /// that later goes missing from a full fetch was deleted by someone.
+    var seenRecordIDs: Set<UUID> = []
+    /// Tasks deleted and completions undone here whose CloudKit records
+    /// still need deleting. Kept across launches so offline deletes retry.
+    var pendingDeletions: Set<UUID> = []
 }

@@ -194,6 +194,30 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
             └── save the entered profile name and clear the matching staged invite
 ```
 
+## Sync model
+
+- **Push only what changed.** `DataStore` keeps a per-household `CloudMirror`
+  of what the zone holds (seeded by pulls and the initial share upload). Each
+  save queues one push with the changed tasks, new completions (one batched
+  request), the profile if it changed, and any pending deletions. Pushes run
+  in order outside the workspace lock; a failed push clears its mirror
+  entries so the next save or foreground retries it.
+- **Pulls don't write back.** A pull waits for queued pushes, merges, and
+  saves only tasks, completions, and the household index. It never rewrites
+  `profile.json` and never re-uploads pulled records.
+- **Deletions.** Deleting a task or undoing a completion adds its id to the
+  household's `CloudSyncState.pendingDeletions`; the next push deletes the
+  record. Each complete pull records the zone's task and completion ids in
+  `seenRecordIDs`; an id seen before and missing now was deleted by someone
+  and is removed locally. `CloudSyncState` is per device and stored only
+  locally (`households/<id>/cloud_state.json`), never in the synced index. Older builds still re-upload what they hold,
+  so every member needs a build with this change for deletes to stick.
+- **Status.** `DataStore.cloudSyncProblem` explains when a shared home isn't
+  syncing (iCloud unavailable, failed push or pull); `CloudSyncProblemRow`
+  shows it with Retry.
+- **Active household is per device**, stored in a local-only
+  `device_state.json`, so switching homes on one device doesn't switch others.
+
 ## Setup prerequisites
 
 These are one-time configuration steps. Flipping `Features.cloudKitSharing`
