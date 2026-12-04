@@ -377,6 +377,39 @@ final class DataStoreTests: XCTestCase {
         XCTAssertEqual(dataStore.tasks.first?.isDoneOneTime, true)
     }
 
+    func testCloudMirrorSendsOnlyWhatChanged() {
+        var mirror = DataStore.CloudMirror()
+        var tasks = (0..<3).map { _ in makeTask() }
+        let history = tasks.map { completion(of: $0, at: Date()) }
+        let profile = Data("profile".utf8)
+
+        // First save: everything is new.
+        let first = mirror.takeChanges(tasks: tasks, shareableCompletions: history, profileData: profile,
+                                       personalTaskIDs: [], hasPendingReleases: false)
+        XCTAssertEqual(first?.tasks.count, 3)
+        XCTAssertEqual(first?.completions.count, 3)
+        XCTAssertEqual(first?.profileChanged, true)
+
+        // Nothing changed: nothing to send.
+        XCTAssertNil(mirror.takeChanges(tasks: tasks, shareableCompletions: history, profileData: profile,
+                                        personalTaskIDs: [], hasPendingReleases: false))
+
+        // One completion: one task, one completion, the profile.
+        tasks[1].lastCompleted = Date()
+        let done = completion(of: tasks[1], at: Date())
+        let next = mirror.takeChanges(tasks: tasks, shareableCompletions: history + [done], profileData: Data("xp".utf8),
+                                      personalTaskIDs: [], hasPendingReleases: false)
+        XCTAssertEqual(next?.tasks.map(\.id), [tasks[1].id])
+        XCTAssertEqual(next?.completions.map(\.id), [done.id])
+        XCTAssertEqual(next?.profileChanged, true)
+
+        // Marking a task personal sends a task push even with no edits.
+        let personal = mirror.takeChanges(tasks: tasks, shareableCompletions: history + [done], profileData: Data("xp".utf8),
+                                          personalTaskIDs: [tasks[0].id], hasPendingReleases: false)
+        XCTAssertEqual(personal?.pushesTasks, true)
+        XCTAssertEqual(personal?.tasks.isEmpty, true)
+    }
+
     func testCompleterIdentifiesMemberAndTreatsLegacyAsSelf() {
         let dataStore = DataStore()
         let task = makeTask()

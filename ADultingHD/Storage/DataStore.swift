@@ -771,7 +771,7 @@ final class DataStore {
         guard householdIndex.households.contains(where: { $0.id == householdID }) else { return }
         await store.saveTasks(snapshot, for: householdID)
         await store.saveHouseholdIndex(householdIndex)
-        await syncTasksWhileSerialized(householdID: householdID)
+        enqueueCloudPush(for: householdID)
     }
 
     func toggleTask(_ task: HouseholdTask) async {
@@ -879,29 +879,6 @@ final class DataStore {
             sharingEnabled: isHouseholdSharingEnabled,
             cloudKitAvailable: ckSync.isAvailable
         )
-    }
-
-    @discardableResult
-    private func syncTasksWhileSerialized(householdID: UUID) async -> Bool {
-        guard let target = cloudKitSyncTarget(for: householdID) else { return false }
-
-        let personalIDs = personalTaskIDsForSync(householdID: householdID)
-        let releasedIDs = target.pendingPersonalTaskReleases
-        let synced = await ckSync.pushTasks(
-            tasks,
-            personalTaskIDs: personalIDs,
-            deletingPersonalTaskIDs: releasedIDs,
-            personalCompletionCleanupHouseholds: householdIndex.households,
-            household: target
-        )
-        if synced, !releasedIDs.isEmpty {
-            if let householdPosition = householdIndex.households.firstIndex(where: { $0.id == householdID }) {
-                self.householdIndex.households[householdPosition].pendingPersonalTaskReleases.subtract(releasedIDs)
-                self.householdIndex.households[householdPosition].cloudPersonalTaskIDs.subtract(releasedIDs)
-                await store.saveHouseholdIndex(self.householdIndex)
-            }
-        }
-        return synced
     }
 
     func addCustomTask(_ task: HouseholdTask) async {
@@ -1216,14 +1193,151 @@ final class DataStore {
         syncDeviceUser(profile, into: householdID)
         await store.saveHouseholdIndex(householdIndex)
         updateWidgetData()
-        if let target = cloudKitSyncTarget(for: householdID) {
-            _ = await syncTasksWhileSerialized(householdID: householdID)
-            await ckSync.pushProfile(profile, household: target)
-            let privateTaskIDs = privateTaskIDsForCompletionSync()
-            for completion in Self.completionsForSharing(completions, householdID: target.id, privateTaskIDs: privateTaskIDs) {
-                await ckSync.pushCompletion(completion, household: target)
+        enqueueCloudPush(for: householdID)
+    }
+
+    // MARK: - CloudKit push queue
+
+    /// What this device last sent to (or received from) a household's
+    /// CloudKit zone. A save uploads only what differs from it, so a tap
+    /// costs one small request instead of re-uploading the household.
+    struct CloudMirror {
+        /// Encoded copies: `HouseholdTask` equality compares ids only.
+        var tasks: [UUID: Data] = [:]
+        var completionIDs: Set<UUID> = []
+        var profileData: Data?
+        var personalTaskIDs: Set<UUID>?
+
+        struct Changes {
+            let tasks: [HouseholdTask]
+            let pushesTasks: Bool
+            let completions: [TaskCompletion]
+            let profileChanged: Bool
+        }
+
+        /// What differs from the mirror, or nil when nothing does. Marks
+        /// the returned changes as sent.
+        mutating func takeChanges(
+            tasks current: [HouseholdTask],
+            shareableCompletions: [TaskCompletion],
+            profileData currentProfile: Data?,
+            personalTaskIDs personalIDs: Set<UUID>,
+            hasPendingReleases: Bool
+        ) -> Changes? {
+            let encoded = current.map { (task: $0, data: try? Self.encoder.encode($0)) }
+            let changed = encoded.filter { $0.data == nil || tasks[$0.task.id] != $0.data }
+            let changedTasks = changed.map(\.task)
+            let pushesTasks = !changedTasks.isEmpty || personalTaskIDs != personalIDs || hasPendingReleases
+            let newCompletions = shareableCompletions.filter { !completionIDs.contains($0.id) }
+            let profileChanged = currentProfile == nil || currentProfile != profileData
+            guard pushesTasks || !newCompletions.isEmpty || profileChanged else { return nil }
+            for (task, data) in changed { tasks[task.id] = data }
+            personalTaskIDs = personalIDs
+            completionIDs.formUnion(newCompletions.map(\.id))
+            profileData = currentProfile
+            return Changes(tasks: changedTasks, pushesTasks: pushesTasks, completions: newCompletions, profileChanged: profileChanged)
+        }
+
+        mutating func markSynced(_ synced: [HouseholdTask]) {
+            for task in synced { tasks[task.id] = try? Self.encoder.encode(task) }
+        }
+
+        static let encoder: JSONEncoder = {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            return encoder
+        }()
+    }
+
+    /// One save's CloudKit changes, captured inside the workspace lock and
+    /// sent after it is released.
+    private struct CloudPush {
+        let target: Household
+        let pushesTasks: Bool
+        let tasks: [HouseholdTask]
+        let personalTaskIDs: Set<UUID>
+        let releasedTaskIDs: Set<UUID>
+        let cleanupHouseholds: [Household]
+        let completions: [TaskCompletion]
+        let profile: UserProfile?
+    }
+
+    @ObservationIgnored private var cloudMirrors: [UUID: CloudMirror] = [:]
+    /// Pushes run one at a time, in order, without holding the workspace
+    /// lock, so the next tap never waits on the network.
+    @ObservationIgnored private var cloudPushTail: Task<Void, Never>?
+
+    /// Queue whatever in `householdID` differs from its CloudKit mirror.
+    /// Call with the workspace lock held; the network work happens later.
+    /// The mirror is updated up front so overlapping saves don't resend
+    /// the same records; a failed push clears its entries so the next save
+    /// or foreground retries them.
+    private func enqueueCloudPush(for householdID: UUID) {
+        guard let target = cloudKitSyncTarget(for: householdID) else { return }
+        var mirror = cloudMirrors[householdID] ?? CloudMirror()
+        let personalIDs = personalTaskIDsForSync(householdID: householdID)
+        let releasedIDs = target.pendingPersonalTaskReleases
+        guard let changes = mirror.takeChanges(
+            tasks: tasks,
+            shareableCompletions: Self.completionsForSharing(
+                completions, householdID: target.id, privateTaskIDs: privateTaskIDsForCompletionSync()
+            ),
+            profileData: try? CloudMirror.encoder.encode(profile),
+            personalTaskIDs: personalIDs,
+            hasPendingReleases: !releasedIDs.isEmpty
+        ) else { return }
+        cloudMirrors[householdID] = mirror
+
+        let push = CloudPush(
+            target: target,
+            pushesTasks: changes.pushesTasks,
+            tasks: changes.tasks,
+            personalTaskIDs: personalIDs,
+            releasedTaskIDs: releasedIDs,
+            cleanupHouseholds: householdIndex.households,
+            completions: changes.completions,
+            profile: changes.profileChanged ? profile : nil
+        )
+        let previous = cloudPushTail
+        cloudPushTail = Task { [weak self] in
+            await previous?.value
+            await self?.performCloudPush(push)
+        }
+    }
+
+    private func performCloudPush(_ push: CloudPush) async {
+        let householdID = push.target.id
+        if push.pushesTasks {
+            let synced = await ckSync.pushTasks(
+                push.tasks,
+                personalTaskIDs: push.personalTaskIDs,
+                deletingPersonalTaskIDs: push.releasedTaskIDs,
+                personalCompletionCleanupHouseholds: push.cleanupHouseholds,
+                household: push.target
+            )
+            if !synced {
+                for task in push.tasks { cloudMirrors[householdID]?.tasks[task.id] = nil }
+                cloudMirrors[householdID]?.personalTaskIDs = nil
+            } else if !push.releasedTaskIDs.isEmpty,
+                      let position = householdIndex.households.firstIndex(where: { $0.id == householdID }) {
+                householdIndex.households[position].pendingPersonalTaskReleases.subtract(push.releasedTaskIDs)
+                householdIndex.households[position].cloudPersonalTaskIDs.subtract(push.releasedTaskIDs)
+                await store.saveHouseholdIndex(householdIndex)
             }
         }
+        if !push.completions.isEmpty,
+           !(await ckSync.pushCompletions(push.completions, household: push.target)) {
+            cloudMirrors[householdID]?.completionIDs.subtract(push.completions.map(\.id))
+        }
+        if let profile = push.profile,
+           !(await ckSync.pushProfile(profile, household: push.target)) {
+            cloudMirrors[householdID]?.profileData = nil
+        }
+    }
+
+    /// Lets queued pushes land before a pull or cloud cleanup reads the zone.
+    private func waitForCloudPushes() async {
+        await cloudPushTail?.value
     }
 
     private func syncDeviceUser(_ profile: UserProfile, into householdID: UUID) {
@@ -1576,6 +1690,7 @@ final class DataStore {
     private func removeCloudKitDataBeforeLocalDeletion(from households: [Household]) async throws {
         let (confirmed, ambiguous) = householdCloudKitCleanupTargets(from: households)
         guard !confirmed.isEmpty || !ambiguous.isEmpty else { return }
+        await waitForCloudPushes()
 
         await ckSync.setup()
         guard ckSync.isAvailable else {
@@ -1648,6 +1763,7 @@ final class DataStore {
         guard activeHouseholdId == target.id,
               target.isCloudBacked,
               ckSync.isAvailable else { return true }
+        await waitForCloudPushes()
         guard let payload = await ckSync.pullAll(for: target) else { return false }
         await applyCloudKitPayloadWhileSerialized(payload, for: target)
         return true
@@ -1731,7 +1847,23 @@ final class DataStore {
             }
         }
 
-        await saveCurrentWorkspaceWhileSerialized()
+        // Seed the mirror with what the zone holds, so only real local
+        // changes are pushed later.
+        var mirror = cloudMirrors[target.id] ?? CloudMirror()
+        mirror.markSynced(tasks.filter { cloudTaskIds.contains($0.id) })
+        mirror.completionIDs.formUnion(payload.completions.map(\.id))
+        if mirror.personalTaskIDs == nil { mirror.personalTaskIDs = cloudPersonalTaskIDs }
+        cloudMirrors[target.id] = mirror
+
+        // A pull persists only what it merged. It never rewrites the device
+        // user's profile (that would give a stale copy a fresh timestamp
+        // and let it beat a newer one from another device) and never pushes
+        // pulled records back; it only retries this device's unsent changes.
+        await store.saveCompletions(completions)
+        await store.saveTasks(tasks, for: target.id)
+        await store.saveHouseholdIndex(householdIndex)
+        updateWidgetData()
+        enqueueCloudPush(for: target.id)
         logger.info("☁️ CloudKit pull merged: \(self.tasks.count) tasks, \(self.completions.count) completions")
 
         detectHouseholdChanges(preProfiles: preProfiles, preCompletionIDs: preCompletionIDs, preRank: preRank)

@@ -326,16 +326,19 @@ final class CloudKitSync: ObservableObject {
         )
     }
 
-    func pushProfile(_ profile: UserProfile, household: Household) async {
-        guard isAvailable else { return }
+    func pushProfile(_ profile: UserProfile, household: Household) async -> Bool {
+        guard isAvailable else { return false }
         let record = profile.toCKRecord(zoneID: zoneID(for: household), parentRecordID: rootRecordID(for: household))
-        _ = await saveRecords([record], in: database(for: household))
+        return await saveRecords([record], in: database(for: household))
     }
 
-    func pushCompletion(_ completion: TaskCompletion, household: Household) async {
-        guard isAvailable else { return }
-        let record = completion.toCKRecord(zoneID: zoneID(for: household), parentRecordID: rootRecordID(for: household))
-        _ = await saveRecords([record], in: database(for: household))
+    /// New completions in one batched request.
+    func pushCompletions(_ completions: [TaskCompletion], household: Household) async -> Bool {
+        guard isAvailable else { return false }
+        let zoneID = zoneID(for: household)
+        let rootID = rootRecordID(for: household)
+        let records = completions.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
+        return await saveRecords(records, in: database(for: household))
     }
 
     /// Upload every record a newly invited participant needs before the share
