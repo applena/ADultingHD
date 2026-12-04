@@ -146,7 +146,7 @@ private struct TaskFormView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(buttonLabel) { save() }
-                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || roomNameIsReserved || !scheduleIsValid || isSaving)
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || roomNameIsReserved || !schedule.isValid || isSaving)
                         .accessibilityIdentifier("task-form-save")
                 }
             }
@@ -209,10 +209,9 @@ private struct TaskFormView: View {
             .caseInsensitiveCompare("No Room") == .orderedSame
     }
 
-    private var scheduleIsValid: Bool { schedule.isValid }
 
     private func save() {
-        guard !roomNameIsReserved, scheduleIsValid, !isSaving,
+        guard !roomNameIsReserved, schedule.isValid, !isSaving,
               !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         isSaving = true
         let supplies = HouseholdTask.parseSupplies(from: suppliesText)

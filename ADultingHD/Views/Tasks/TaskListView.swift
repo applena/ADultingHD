@@ -432,8 +432,8 @@ struct TaskRow: View {
     }
 
     private var assigneeName: String {
-        if task.isPersonal || task.defaultAssigneeId == dataStore.profile.id { return dataStore.profile.name }
-        return dataStore.householdProfiles.first { $0.id == task.defaultAssigneeId }?.name ?? "Unassigned"
+        if task.isPersonal { return dataStore.profile.name }
+        return dataStore.member(id: task.defaultAssigneeId)?.name ?? "Unassigned"
     }
 
     private var rowStatusText: String {

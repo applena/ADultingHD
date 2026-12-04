@@ -68,13 +68,7 @@ struct TaskDetailView: View {
                             RescheduleMenuItems(task: currentTask) { showReschedule = true }
                         }
                     }
-                    Button {
-                        Task { await dataStore.toggleTask(currentTask) }
-                    } label: {
-                        currentTask.isActive
-                            ? Label("Pause Task", systemImage: "pause.circle")
-                            : Label("Resume Task", systemImage: "play.circle")
-                    }
+                    PauseTaskButton(task: currentTask)
                     Button(role: .destructive) { taskToDelete = currentTask } label: {
                         Label("Delete Task", systemImage: "trash")
                     }
@@ -172,9 +166,7 @@ struct TaskDetailView: View {
     }
 
     private func assigneeDisplay(for task: HouseholdTask) -> String {
-        guard let id = task.defaultAssigneeId else { return "Unassigned" }
-        if id == dataStore.profile.id { return dataStore.profile.name }
-        return dataStore.householdProfiles.first { $0.id == id }?.name ?? "Unassigned"
+        dataStore.member(id: task.defaultAssigneeId)?.name ?? "Unassigned"
     }
 
     private func updateScope(isPersonal: Bool) {
@@ -201,18 +193,16 @@ struct TaskDetailView: View {
             .buttonStyle(.plain)
 
             // These open the full editor; every tappable cell shows a chevron.
-            Group {
+            ForEach([
+                ("Difficulty", task.difficulty.label, task.difficulty.icon),
+                ("Room", task.roomDisplayName, task.category.icon),
+                ("Est. Time", "\(task.estimatedMinutes) min", "clock"),
+            ], id: \.0) { label, value, icon in
                 Button { showEditSheet = true } label: {
-                    DetailItem(label: "Difficulty", value: task.difficulty.label, icon: task.difficulty.icon, isEditable: true)
+                    DetailItem(label: label, value: value, icon: icon, isEditable: true)
                 }
-                Button { showEditSheet = true } label: {
-                    DetailItem(label: "Room", value: task.roomDisplayName, icon: task.category.icon, isEditable: true)
-                }
-                Button { showEditSheet = true } label: {
-                    DetailItem(label: "Est. Time", value: "\(task.estimatedMinutes) min", icon: "clock", isEditable: true)
-                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             Menu {
                 Button {
                     updateScope(isPersonal: false)

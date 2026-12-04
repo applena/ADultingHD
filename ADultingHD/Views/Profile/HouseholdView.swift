@@ -181,7 +181,7 @@ struct HouseholdView: View {
                                 )
                             }
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("\(member.map { $0.id == dataStore.profile.id ? "You" : $0.name } ?? "Someone") completed \(completion.taskName)")
+                                Text("\(member.map(dataStore.displayName(of:)) ?? "Someone") completed \(completion.taskName)")
                                     .font(.subheadline)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Text(completion.completedAt, style: .relative)

@@ -84,7 +84,7 @@ struct Celebration: Identifiable, Equatable {
 
 struct CelebrationOverlay: View {
     let type: CelebrationType
-    var shouldAnnounce: () -> Bool = { true }
+    var announces = true
     let onDismiss: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -151,7 +151,7 @@ struct CelebrationOverlay: View {
     }
 
     private func start(width: CGFloat) {
-        if shouldAnnounce() { AccessibilityNotification.Announcement(type.announcement).post() }
+        if announces { AccessibilityNotification.Announcement(type.announcement).post() }
         withAnimation(.easeIn(duration: 0.25)) { opacity = 1 }
         if !reduceMotion && !type.isToast {
             withAnimation(.spring(response: 0.4, dampingFraction: 0.5)) { scale = 1.2 }
@@ -186,23 +186,25 @@ struct CelebrationOverlay: View {
 
 extension View {
     /// Plays the store's celebrations one at a time. Attach it to the root
-    /// and to any sheet where a completion can happen (Power Hour, the
-    /// complete sheet) so it is never hidden behind one; both copies share
-    /// the event's id, so dismissal happens once.
-    func celebrationOverlay() -> some View {
-        modifier(CelebrationHost())
+    /// and to any sheet where a completion can happen (Power Hour) so it is
+    /// never hidden behind one; both copies share the event's id, so
+    /// dismissal happens once. Only the root copy (`announces`) speaks to
+    /// VoiceOver, which stays mounted under a sheet.
+    func celebrationOverlay(announces: Bool = false) -> some View {
+        modifier(CelebrationHost(announces: announces))
     }
 }
 
 private struct CelebrationHost: ViewModifier {
     @Environment(DataStore.self) private var dataStore
+    let announces: Bool
 
     func body(content: Content) -> some View {
         content.overlay {
             if let celebration = dataStore.currentCelebration {
                 CelebrationOverlay(
                     type: celebration.type,
-                    shouldAnnounce: { dataStore.claimCelebrationAnnouncement(celebration.id) }
+                    announces: announces
                 ) {
                     dataStore.dismissCelebration(celebration.id)
                 }

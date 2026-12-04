@@ -113,7 +113,7 @@ struct ScheduleView: View {
                 // only drop target a drag-to-reschedule gesture has, and an
                 // otherwise-free day is exactly where a user would want to
                 // move a task to (issue #25).
-                weekDayCard(date: date, tasks: tasksByDate[date] ?? [], todayListedAbove: !todayByRoom.isEmpty)
+                weekDayCard(date: date, tasks: tasksByDate[date] ?? [])
             }
         }
         .padding()
@@ -182,7 +182,7 @@ struct ScheduleView: View {
                 ForEach(dates, id: \.self) { date in
                     // Always render the card — see the iOS layout's comment
                     // above; the same reasoning applies to both layouts.
-                    weekDayCard(date: date, tasks: tasksByDate[date] ?? [], todayListedAbove: !todayByRoom.isEmpty)
+                    weekDayCard(date: date, tasks: tasksByDate[date] ?? [])
                 }
             }
             .frame(maxWidth: .infinity)
@@ -372,26 +372,22 @@ struct ScheduleView: View {
         }
     }
 
-    @ViewBuilder
-    private func weekDayCard(date: Date, tasks: [HouseholdTask], todayListedAbove: Bool) -> some View {
-        // Today's tasks are already listed in the Today card; its day card
-        // stays (as a drop target) but doesn't list them a second time.
-        let listsTasks = !(todayListedAbove && calendar.isDateInToday(date))
-        // Past days are not drop targets: a move there would be refused.
-        if date < calendar.startOfDay(for: Date()) {
-            weekDayCardContent(date: date, tasks: tasks, acceptsDrops: false, listsTasks: listsTasks)
-        } else {
-            weekDayCardContent(date: date, tasks: tasks, acceptsDrops: true, listsTasks: listsTasks)
-                .dropDestination(for: String.self) { items, _ in
-                    guard let idString = items.first,
-                          let taskId = UUID(uuidString: idString),
-                          let task = dataStore.tasks.first(where: { $0.id == taskId }) else { return false }
-                    Task { await dataStore.rescheduleTask(task, to: date) }
-                    return true
-                } isTargeted: { isTargeted in
-                    dropTargetDate = isTargeted ? date : nil
-                }
-        }
+    /// Today's tasks are listed in the Today card above, so today's day
+    /// card stays (as a drop target) without repeating them. Past days
+    /// refuse drops: a move there would be refused anyway.
+    private func weekDayCard(date: Date, tasks: [HouseholdTask]) -> some View {
+        let acceptsDrops = date >= calendar.startOfDay(for: Date())
+        return weekDayCardContent(date: date, tasks: tasks, acceptsDrops: acceptsDrops, listsTasks: !calendar.isDateInToday(date))
+            .dropDestination(for: String.self) { items, _ in
+                guard acceptsDrops,
+                      let idString = items.first,
+                      let taskId = UUID(uuidString: idString),
+                      let task = dataStore.tasks.first(where: { $0.id == taskId }) else { return false }
+                Task { await dataStore.rescheduleTask(task, to: date) }
+                return true
+            } isTargeted: { isTargeted in
+                dropTargetDate = isTargeted && acceptsDrops ? date : nil
+            }
     }
 
     private func weekDayCardContent(date: Date, tasks: [HouseholdTask], acceptsDrops: Bool, listsTasks: Bool) -> some View {
@@ -460,9 +456,7 @@ struct ScheduleView: View {
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityAction(named: "Move to Tomorrow") {
-                            if let date = RescheduleChoice.tomorrow.date() {
-                                Task { await dataStore.rescheduleTask(task, to: date) }
-                            }
+                            Task { await dataStore.rescheduleTask(task, to: .tomorrow) }
                         }
                         .accessibilityAction(named: "Move to a Date") { taskToReschedule = task }
                 } else {

@@ -32,7 +32,7 @@ struct StatsView: View {
         let completions = dataStore.activeHouseholdCompletions
         guard !(showHousehold && dataStore.hasMultipleAssignees) else { return completions }
         let me = dataStore.profile.id
-        return completions.filter { $0.profileId == nil || $0.profileId == me }
+        return completions.filter { $0.isBy(me) }
     }
 
     @ViewBuilder

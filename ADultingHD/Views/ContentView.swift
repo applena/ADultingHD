@@ -59,7 +59,7 @@ struct ContentView: View {
                     IOSContentView()
                     #endif
                 }
-                .celebrationOverlay()
+                .celebrationOverlay(announces: true)
             }
         }
         .sheet(item: Binding(
