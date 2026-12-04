@@ -39,7 +39,8 @@ struct HouseholdChoreMergeView: View {
     private var isMerging: Bool { state == .merging }
 
     var body: some View {
-        NavigationStack {
+        let sources = dataStore.householdMergeSources(excluding: destination.id)
+        return NavigationStack {
             Form {
                 Section {
                     Text("Bring shared chores into \(destination.name).")
@@ -48,7 +49,7 @@ struct HouseholdChoreMergeView: View {
                             .accessibilityIdentifier("household-merge-success")
                     } else {
                         HouseholdChoreSourcePicker(
-                            sources: dataStore.householdMergeSources(excluding: destination.id),
+                            sources: sources,
                             selection: $sourceID
                         )
                         .disabled(isMerging)
@@ -75,7 +76,6 @@ struct HouseholdChoreMergeView: View {
             .navigationTitle("Bring your chores")
             .onAppear {
                 // With one possible source, start with it chosen.
-                let sources = dataStore.householdMergeSources(excluding: destination.id)
                 if sourceID == nil, sources.count == 1 { sourceID = sources[0].id }
             }
             .toolbar {

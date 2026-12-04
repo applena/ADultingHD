@@ -40,19 +40,7 @@ struct LeaderboardView: View {
                 .accessibilityIdentifier("leaderboard-root-header")
 
                 if Features.cloudKitSharing, dataStore.activeHousehold.ownerIsCurrentUser {
-                    Button {
-                        Task { await sharePresentation.prepare(using: dataStore) }
-                    } label: {
-                        Label(sharePresentation.isPreparing ? "Preparing…" : "Invite Someone",
-                              systemImage: "person.crop.circle.badge.plus")
-                    }
-                    .disabled(sharePresentation.isPreparing)
-                    if let errorMessage = sharePresentation.errorMessage {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(Theme.warningRed)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    HouseholdInviteButton(sharePresentation: sharePresentation)
                 }
             }
         }
