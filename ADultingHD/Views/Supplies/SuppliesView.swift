@@ -21,7 +21,7 @@ struct SuppliesView: View {
             entries = all.map { (name: $0.key, tasks: $0.value, stock: stockMap[$0.key] ?? .inStock) }
         } else {
             entries = all
-                .filter { $0.key.localizedCaseInsensitiveContains(searchText) }
+                .filter { $0.key.matchesSearch(searchText) }
                 .map { (name: $0.key, tasks: $0.value, stock: stockMap[$0.key] ?? .inStock) }
         }
         return entries.sorted { $0.name < $1.name }

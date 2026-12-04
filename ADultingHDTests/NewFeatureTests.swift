@@ -257,7 +257,7 @@ final class NewFeatureTests: XCTestCase {
     }
 
     func testCurrentSeasonSuggestionsNotEmpty() {
-        let current = currentSeasonSuggestions()
+        let current = Season.current.suggestions
         XCTAssertGreaterThan(current.count, 0, "Current season should have suggestions")
     }
 
@@ -378,7 +378,7 @@ final class NewFeatureTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(tasks.count, 3)
 
         // Add seasonal tasks
-        let seasonals = currentSeasonSuggestions().map { $0.toTask() }
+        let seasonals = Season.current.suggestions.map { $0.toTask() }
         tasks.append(contentsOf: seasonals)
         XCTAssertGreaterThan(tasks.count, 3)
 

@@ -154,8 +154,7 @@ struct TaskListView: View {
         result = result.filter { $0.matches(assigneeFilter, currentProfileId: dataStore.profile.id) }
         if !searchText.isEmpty {
             result = result.filter {
-                $0.name.localizedCaseInsensitiveContains(searchText) ||
-                $0.description.localizedCaseInsensitiveContains(searchText)
+                $0.name.matchesSearch(searchText) || $0.description.matchesSearch(searchText)
             }
         }
         return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -274,8 +273,7 @@ struct TaskListView: View {
         }
         if !searchText.isEmpty {
             result = result.filter {
-                $0.name.localizedCaseInsensitiveContains(searchText) ||
-                $0.description.localizedCaseInsensitiveContains(searchText)
+                $0.name.matchesSearch(searchText) || $0.description.matchesSearch(searchText)
             }
         }
         return result

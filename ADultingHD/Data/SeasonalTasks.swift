@@ -1,19 +1,41 @@
 import Foundation
 
+enum Hemisphere {
+    case northern, southern
+
+    /// Regions entirely or mostly south of the equator.
+    private static let southernRegions: Set<String> = [
+        "AR", "AO", "AU", "BO", "BR", "BW", "CL", "FJ", "LS", "MG", "MU", "MW",
+        "MZ", "NA", "NZ", "PE", "PY", "SZ", "TO", "UY", "ZA", "ZM", "ZW",
+    ]
+
+    init(region: String?) {
+        self = region.map { Self.southernRegions.contains($0.uppercased()) } == true ? .southern : .northern
+    }
+}
+
 enum Season: String {
     case spring = "Spring"
     case summer = "Summer"
     case fall = "Fall"
     case winter = "Winter"
 
-    static var current: Season {
-        let month = Calendar.current.component(.month, from: Date())
+    /// The season on `date`. The southern hemisphere is six months off:
+    /// December is summer in Australia.
+    init(on date: Date, hemisphere: Hemisphere, calendar: Calendar) {
+        var month = calendar.component(.month, from: date)
+        if hemisphere == .southern { month = (month + 5) % 12 + 1 }
         switch month {
-        case 3...5: return .spring
-        case 6...8: return .summer
-        case 9...11: return .fall
-        default: return .winter
+        case 3...5: self = .spring
+        case 6...8: self = .summer
+        case 9...11: self = .fall
+        default: self = .winter
         }
+    }
+
+    /// Edge wrapper for views: today, in the device's region.
+    static var current: Season {
+        Season(on: Date(), hemisphere: Hemisphere(region: Locale.current.region?.identifier), calendar: .current)
     }
 
     var icon: String {
@@ -96,6 +118,8 @@ let seasonalSuggestions: [SeasonalSuggestion] = [
     SeasonalSuggestion(season: .winter, name: "Organize Pantry (Year-End)", description: "Audit pantry, discard expired items, restock for new year", suggestedRoom: "Kitchen", estimatedMinutes: 30, difficulty: .easy),
 ]
 
-func currentSeasonSuggestions() -> [SeasonalSuggestion] {
-    seasonalSuggestions.filter { $0.season == Season.current }
+extension Season {
+    var suggestions: [SeasonalSuggestion] {
+        seasonalSuggestions.filter { $0.season == self }
+    }
 }
