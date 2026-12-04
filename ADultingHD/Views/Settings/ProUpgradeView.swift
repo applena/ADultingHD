@@ -175,7 +175,7 @@ struct ProPromptCard: View {
                     .foregroundStyle(Theme.xpGold)
             }
             .padding(12)
-            .background(Theme.xpGold.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.cornerRadius))
+            .background(Theme.xpFill.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.cornerRadius))
         }
         .buttonStyle(.plain)
         .sheet(isPresented: $showUpgrade) {

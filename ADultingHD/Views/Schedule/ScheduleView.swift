@@ -214,7 +214,7 @@ struct ScheduleView: View {
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(Theme.streakOrange, in: RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
+                        .background(Theme.xpFill, in: RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
                         .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)

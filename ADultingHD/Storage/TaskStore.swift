@@ -80,7 +80,7 @@ actor TaskStore {
     private var completionsURL: URL { documentsURL.appendingPathComponent("completions.json") }
     private var supplyStockURL: URL { documentsURL.appendingPathComponent("supply_stock.json") }
     private var householdURL: URL { documentsURL.appendingPathComponent("household.json") }
-    private var householdIndexURL: URL { documentsURL.appendingPathComponent("households.json") }
+    private var householdIndexURL: URL { documentsURL.appendingPathComponent(Self.indexFilename) }
 
     private func householdDir(_ householdId: UUID) -> URL {
         let dir = documentsURL
@@ -200,14 +200,27 @@ actor TaskStore {
     // MARK: - Fresh-install bootstrap reconciliation
 
     /// Shared (non-household) files a fresh bootstrap must never mirror over.
-    private static let globalFilenames = ["households.json", "profile.json", "completions.json"]
+    private static let indexFilename = "households.json"
+    private static let globalFilenames = [indexFilename, "profile.json", "completions.json"]
 
     /// Present while a locally created bootstrap index has not yet been
     /// reconciled with iCloud. Persisted so a relaunch keeps the guard.
     private var reconciliationMarkerURL: URL { documentsURL.appendingPathComponent(".cloud-reconciliation-pending") }
 
+    /// Cached marker state; the file is read once and kept in step by
+    /// `saveBootstrapHouseholdIndex` / `clearReconciliationMarker`.
+    private lazy var reconciliationMarkerExists = fileManager.fileExists(atPath: reconciliationMarkerURL.path)
+
     var isAwaitingCloudReconciliation: Bool {
-        iCloudURL != nil && fileManager.fileExists(atPath: reconciliationMarkerURL.path)
+        reconciliationMarkerExists && iCloudURL != nil
+    }
+
+    /// Whether iCloud holds `name`, either downloaded or as a `.name.icloud` placeholder.
+    private func cloudEntry(_ name: String, in iCloudURL: URL) -> (file: Bool, placeholder: Bool) {
+        (
+            fileManager.fileExists(atPath: iCloudURL.appendingPathComponent(name).path),
+            fileManager.fileExists(atPath: iCloudURL.appendingPathComponent(".\(name).icloud").path)
+        )
     }
 
     /// Whether the iCloud container may already hold a household index that
@@ -215,19 +228,16 @@ actor TaskStore {
     /// not finished). Starts downloading the shared files as a side effect.
     func cloudMayHoldUndownloadedIndex() -> Bool {
         guard let iCloudURL else { return false }
-        var pending = false
-        for name in Self.globalFilenames {
-            let url = iCloudURL.appendingPathComponent(name)
-            let placeholder = iCloudURL.appendingPathComponent(".\(name).icloud")
-            let exists = fileManager.fileExists(atPath: url.path)
-            let hasPlaceholder = fileManager.fileExists(atPath: placeholder.path)
-            guard exists || hasPlaceholder else { continue }
-            if usesSystemICloud { try? fileManager.startDownloadingUbiquitousItem(at: url) }
-            if name == "households.json" {
-                pending = hasPlaceholder || !Self.isDownloaded(url)
+        if usesSystemICloud {
+            for name in Self.globalFilenames {
+                let entry = cloudEntry(name, in: iCloudURL)
+                guard entry.file || entry.placeholder else { continue }
+                try? fileManager.startDownloadingUbiquitousItem(at: iCloudURL.appendingPathComponent(name))
             }
         }
-        return pending
+        let index = cloudEntry(Self.indexFilename, in: iCloudURL)
+        guard index.file || index.placeholder else { return false }
+        return index.placeholder || !Self.isDownloaded(iCloudURL.appendingPathComponent(Self.indexFilename))
     }
 
     private static func isDownloaded(_ url: URL) -> Bool {
@@ -243,6 +253,7 @@ actor TaskStore {
         if iCloudURL != nil {
             try? fileManager.createDirectory(at: documentsURL, withIntermediateDirectories: true)
             fileManager.createFile(atPath: reconciliationMarkerURL.path, contents: Data())
+            reconciliationMarkerExists = true
         }
         saveHouseholdIndex(index)
     }
@@ -252,10 +263,8 @@ actor TaskStore {
     /// mirrored; the next load adopts the remote index.
     func finishCloudReconciliationIfRemoteEmpty() {
         guard isAwaitingCloudReconciliation, let iCloudURL else { return }
-        let remoteIndex = iCloudURL.appendingPathComponent("households.json")
-        let remotePlaceholder = iCloudURL.appendingPathComponent(".households.json.icloud")
-        guard !fileManager.fileExists(atPath: remoteIndex.path),
-              !fileManager.fileExists(atPath: remotePlaceholder.path) else { return }
+        let remote = cloudEntry(Self.indexFilename, in: iCloudURL)
+        guard !remote.file, !remote.placeholder else { return }
         clearReconciliationMarker()
         for name in Self.globalFilenames {
             let local = documentsURL.appendingPathComponent(name)
@@ -280,6 +289,7 @@ actor TaskStore {
 
     private func clearReconciliationMarker() {
         try? fileManager.removeItem(at: reconciliationMarkerURL)
+        reconciliationMarkerExists = false
     }
 
     private let encoder: JSONEncoder = {
@@ -480,17 +490,17 @@ actor TaskStore {
                 && index.households.allSatisfy { Set($0.members.map(\.id)).count == $0.members.count }
         }
         if isAwaitingCloudReconciliation,
-           let cloud = cloudURL(for: "households.json"),
+           let cloud = cloudURL(for: Self.indexFilename),
            let remote = loadValid(HouseholdIndex.self, local: cloud, cloud: nil, validate: validate) {
             adoptRemoteIndexOverBootstrap()
             return remote.value
         }
-        return loadValid(HouseholdIndex.self, local: householdIndexURL, cloud: cloudURL(for: "households.json"), validate: validate)?.value
+        return loadValid(HouseholdIndex.self, local: householdIndexURL, cloud: cloudURL(for: Self.indexFilename), validate: validate)?.value
     }
 
     func saveHouseholdIndex(_ index: HouseholdIndex) {
         guard let data = try? encoder.encode(index) else { return }
-        dualWrite(data, local: householdIndexURL, filename: "households.json")
+        dualWrite(data, local: householdIndexURL, filename: Self.indexFilename)
     }
 
     /// Invitation registration must persist its index before publishing a new
@@ -498,7 +508,7 @@ actor TaskStore {
     func saveHouseholdIndexReliably(_ index: HouseholdIndex) throws {
         let data = try encoder.encode(index)
         try writeLocal(data, to: householdIndexURL)
-        mirrorToCloud(data, at: cloudURL(for: "households.json"))
+        mirrorToCloud(data, at: cloudURL(for: Self.indexFilename))
     }
 
     func deleteHouseholdDirectory(_ householdId: UUID) {
@@ -587,7 +597,7 @@ actor TaskStore {
             try? fileManager.removeItem(at: cloud.appendingPathComponent("households", isDirectory: true))
         }
         try? fileManager.removeItem(at: householdIndexURL)
-        if let cloudIndex = cloudURL(for: "households.json") {
+        if let cloudIndex = cloudURL(for: Self.indexFilename) {
             try? fileManager.removeItem(at: cloudIndex)
         }
         logger.info("All data reset")

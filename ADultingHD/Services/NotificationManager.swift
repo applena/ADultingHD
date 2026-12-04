@@ -11,16 +11,16 @@ final class NotificationManager {
     /// covers both cold launch (`checkAuthorizationStatus()` resolves after
     /// `DataStore.load()` already synced while this was stale-false) and
     /// the user granting permission from Settings mid-session.
-    var isAuthorized = false {
+    /// The full system status, so "denied" (iOS won't ask again) can be told
+    /// apart from "not asked yet".
+    private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined {
         didSet {
-            guard isAuthorized != oldValue else { return }
+            guard isAuthorized != Self.isAuthorized(oldValue) else { return }
             rescheduleStreakReminderFromSnapshot()
             if isAuthorized && taskDueAlertsEnabled { onTaskDueAlertsEnabled?() }
         }
     }
-    /// The full system status, so "denied" (iOS won't ask again) can be told
-    /// apart from "not asked yet".
-    private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
+    var isAuthorized: Bool { Self.isAuthorized(authorizationStatus) }
     var isDenied: Bool { authorizationStatus == .denied }
 
     /// Per-task "X is due!" alerts. Off by default so a new install gets at
@@ -66,6 +66,7 @@ final class NotificationManager {
     }
     var reminderHour: Int = UserDefaults.standard.object(forKey: "reminderHour") as? Int ?? 9 {
         didSet {
+            guard reminderHour != oldValue else { return }
             UserDefaults.standard.set(reminderHour, forKey: "reminderHour")
             if dailyReminderEnabled { scheduleDailyReminder() }
             if taskDueAlertsEnabled { onTaskDueAlertsEnabled?() }
@@ -73,6 +74,7 @@ final class NotificationManager {
     }
     var reminderMinute: Int = UserDefaults.standard.object(forKey: "reminderMinute") as? Int ?? 0 {
         didSet {
+            guard reminderMinute != oldValue else { return }
             UserDefaults.standard.set(reminderMinute, forKey: "reminderMinute")
             if dailyReminderEnabled { scheduleDailyReminder() }
             if taskDueAlertsEnabled { onTaskDueAlertsEnabled?() }
@@ -129,16 +131,16 @@ final class NotificationManager {
     }
 
     func checkAuthorizationStatus() async {
-        let status = await center.notificationSettings().authorizationStatus
-        authorizationStatus = status
+        authorizationStatus = await center.notificationSettings().authorizationStatus
+    }
+
+    private static func isAuthorized(_ status: UNAuthorizationStatus) -> Bool {
         switch status {
-        case .authorized, .provisional: isAuthorized = true
-        default:
-            #if os(iOS)
-            isAuthorized = status == .ephemeral
-            #else
-            isAuthorized = false
-            #endif
+        case .authorized, .provisional: return true
+        #if os(iOS)
+        case .ephemeral: return true
+        #endif
+        default: return false
         }
     }
 

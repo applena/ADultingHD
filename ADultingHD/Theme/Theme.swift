@@ -24,6 +24,8 @@ enum Theme {
     // modes; the fixed palette colors above stay for fills and decoration.
     static let xpGold = adaptive(light: Color(red: 0.62, green: 0.35, blue: 0.0), dark: hearthGold)
     static let streakOrange = xpGold
+    /// Gold for filled surfaces (white text on top); `xpGold` is the text tone.
+    static let xpFill = hearthGold
     static let levelPurple = plum
     static let successGreen = adaptive(light: leafGreen, dark: Color(red: 0.47, green: 0.80, blue: 0.55))
     /// Fill behind white text ("Mark Complete").
@@ -196,12 +198,18 @@ extension View {
     /// Card on the navy Home surface: same shape as `card()`, twilight fill.
     func twilightCard() -> some View {
         self
-            .padding(Theme.cardPadding)
-            .background(Theme.twilightSurface, in: RoundedRectangle(cornerRadius: Theme.cornerRadius))
+            .twilightPanel(padding: Theme.cardPadding, cornerRadius: Theme.cornerRadius)
             .overlay {
                 RoundedRectangle(cornerRadius: Theme.cornerRadius)
                     .strokeBorder(Theme.onTwilightPrimary.opacity(0.08))
             }
+    }
+
+    /// Twilight surface fill with padding, without the card border.
+    func twilightPanel(padding: CGFloat = 14, cornerRadius: CGFloat = 14) -> some View {
+        self
+            .padding(padding)
+            .background(Theme.twilightSurface, in: RoundedRectangle(cornerRadius: cornerRadius))
     }
 
     /// Card background only (no padding) - for views with custom padding.

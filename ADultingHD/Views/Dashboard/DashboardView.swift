@@ -231,12 +231,10 @@ struct DashboardView: View {
     private var homeQuestList: some View {
         if dataStore.tasks.isEmpty {
             emptyTasksContent
-                .padding(14)
-                .background(Theme.twilightSurface, in: RoundedRectangle(cornerRadius: 14))
+                .twilightPanel()
         } else if filteredDueTasks.isEmpty {
             caughtUpContent
-                .padding(14)
-                .background(Theme.twilightSurface, in: RoundedRectangle(cornerRadius: 14))
+                .twilightPanel()
         } else {
             VStack(spacing: 9) {
                 ForEach(filteredDueTasks.prefix(10)) { task in
@@ -298,8 +296,7 @@ struct DashboardView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(12)
-        .background(Theme.twilightSurface, in: RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
+        .twilightPanel(padding: 12, cornerRadius: Theme.chipCornerRadius)
     }
 
     // MARK: - Stats Row
@@ -504,12 +501,7 @@ struct DashboardView: View {
                 }
             }
         }
-        .padding(Theme.cardPadding)
-        .background(Theme.twilightSurface, in: RoundedRectangle(cornerRadius: Theme.cornerRadius))
-        .overlay {
-            RoundedRectangle(cornerRadius: Theme.cornerRadius)
-                .strokeBorder(Theme.cream.opacity(0.08))
-        }
+        .twilightCard()
     }
 
     // MARK: - Seasonal Suggestions

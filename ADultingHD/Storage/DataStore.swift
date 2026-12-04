@@ -974,10 +974,10 @@ final class DataStore {
         recommendedTasks: [CatalogTask],
         customTasks: [HouseholdTask]
     ) async {
-        var names = Set(tasks.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        var names = Set(tasks.map { normalizedName($0.name) })
         let today = Calendar.current.startOfDay(for: Date())
         let catalogTasks = recommendedTasks.compactMap { catalogTask -> HouseholdTask? in
-            let key = catalogTask.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let key = normalizedName(catalogTask.name)
             guard !key.isEmpty, names.insert(key).inserted else { return nil }
             var task = catalogTask.toHouseholdTask()
             // The home screen is the final onboarding destination, so make
@@ -987,7 +987,7 @@ final class DataStore {
             return task
         }
         let additionalTasks = customTasks.compactMap { customTask -> HouseholdTask? in
-            let key = customTask.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let key = normalizedName(customTask.name)
             guard !key.isEmpty, names.insert(key).inserted else { return nil }
             return normalizePersonalAssignment(customTask.withDefaultSchedule())
         }
@@ -1394,14 +1394,14 @@ final class DataStore {
     }
 
     private func household(_ household: Household, hasMemberNamed candidate: String, excluding profileID: UUID) -> Bool {
-        let normalizedCandidate = normalizedProfileName(candidate)
+        let normalizedCandidate = normalizedName(candidate)
         guard !normalizedCandidate.isEmpty else { return false }
         return household.members.contains { member in
-            member.id != profileID && normalizedProfileName(member.name) == normalizedCandidate
+            member.id != profileID && normalizedName(member.name) == normalizedCandidate
         }
     }
 
-    private func normalizedProfileName(_ name: String) -> String {
+    private func normalizedName(_ name: String) -> String {
         name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
@@ -2321,7 +2321,7 @@ final class DataStore {
         pendingNameClash = nil
         let household = activeHousehold
         guard !household.ownerIsCurrentUser,
-              !normalizedProfileName(profile.name).isEmpty,
+              !normalizedName(profile.name).isEmpty,
               self.household(household, hasMemberNamed: profile.name, excluding: profile.id) else { return }
         let others = household.members.filter { $0.id != profile.id }
         pendingNameClash = NameClash(
@@ -2339,7 +2339,7 @@ final class DataStore {
             let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, let clash = pendingNameClash else { return }
             guard !clash.existingNames.contains(where: {
-                normalizedProfileName($0) == normalizedProfileName(trimmed)
+                normalizedName($0) == normalizedName(trimmed)
             }), !isProfileNameTakenInActiveHousehold(trimmed) else { return }
             profile.name = trimmed
             await saveCurrentWorkspaceWhileSerialized()
