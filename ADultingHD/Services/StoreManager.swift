@@ -13,7 +13,9 @@ final class StoreManager {
         "first_task", "ten_tasks", "streak_3", "early_bird", "five_in_day"
     ]
 
-    private(set) var isPro = false
+    /// Starts from the last entitlement check so a Pro user's first frame is
+    /// right even offline; `refreshEntitlement()` corrects it either way.
+    private(set) var isPro = UserDefaults.standard.bool(forKey: PrefKey.lastKnownPro)
     private(set) var proProduct: Product?
     private(set) var purchaseState: PurchaseState = .idle
 
@@ -58,7 +60,7 @@ final class StoreManager {
         } catch {
             logger.error("Failed to load products: \(error)")
         }
-        await checkEntitlement()
+        await refreshEntitlement()
     }
 
     func purchase() async {
@@ -71,7 +73,7 @@ final class StoreManager {
             case .success(let verification):
                 let transaction = try verification.payloadValue
                 await transaction.finish()
-                isPro = true
+                setPro(true)
                 purchaseState = .purchased
                 logger.info("🎉 Pro unlocked")
             case .pending:
@@ -94,21 +96,26 @@ final class StoreManager {
         } catch {
             logger.error("Restore failed: \(error)")
         }
-        await checkEntitlement()
+        await refreshEntitlement()
     }
 
-    private func checkEntitlement() async {
+    /// Reads the device's StoreKit transactions (no network needed), so the
+    /// app runs it first at launch, before any CloudKit work. A refund or
+    /// revocation downgrades here.
+    func refreshEntitlement() async {
         if isDemoMode { return }
-        guard let result = await Transaction.latest(for: Self.proProductID) else {
-            isPro = false
-            return
-        }
-        guard let transaction = try? result.payloadValue,
+        guard let result = await Transaction.latest(for: Self.proProductID),
+              let transaction = try? result.payloadValue,
               transaction.revocationDate == nil else {
-            isPro = false
+            setPro(false)
             return
         }
-        isPro = true
+        setPro(true)
+    }
+
+    private func setPro(_ value: Bool) {
+        isPro = value
+        UserDefaults.standard.set(value, forKey: PrefKey.lastKnownPro)
     }
 
     private func listenForTransactions() -> Task<Void, Never> {
@@ -116,7 +123,7 @@ final class StoreManager {
             for await result in Transaction.updates {
                 if let transaction = try? result.payloadValue {
                     await transaction.finish()
-                    await self?.checkEntitlement()
+                    await self?.refreshEntitlement()
                 }
             }
         }

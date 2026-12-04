@@ -27,37 +27,112 @@ struct HouseholdShareDiagnostic: Equatable {
     var copyText: String {
         "Error code: \(code)\n\(technicalDetails)"
     }
+
+    func copyToPasteboard() {
+        #if os(iOS)
+        UIPasteboard.general.string = copyText
+        #else
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(copyText, forType: .string)
+        #endif
+    }
 }
 
-/// Keeps the visible message short while producing a useful identifier for
-/// support. Schema errors name the rejected field; everything else receives
-/// a stable code derived from the diagnostic text.
-func householdShareDiagnostic(for error: Error) -> HouseholdShareDiagnostic {
+/// What the user was trying to do when a household CloudKit call failed;
+/// picks the plain-language message.
+enum HouseholdErrorContext {
+    case invite, openInvite, join, merge, remove
+
+    fileprivate var signInMessage: String {
+        switch self {
+        case .invite: "Sign in to iCloud to invite people."
+        case .openInvite, .join: "Sign in to iCloud to join this household."
+        case .merge: "Sign in to iCloud to bring chores over."
+        case .remove: "Sign in to iCloud to remove this household."
+        }
+    }
+
+    fileprivate var fallbackMessage: String {
+        switch self {
+        case .invite: "We couldn’t prepare the invite. Please try again later."
+        case .openInvite: "We couldn’t open this invitation. Open the link again to retry."
+        case .join: "We couldn’t join this household. Try again."
+        case .merge: "We couldn’t bring your chores over. Try again."
+        case .remove: "We couldn’t remove this household. Try again."
+        }
+    }
+}
+
+/// Keeps the visible message short and plain while producing a useful
+/// identifier for support; the raw error goes only into the details.
+/// Schema errors name the rejected field; everything else receives a stable
+/// code derived from the diagnostic text.
+func householdShareDiagnostic(for error: Error, context: HouseholdErrorContext = .invite) -> HouseholdShareDiagnostic {
     let details = error.localizedDescription
-    if let syncError = error as? CloudKitSyncError,
-       case .iCloudUnavailable = syncError {
-        return HouseholdShareDiagnostic(
-            message: "iCloud isn’t available. Check that you’re signed in and try again.",
-            code: "INV-ICLOUD",
-            technicalDetails: details
-        )
+    let syncError = error as? CloudKitSyncError
+    let cloudKitError = (error as? CKError) ?? syncError?.underlyingCKError
+
+    let message: String
+    switch (syncError, cloudKitError?.code) {
+    case (.iCloudUnavailable?, _), (_, .notAuthenticated?):
+        message = context.signInMessage
+    case (.invalidShareURL?, _), (.invalidShareContainer?, _):
+        message = details
+    case (_, .networkUnavailable?), (_, .networkFailure?), (_, .serviceUnavailable?),
+         (_, .requestRateLimited?), (_, .zoneBusy?):
+        message = "Couldn’t reach iCloud. Check your connection and try again."
+    case (_, .unknownItem?) where context == .openInvite || context == .join:
+        message = "This invitation is no longer valid. Ask for a new one."
+    default:
+        message = context.fallbackMessage
     }
 
     let code: String
-    if let field = rejectedCloudKitField(in: details) {
+    if case .iCloudUnavailable? = syncError {
+        code = "INV-ICLOUD"
+    } else if let field = rejectedCloudKitField(in: details) {
         let token = field.uppercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }
         code = "INV-SCHEMA-\(String(token.prefix(28)))"
-    } else if let cloudKitError = error as? CKError {
+    } else if let cloudKitError {
         code = "INV-CK-\(cloudKitError.code.rawValue)"
     } else {
         code = "INV-\(stableDiagnosticSuffix(for: details))"
     }
 
-    return HouseholdShareDiagnostic(
-        message: "We couldn’t prepare the invite. Please try again later.",
-        code: code,
-        technicalDetails: details
-    )
+    return HouseholdShareDiagnostic(message: message, code: code, technicalDetails: details)
+}
+
+/// A household error as the user sees it: the plain message, with the code
+/// and raw details behind a Details disclosure to copy for support.
+struct HouseholdErrorDetails: View {
+    let diagnostic: HouseholdShareDiagnostic
+    var font: Font = .caption
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(diagnostic.message, systemImage: "exclamationmark.triangle.fill")
+                .font(font)
+                .foregroundStyle(Theme.warningRed)
+                .fixedSize(horizontal: false, vertical: true)
+            DisclosureGroup("Details") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Error code: \(diagnostic.code)")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    Button {
+                        diagnostic.copyToPasteboard()
+                    } label: {
+                        Label("Copy error details", systemImage: "doc.on.doc")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .accessibilityIdentifier("household-copy-error")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .font(.caption)
+        }
+    }
 }
 
 private func rejectedCloudKitField(in details: String) -> String? {
@@ -98,15 +173,7 @@ final class HouseholdSharePresentation {
         return false
     }
 
-    var errorMessage: String? {
-        diagnostic?.message
-    }
-
-    var errorCode: String? {
-        diagnostic?.code
-    }
-
-    private var diagnostic: HouseholdShareDiagnostic? {
+    var diagnostic: HouseholdShareDiagnostic? {
         guard case .failed(let diagnostic) = phase else { return nil }
         return diagnostic
     }
@@ -146,16 +213,6 @@ final class HouseholdSharePresentation {
             )
             phase = .failed(diagnostic)
         }
-    }
-
-    func copyErrorDetails() {
-        guard let diagnostic else { return }
-        #if os(iOS)
-        UIPasteboard.general.string = diagnostic.copyText
-        #else
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(diagnostic.copyText, forType: .string)
-        #endif
     }
 
     func dismiss() {

@@ -81,7 +81,7 @@ final class DataStore {
 
     private(set) var pendingHouseholdInvitation: PendingHouseholdInvitation?
     private(set) var isJoiningHousehold = false
-    var invitationLinkError: String?
+    var invitationLinkError: HouseholdShareDiagnostic?
     enum CloudSyncProblem: Equatable {
         case iCloudUnavailable, unreachable, unsentChanges
 
@@ -2306,7 +2306,7 @@ final class DataStore {
             let metadata = try await ckSync.fetchShareMetadata(from: url)
             stageIncomingHouseholdShare(metadata)
         } catch {
-            invitationLinkError = "Couldn’t open this home invitation. \(error.localizedDescription) Open the link again to retry."
+            invitationLinkError = householdShareDiagnostic(for: error, context: .openInvite)
         }
     }
 
@@ -2314,7 +2314,11 @@ final class DataStore {
     /// workspace change happens before the recipient chooses an action.
     func stageIncomingHouseholdShare(_ metadata: CKShare.Metadata) {
         guard metadata.containerIdentifier == CloudConfig.containerID else {
-            invitationLinkError = "This invitation is for a different app."
+            invitationLinkError = HouseholdShareDiagnostic(
+                message: "This invitation is for a different app.",
+                code: "INV-OTHER-APP",
+                technicalDetails: "Container: \(metadata.containerIdentifier)"
+            )
             return
         }
         guard UserDefaults.standard.bool(forKey: PrefKey.hasCompletedOnboarding) else {
@@ -2324,7 +2328,11 @@ final class DataStore {
         let info = ckSync.shareInfo(from: metadata)
         if metadata.participantRole == .owner {
             guard let owned = householdIndex.households.first(where: { $0.ownerIsCurrentUser && $0.zoneName == info.zoneName }) else {
-                invitationLinkError = "This is an invitation to a home you own. Open it on the invited person’s device."
+                invitationLinkError = HouseholdShareDiagnostic(
+                    message: "This is an invitation to a home you own. Open it on the invited person’s device.",
+                    code: "INV-OWNER",
+                    technicalDetails: "Zone: \(info.zoneName)"
+                )
                 return
             }
             stageHouseholdInvitation(info: info, existingHouseholdID: owned.id) { info }
