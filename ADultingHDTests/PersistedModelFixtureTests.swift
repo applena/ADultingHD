@@ -1,0 +1,102 @@
+import XCTest
+@testable import ADultingHD
+
+/// Saved data must keep decoding as the models change. `Fixtures/v1` is the
+/// on-disk shape as of December 2026. Fixtures are append-only: a model
+/// change adds a new folder, it never edits an old file.
+final class PersistedModelFixtureTests: XCTestCase {
+    private let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }()
+
+    private func fixture(_ name: String, version: String = "v1") throws -> Data {
+        let bundle = Bundle(for: Self.self)
+        let url = try XCTUnwrap(
+            bundle.url(forResource: name, withExtension: "json", subdirectory: "Fixtures/\(version)")
+                ?? bundle.url(forResource: name, withExtension: "json"),
+            "Missing fixture \(version)/\(name).json"
+        )
+        return try Data(contentsOf: url)
+    }
+
+    // MARK: - Frozen fixtures
+
+    func testV1ProfileDecodes() throws {
+        let profile = try decoder.decode(UserProfile.self, from: fixture("profile"))
+        XCTAssertEqual(profile.name, "Taylor")
+        XCTAssertEqual(profile.totalXP, 340)
+        XCTAssertEqual(profile.avatarState.equipped(slot: .character), "cat")
+    }
+
+    func testV1CompletionsDecode() throws {
+        let completions = try decoder.decode([TaskCompletion].self, from: fixture("completions"))
+        XCTAssertEqual(completions.first?.totalXP, 19)
+        XCTAssertEqual(completions.first?.periodBonuses, ["daily": 25])
+    }
+
+    func testV1TasksDecode() throws {
+        let tasks = try decoder.decode([HouseholdTask].self, from: fixture("tasks"))
+        XCTAssertEqual(tasks.first?.name, "Wash dishes")
+        XCTAssertEqual(tasks.first?.frequency, .weekly)
+        XCTAssertEqual(tasks.first?.scheduledWeekdays, [2])
+    }
+
+    func testV1HouseholdIndexDecodes() throws {
+        let index = try decoder.decode(HouseholdIndex.self, from: fixture("households"))
+        XCTAssertEqual(index.households.first?.name, "Taylor's Home")
+        XCTAssertEqual(index.households.first?.members.first?.name, "Taylor")
+    }
+
+    func testV1SupplyStockDecodes() throws {
+        let stock = try decoder.decode([String: SupplyStock].self, from: fixture("supply_stock"))
+        XCTAssertEqual(stock["Dish soap"], .low)
+    }
+
+    // MARK: - Missing fields fall back to defaults
+
+    /// Removes each key that isn't identity and checks the rest still decodes.
+    private func assertDecodesWithoutEachKey<T: Decodable>(
+        _ type: T.Type, from data: Data, required: Set<String>,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for key in object.keys where !required.contains(key) {
+            var trimmed = object
+            trimmed.removeValue(forKey: key)
+            let json = try JSONSerialization.data(withJSONObject: trimmed)
+            XCTAssertNoThrow(try decoder.decode(type, from: json), "\(T.self) without \(key)", file: file, line: line)
+        }
+    }
+
+    func testProfileToleratesAnyMissingField() throws {
+        try assertDecodesWithoutEachKey(UserProfile.self, from: fixture("profile"), required: ["id"])
+        let minimal = try decoder.decode(UserProfile.self, from: Data(#"{"id":"11111111-1111-1111-1111-111111111111"}"#.utf8))
+        XCTAssertEqual(minimal.totalXP, 0)
+        XCTAssertTrue(minimal.avatarState.owns("person"))
+    }
+
+    func testCompletionToleratesAnyMissingField() throws {
+        let completions = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture("completions")) as? [[String: Any]])
+        let one = try JSONSerialization.data(withJSONObject: completions[0])
+        try assertDecodesWithoutEachKey(TaskCompletion.self, from: one, required: ["id", "taskId", "completedAt"])
+    }
+
+    func testAvatarStateToleratesMissingFields() throws {
+        let state = try decoder.decode(AvatarState.self, from: Data("{}".utf8))
+        XCTAssertEqual(state.equipped(slot: .character), "person")
+    }
+
+    // MARK: - Stored raw values
+
+    /// These strings are on disk and in CloudKit. Change the label in
+    /// `displayName`, never the raw value.
+    func testStoredRawValuesNeverChange() {
+        XCTAssertEqual(TaskFrequency.allCases.map(\.rawValue), [
+            "No Schedule", "Daily", "Twice Weekly", "Weekly", "Biweekly",
+            "Monthly", "Quarterly", "Semi-Annually", "Yearly",
+        ])
+        XCTAssertEqual(SupplyStock.allCases.map(\.rawValue), ["In Stock", "Low", "Out"])
+    }
+}

@@ -234,7 +234,7 @@ struct TaskListView: View {
                             HStack {
                                 VStack(alignment: .leading) {
                                     Text(task.name)
-                                    Text("\(task.room ?? "Around the house") · \(task.frequency.rawValue)")
+                                    Text("\(task.room ?? "Around the house") · \(task.frequency.displayName)")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -441,7 +441,7 @@ struct TaskRow: View {
         if task.isDoneOneTime, let done = task.lastCompleted {
             return "Done \(done.formatted(.relative(presentation: .named)))"
         }
-        return task.frequency.rawValue
+        return task.frequency.displayName
     }
 
     var body: some View {
@@ -588,7 +588,7 @@ struct TaskMetadataRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Label(frequency.rawValue, systemImage: frequency.icon)
+            Label(frequency.displayName, systemImage: frequency.icon)
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

@@ -121,7 +121,7 @@ struct StarterChorePickerView: View {
                         .foregroundStyle(Theme.cream)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Text("\(task.suggestedFrequency.rawValue) · \(task.estimatedMinutes) min")
+                    Text("\(task.suggestedFrequency.displayName) · \(task.estimatedMinutes) min")
                         .font(.subheadline)
                         .foregroundStyle(Theme.cream.opacity(0.62))
                 }
@@ -147,7 +147,7 @@ struct StarterChorePickerView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("onboarding-starter-chore-\(task.name)")
-        .accessibilityLabel("\(task.name), \(task.suggestedFrequency.rawValue), \(task.estimatedMinutes) minutes")
+        .accessibilityLabel("\(task.name), \(task.suggestedFrequency.displayName), \(task.estimatedMinutes) minutes")
         .accessibilityValue(selected ? "Selected" : "Not selected")
         .accessibilityHint(selected ? "Double tap to leave this chore out" : "Double tap to add this chore")
         .accessibilityAddTraits(selected ? .isSelected : [])

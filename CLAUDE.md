@@ -38,6 +38,12 @@ xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
 - Gamification: XP per task (difficulty-based), levels, streaks, achievements
 - A task name is the only required planning input. Room is an optional freeform string; schedule, scope/assignment, difficulty, checklist, and supplies are optional configuration. Catalog entries are editable templates, not a required hierarchy.
 
+## Changing Persisted Models
+
+- A new field on a saved type (`HouseholdTask`, `UserProfile`, `TaskCompletion`, `AvatarState`, `Household`) must be optional or have a default in its `init(from:)`. Only identity fields may be required.
+- Never rename a stored raw value (`TaskFrequency`, `SupplyStock`, …). Change `displayName` instead; `PersistedModelFixtureTests` pins the raw values.
+- When the on-disk shape changes, add a new `ADultingHDTests/Fixtures/vN/` folder. Never edit an existing fixture.
+
 ## iCloud Sync Pattern
 
 All files in `TaskStore` are dual-written: once to the local Documents directory (`~/Documents/ADultingHD/`), once to the iCloud ubiquity container (`iCloud.net.shadowpuppet.ADultingHD/Documents/ADultingHD/`). Loads prefer the newest valid copy, falling back when a newer copy is unreadable. Unreadable bytes are retained before a later save replaces them. On a fresh install, the first-launch bootstrap index is written locally only (marker file `.cloud-reconciliation-pending`) and the shared files (`households.json`, `profile.json`, `completions.json`) are not mirrored until iCloud's first metadata gather shows no remote index; a remote index always wins over an unmirrored bootstrap. Unit tests use isolated temporary directories with no system iCloud access.

@@ -43,6 +43,8 @@ enum TaskCategory: String, Codable, CaseIterable, Identifiable {
 
 // MARK: - Task Frequency
 
+/// Raw values are stored in tasks.json and CloudKit: never change them.
+/// UI text comes from `displayName`.
 enum TaskFrequency: String, Codable, CaseIterable, Identifiable {
     case unscheduled = "No Schedule"
     case daily = "Daily"
@@ -55,6 +57,20 @@ enum TaskFrequency: String, Codable, CaseIterable, Identifiable {
     case yearly = "Yearly"
 
     var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .unscheduled: "No Schedule"
+        case .daily: "Daily"
+        case .twiceWeekly: "Twice Weekly"
+        case .weekly: "Weekly"
+        case .biweekly: "Biweekly"
+        case .monthly: "Monthly"
+        case .quarterly: "Quarterly"
+        case .semiannually: "Semi-Annually"
+        case .yearly: "Yearly"
+        }
+    }
 
     var days: Int {
         switch self {
@@ -818,10 +834,20 @@ extension Array where Element == HouseholdTask {
     var totalXP: Int { reduce(0) { $0 + $1.xpReward } }
 }
 
+/// Raw values are stored in supply_stock.json: never change them. UI text
+/// comes from `displayName`.
 enum SupplyStock: String, Codable, CaseIterable {
     case inStock = "In Stock"
     case low = "Low"
     case out = "Out"
+
+    var displayName: String {
+        switch self {
+        case .inStock: "In Stock"
+        case .low: "Low"
+        case .out: "Out"
+        }
+    }
 
     var icon: String {
         switch self {
@@ -1009,3 +1035,46 @@ let allAchievements: [Achievement] = [
     Achievement(id: "xp_1000", name: "XP Collector", description: "Earn 1,000 total XP", icon: "bitcoinsign.circle", requirement: "1,000 total XP", flavorText: "A thousand points of clean.", targetValue: 1000),
     Achievement(id: "xp_10000", name: "XP Hoarder", description: "Earn 10,000 total XP", icon: "bitcoinsign.circle.fill", requirement: "10,000 total XP", flavorText: "Ten thousand XP. You're basically a chore wizard.", targetValue: 10000),
 ]
+
+// MARK: - Tolerant decoding
+//
+// Synthesized decoding fails on any missing key, and a profile that fails to
+// decode takes households.json with it. Only identity fields are required;
+// everything else falls back to its default. See "Changing persisted models"
+// in CLAUDE.md.
+
+extension TaskCompletion {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        taskId = try c.decode(UUID.self, forKey: .taskId)
+        completedAt = try c.decode(Date.self, forKey: .completedAt)
+        taskName = try c.decodeIfPresent(String.self, forKey: .taskName) ?? ""
+        xpEarned = try c.decodeIfPresent(Int.self, forKey: .xpEarned) ?? 0
+        streakBonus = try c.decodeIfPresent(Int.self, forKey: .streakBonus) ?? 0
+        notes = try c.decodeIfPresent(String.self, forKey: .notes)
+        profileId = try c.decodeIfPresent(UUID.self, forKey: .profileId)
+        householdId = try c.decodeIfPresent(UUID.self, forKey: .householdId)
+        periodBonuses = try c.decodeIfPresent([String: Int].self, forKey: .periodBonuses)
+        oneTimeDueDate = try c.decodeIfPresent(Date.self, forKey: .oneTimeDueDate)
+    }
+}
+
+extension UserProfile {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = UserProfile()
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? defaults.name
+        avatar = try c.decodeIfPresent(String.self, forKey: .avatar) ?? defaults.avatar
+        totalXP = try c.decodeIfPresent(Int.self, forKey: .totalXP) ?? 0
+        coins = try c.decodeIfPresent(Int.self, forKey: .coins) ?? 0
+        currentStreak = try c.decodeIfPresent(Int.self, forKey: .currentStreak) ?? 0
+        longestStreak = try c.decodeIfPresent(Int.self, forKey: .longestStreak) ?? 0
+        lastActiveDate = try c.decodeIfPresent(Date.self, forKey: .lastActiveDate)
+        unlockedAchievements = try c.decodeIfPresent([String].self, forKey: .unlockedAchievements) ?? []
+        totalTasksCompleted = try c.decodeIfPresent(Int.self, forKey: .totalTasksCompleted) ?? 0
+        joinDate = try c.decodeIfPresent(Date.self, forKey: .joinDate) ?? defaults.joinDate
+        avatarState = try c.decodeIfPresent(AvatarState.self, forKey: .avatarState) ?? defaults.avatarState
+    }
+}

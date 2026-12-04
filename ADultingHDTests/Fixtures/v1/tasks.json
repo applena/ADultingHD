@@ -1,0 +1,26 @@
+[
+  {
+    "category" : "Kitchen",
+    "checklist" : [
+
+    ],
+    "createdAt" : "2026-11-02T15:30:00Z",
+    "description" : "Sink and counters",
+    "difficulty" : 1,
+    "estimatedMinutes" : 15,
+    "frequency" : "Weekly",
+    "id" : "33333333-3333-3333-3333-333333333333",
+    "isActive" : true,
+    "isPersonal" : false,
+    "lastCompleted" : "2026-11-02T15:30:00Z",
+    "name" : "Wash dishes",
+    "room" : "Kitchen",
+    "scheduleFrequency" : "Weekly",
+    "scheduledWeekdays" : [
+      2
+    ],
+    "supplies" : [
+      "Dish soap"
+    ]
+  }
+]

@@ -281,9 +281,9 @@ struct ScheduleEditorSection: View {
             Picker("Schedule", selection: $selection.frequency) {
                 ForEach(TaskFrequency.allCases) { freq in
                     if showsFrequencyIcons {
-                        Label(freq.rawValue, systemImage: freq.icon).tag(freq)
+                        Label(freq.displayName, systemImage: freq.icon).tag(freq)
                     } else {
-                        Text(freq.rawValue).tag(freq)
+                        Text(freq.displayName).tag(freq)
                     }
                 }
             }
