@@ -2,8 +2,18 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".claude/**"
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".claude/**"
   workflow_dispatch:
     inputs:
       export_only:
@@ -17,8 +27,17 @@ permissions:
 jobs:
   test:
     runs-on: macos-26
-    name: Build & Test
+    name: Unit tests (${{ matrix.platform }})
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ios, macos]
+    # A newer push to the same PR supersedes this run. Pushes to main are
+    # never cancelled so every main commit is tested before it can deploy.
+    concurrency:
+      group: ci-${{ github.workflow }}-${{ github.ref }}-${{ matrix.platform }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +56,9 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Run iOS unit tests
+      - name: Pick an iPhone simulator
+        if: matrix.platform == 'ios'
+        id: sim
         run: |
           set -euo pipefail
 
@@ -68,11 +89,23 @@ jobs:
             exit 1
           fi
 
-          xcodebuild test \
+          echo "device_id=$device_id" >> "$GITHUB_OUTPUT"
+
+      - name: Build iOS tests (simulator boots meanwhile)
+        if: matrix.platform == 'ios'
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          device_id="${{ steps.sim.outputs.device_id }}"
+          # Boot in the background within this step so it overlaps with
+          # compilation, then wait for it before the step ends.
+          xcrun simctl boot "$device_id" &
+          boot_pid=$!
+          xcodebuild build-for-testing \
             -project ADultingHD.xcodeproj \
             -scheme ADultingHD_iOS \
             -only-testing:ADultingHDTests_iOS \
-            -destination "platform=iOS Simulator,id=$device_id" \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.device_id }}" \
             -configuration Debug \
             -derivedDataPath build-ios \
             CODE_SIGNING_ALLOWED=NO \
@@ -80,8 +113,26 @@ jobs:
             -skipPackagePluginValidation \
             -skipMacroValidation \
             | xcbeautify
+          wait "$boot_pid" || true
+          xcrun simctl bootstatus "$device_id" -b
+
+      - name: Run iOS unit tests
+        if: matrix.platform == 'ios'
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          xcodebuild test-without-building \
+            -project ADultingHD.xcodeproj \
+            -scheme ADultingHD_iOS \
+            -only-testing:ADultingHDTests_iOS \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.device_id }}" \
+            -configuration Debug \
+            -derivedDataPath build-ios \
+            | xcbeautify
 
       - name: Run macOS unit tests
+        if: matrix.platform == 'macos'
+        timeout-minutes: 20
         run: |
           set -euo pipefail
 
@@ -197,4 +248,4 @@ jobs:
 
       - name: Deploy iOS and macOS to TestFlight
         if: steps.current_head.outputs.deploy == 'true'
-        run: ./deploy.sh --all --skip-tests --no-bump ${{ env.EXPORT_ONLY == 'true' && '--export-only' || '' }}
+        run: ./deploy.sh --all --skip-tests ${{ env.EXPORT_ONLY == 'true' && '--export-only' || '' }}

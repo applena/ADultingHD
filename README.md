@@ -33,7 +33,10 @@ tracking, and cross-device household sharing via iCloud.
 ## Build
 
 This project uses [XcodeGen](https://github.com/yonaskolb/XcodeGen).
-`project.yml` is source of truth; don't hand-edit the `.xcodeproj`.
+`project.yml` is source of truth. The generated `ADultingHD.xcodeproj` is not
+in Git, so there is nothing for Xcode to open until you run `xcodegen generate`
+(`brew install xcodegen`; CI pins XcodeGen 2.46.0 in
+`.github/actions/setup-xcodegen`).
 
 ```bash
 # Regenerate Xcode project from project.yml
@@ -52,25 +55,29 @@ xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
 
 ## Deploy to TestFlight
 
+Merging to `main` ships both platforms: CI runs the unit tests and then
+`./deploy.sh --all --skip-tests`. Use `deploy.sh` directly only for a manual
+upload from an up-to-date `main` or for an `--export-only` signing check.
+
 ```bash
 ./deploy.sh              # iOS only (default)
 ./deploy.sh --macos      # macOS only
 ./deploy.sh --all        # both
 ./deploy.sh --skip-tests # skip unit tests before archive
-./deploy.sh --no-bump    # use the next remote build without changing Git
 ./deploy.sh --all --export-only  # archive, sign, and verify without uploading
 ```
 
-`deploy.sh` checks App Store Connect for the highest uploaded build number,
-increments from the newer of that value and `project.yml`, runs the iOS unit-test
+The build number comes only from App Store Connect: `deploy.sh` takes the
+highest uploaded build (or `project.yml`'s, if higher), adds one, and passes it
+to `xcodebuild` on the command line. Git never records it, and the script never
+modifies, commits, or pushes a tracked file. It then runs the iOS unit-test
 target, and archives. UI tests remain available through the `ADultingHD_iOS`
 scheme for explicit UI validation. The script then seeds each platform's
 archive with a production entitlements dict (necessary because the API key is
 Upload-scope only — see [`docs/cloudkit-sharing.md`](docs/cloudkit-sharing.md)),
-exports and verifies every selected platform, then uploads via altool and
-commits the build bump. Uploads run only from `main`; `--export-only` can
-validate signing from any branch. `--no-bump` is the CI path: the selected
-build number is passed to Xcode without editing or committing generated files.
+exports and verifies every selected platform, then uploads via altool. Uploads
+run only from `main`; `--export-only` can validate signing from any branch.
+`--no-bump` is still accepted and does nothing.
 
 Requires a `.env` file at the repo root with:
 
@@ -83,10 +90,14 @@ TEAM_ID=TYQ32QCF6K
 
 ### GitHub Actions
 
-Pull requests and pushes to `main` run the iOS and macOS unit-test targets. Once
-both pass, a current-head `main` push is serialized with any other deployment and
-uploaded to both the iOS and macOS TestFlight trains. A superseded push is skipped so an older
-queued workflow cannot deploy after newer code.
+Pull requests and pushes to `main` run the iOS and macOS unit-test targets as
+two parallel jobs (the iOS job boots its simulator while it compiles). A newer
+push to a PR cancels the older run; pushes that only touch Markdown, `docs/`,
+`LICENSE`, or `.claude/` run nothing. Once both test jobs pass, a current-head
+`main` push is serialized with any other deployment and uploaded to both the
+iOS and macOS TestFlight trains; the two platforms' Apple processing waits run
+concurrently. A superseded push is skipped so an older queued workflow cannot
+deploy after newer code, and an in-flight deploy is never cancelled.
 
 The deployment job requires these GitHub Actions secrets:
 
