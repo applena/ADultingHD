@@ -214,7 +214,7 @@ private struct ShopItemCard: View {
                 } else if levelLocked {
                     Text("Lvl \(item.unlockLevel)")
                         .font(.caption2)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Theme.streakOrange)
                 } else if item.cost == 0 {
                     Text("Free")
                         .font(.caption2.bold())

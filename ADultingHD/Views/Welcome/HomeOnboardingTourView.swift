@@ -11,6 +11,9 @@ struct HomeOnboardingTourView: View {
     let onboardingPosition: Int
     let onboardingTotal: Int
     let onComplete: () -> Void
+    /// Replayed from Settings: a read-only walkthrough with a Close button
+    /// and no onboarding progress.
+    var isReplay = false
 
     private enum TourStep: Int, CaseIterable {
         case add
@@ -85,22 +88,26 @@ struct HomeOnboardingTourView: View {
     private var tourHeader: some View {
         VStack(spacing: 10) {
             HStack {
-                Button("Skip tour", action: onComplete)
+                Button(isReplay ? "Close" : "Skip tour", action: onComplete)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.sky)
                     .accessibilityIdentifier("onboarding-tour-skip")
 
                 Spacer()
 
-                Text("\(onboardingPosition) of \(onboardingTotal)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.cream.opacity(0.65))
+                if !isReplay {
+                    Text("\(onboardingPosition) of \(onboardingTotal)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.cream.opacity(0.65))
+                }
             }
 
-            ProgressView(value: Double(onboardingPosition), total: Double(onboardingTotal))
-                .tint(Theme.sky)
-                .accessibilityLabel("Onboarding progress")
-                .accessibilityValue("\(onboardingPosition) of \(onboardingTotal)")
+            if !isReplay {
+                ProgressView(value: Double(onboardingPosition), total: Double(onboardingTotal))
+                    .tint(Theme.sky)
+                    .accessibilityLabel("Onboarding progress")
+                    .accessibilityValue("\(onboardingPosition) of \(onboardingTotal)")
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 12)

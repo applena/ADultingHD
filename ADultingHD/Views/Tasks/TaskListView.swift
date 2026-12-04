@@ -586,7 +586,7 @@ struct FilterChip: View {
             }
             .padding(.horizontal, 10)
             .frame(minHeight: 44)
-            .background(isSelected ? Theme.accent : Color.secondary.opacity(0.12), in: Capsule())
+            .background(isSelected ? Theme.accentFill : Color.secondary.opacity(0.12), in: Capsule())
             .foregroundStyle(isSelected ? .white : .primary)
         }
         .buttonStyle(.plain)

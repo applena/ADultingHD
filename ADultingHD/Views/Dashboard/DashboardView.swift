@@ -154,7 +154,7 @@ struct DashboardView: View {
                 .foregroundStyle(Theme.cream)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.successGreen.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
+                .background(Theme.onTwilightSuccess.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
         } else if dataStore.householdProfiles.count > 1 {
             Label("\(dataStore.householdProfiles.count) people in this household", systemImage: "person.2.fill")
                 .font(.subheadline)
@@ -184,7 +184,7 @@ struct DashboardView: View {
                 .font(.subheadline.weight(.bold))
         }
         .padding(14)
-        .background(Theme.adventureBlue.opacity(0.72), in: RoundedRectangle(cornerRadius: 16))
+        .background(Theme.twilightSurface, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private var availableRooms: [String] {
@@ -222,7 +222,7 @@ struct DashboardView: View {
                 .padding(.horizontal, 11)
                 .padding(.vertical, 8)
                 .foregroundStyle(selected ? Theme.adventureBlue : Theme.cream.opacity(0.86))
-                .background(selected ? Theme.cream : Theme.adventureBlue.opacity(0.72), in: Capsule())
+                .background(selected ? Theme.cream : Theme.twilightSurface, in: Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -231,12 +231,10 @@ struct DashboardView: View {
     private var homeQuestList: some View {
         if dataStore.tasks.isEmpty {
             emptyTasksContent
-                .padding(14)
-                .background(Theme.adventureBlue.opacity(0.72), in: RoundedRectangle(cornerRadius: 14))
+                .twilightPanel()
         } else if filteredDueTasks.isEmpty {
             caughtUpContent
-                .padding(14)
-                .background(Theme.adventureBlue.opacity(0.72), in: RoundedRectangle(cornerRadius: 14))
+                .twilightPanel()
         } else {
             VStack(spacing: 9) {
                 ForEach(filteredDueTasks.prefix(10)) { task in
@@ -278,8 +276,8 @@ struct DashboardView: View {
             subtitle: subtitle,
             icon: hasDueTasks ? "clock.badge.exclamationmark.fill" : "checkmark.seal.fill",
             color: !hasDueTasks
-                ? Theme.successGreen
-                : (hasOverdueTasks ? Theme.overdueRed : Theme.streakOrange)
+                ? Theme.onTwilightSuccess
+                : (hasOverdueTasks ? Theme.coral : Theme.hearthGold)
         )
         .accessibilityIdentifier("home-root-header")
     }
@@ -290,7 +288,7 @@ struct DashboardView: View {
         HStack(spacing: 10) {
             Image(systemName: "lightbulb.fill")
                 .font(.title3)
-                .foregroundStyle(Theme.xpGold)
+                .foregroundStyle(Theme.hearthGold)
 
             Text(currentTip)
                 .font(.caption)
@@ -298,8 +296,7 @@ struct DashboardView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(12)
-        .background(Theme.adventureBlue.opacity(0.72), in: RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
+        .twilightPanel(padding: 12, cornerRadius: Theme.chipCornerRadius)
     }
 
     // MARK: - Stats Row
@@ -310,13 +307,13 @@ struct DashboardView: View {
                 title: "Streak",
                 value: "\(dataStore.profile.currentStreak)d",
                 icon: "flame.fill",
-                color: dataStore.profile.currentStreak > 0 ? Theme.streakOrange : .secondary
+                color: dataStore.profile.currentStreak > 0 ? Theme.hearthGold : .secondary
             )
             StatCard(
                 title: "XP Today",
                 value: "+\(dataStore.todayXP)",
                 icon: "star.fill",
-                color: Theme.xpGold
+                color: Theme.hearthGold
             )
         }
     }
@@ -333,7 +330,7 @@ struct DashboardView: View {
                     Spacer()
                     NavigationLink("See all", destination: TaskListView())
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.onTwilightAccent)
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -397,7 +394,7 @@ struct DashboardView: View {
                 if overdueCount > 0 {
                     Text("\(overdueCount) overdue")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.overdueRed)
+                        .foregroundStyle(Theme.coral)
                 }
                 if !dueTasks.isEmpty {
                     Text("\(dueTasks.count)")
@@ -422,7 +419,7 @@ struct DashboardView: View {
                 }
             }
         }
-        .card()
+        .twilightCard()
     }
 
     private var emptyTasksContent: some View {
@@ -446,7 +443,7 @@ struct DashboardView: View {
             } label: {
                 Label("Create a custom task", systemImage: "plus")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.onTwilightAccent)
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.plain)
@@ -457,7 +454,7 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 4) {
             Label("Nothing due right now", systemImage: "sparkles")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.successGreen)
+                .foregroundStyle(Theme.onTwilightSuccess)
             Text("Browse the catalog or check supplies while you wait for the next task.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -467,7 +464,7 @@ struct DashboardView: View {
             } label: {
                 Text("Explore more quests")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.onTwilightAccent)
                     .frame(minHeight: 44, alignment: .leading)
             }
         }
@@ -484,7 +481,7 @@ struct DashboardView: View {
             HStack {
                 Label("Completed Tasks", systemImage: "checkmark.seal.fill")
                     .font(.headline)
-                    .foregroundStyle(Theme.successGreen)
+                    .foregroundStyle(Theme.onTwilightSuccess)
                 Spacer()
                 if !completions.isEmpty {
                     Text("\(completions.count)")
@@ -504,12 +501,7 @@ struct DashboardView: View {
                 }
             }
         }
-        .padding(Theme.cardPadding)
-        .background(Theme.adventureBlue.opacity(0.72), in: RoundedRectangle(cornerRadius: Theme.cornerRadius))
-        .overlay {
-            RoundedRectangle(cornerRadius: Theme.cornerRadius)
-                .strokeBorder(Theme.cream.opacity(0.08))
-        }
+        .twilightCard()
     }
 
     // MARK: - Seasonal Suggestions
@@ -532,7 +524,7 @@ struct DashboardView: View {
                         } label: {
                             Text("Hide")
                                 .font(.caption)
-                                .foregroundStyle(Theme.accent)
+                                .foregroundStyle(Theme.onTwilightAccent)
                         }
                         .buttonStyle(.plain)
                     }
@@ -557,14 +549,14 @@ struct DashboardView: View {
                                 Task { await dataStore.addCustomTask(suggestion.toTask()) }
                             } label: {
                                 Image(systemName: "plus.circle.fill")
-                                    .foregroundStyle(Theme.accent)
+                                    .foregroundStyle(Theme.onTwilightAccent)
                             }
                             .buttonStyle(.plain)
                         }
                         .padding(.vertical, 2)
                     }
                 }
-                .card()
+                .twilightCard()
             }
         }
     }
@@ -609,7 +601,7 @@ private struct HomeQuestRow: View {
             } label: {
                 Image(systemName: "checkmark.circle")
                     .font(.title3)
-                    .foregroundStyle(Theme.successGreen)
+                    .foregroundStyle(Theme.onTwilightSuccess)
                     .frame(width: 36, height: 36)
             }
             .buttonStyle(.plain)
@@ -680,7 +672,7 @@ struct DueTaskRow: View {
                         if status.isOverdue {
                             Text("\(status.daysOverdue)d overdue")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(Theme.overdueRed)
+                                .foregroundStyle(Theme.coral)
                         } else {
                             Text("\(task.estimatedMinutes)m")
                                 .font(.caption)
@@ -688,7 +680,7 @@ struct DueTaskRow: View {
                         }
                         Text("+\(task.xpReward) XP")
                             .font(.caption.bold())
-                            .foregroundStyle(Theme.xpGold)
+                            .foregroundStyle(Theme.hearthGold)
                     }
                 }
             }
@@ -709,7 +701,7 @@ struct DueTaskRow: View {
             } label: {
                 Image(systemName: "checkmark.circle")
                     .font(.title3)
-                    .foregroundStyle(Theme.successGreen)
+                    .foregroundStyle(Theme.onTwilightSuccess)
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
@@ -735,7 +727,7 @@ struct CompletedTaskRow: View {
                 HStack(spacing: 6) {
                     Text("+\(completion.totalXP) XP")
                         .font(.caption.bold())
-                        .foregroundStyle(Theme.xpGold)
+                        .foregroundStyle(Theme.hearthGold)
                     Text(completion.completedAt, style: .time)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -752,7 +744,7 @@ struct CompletedTaskRow: View {
                 } label: {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.title3)
-                        .foregroundStyle(Theme.successGreen)
+                        .foregroundStyle(Theme.onTwilightSuccess)
                         .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
@@ -760,7 +752,7 @@ struct CompletedTaskRow: View {
                 .accessibilityIdentifier("undo-completion-\(completion.id)")
             } else {
                 Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Theme.successGreen)
+                    .foregroundStyle(Theme.onTwilightSuccess)
                     .frame(width: 44, height: 44)
                     .accessibilityLabel("Completed")
             }
@@ -796,7 +788,7 @@ struct CompleteTaskSheet: View {
                             Text("+\(task.xpReward) XP")
                                 .font(.subheadline.bold())
                         }
-                        .foregroundStyle(Theme.xpGold)
+                        .foregroundStyle(Theme.hearthGold)
                     }
 
                     if !task.description.isEmpty {
@@ -886,7 +878,7 @@ struct CompleteTaskSheet: View {
                     HStack(spacing: 10) {
                         Image(systemName: checked ? "checkmark.circle.fill" : "circle")
                             .font(.title3)
-                            .foregroundStyle(checked ? Theme.successGreen : .secondary)
+                            .foregroundStyle(checked ? Theme.onTwilightSuccess : .secondary)
                         Text(step.text)
                             .font(.subheadline)
                             .strikethrough(checked, color: .secondary)

@@ -219,6 +219,34 @@ final class DataStoreTests: XCTestCase {
         XCTAssertNil(dataStore.tasks.last?.nextOccurrence())
     }
 
+    func testSeedOnboardingTasksIntoExistingHouseholdOnlyAdds() async throws {
+        let dataStore = DataStore()
+        let existing = makeTask(frequency: .weekly)
+        var duplicate = makeTask(frequency: .weekly)
+        duplicate.name = "  \(taskCatalog[0].name.uppercased()) "
+        dataStore.tasks = [existing, duplicate]
+
+        await dataStore.seedOnboardingTasks(recommendedTasks: [taskCatalog[0], taskCatalog[1]])
+
+        XCTAssertEqual(dataStore.tasks.count, 3)
+        XCTAssertEqual(Array(dataStore.tasks.prefix(2)).map(\.id), [existing.id, duplicate.id])
+        XCTAssertEqual(dataStore.tasks.last?.name, taskCatalog[1].name)
+    }
+
+    func testExistingUserDataBlocksBootstrapRename() {
+        let dataStore = DataStore()
+        XCTAssertFalse(dataStore.hasExistingUserData)
+        XCTAssertTrue(dataStore.activeHouseholdIsUntouchedBootstrap)
+
+        dataStore.tasks = [makeTask(frequency: .weekly)]
+        XCTAssertTrue(dataStore.hasExistingUserData)
+        XCTAssertFalse(dataStore.activeHouseholdIsUntouchedBootstrap)
+
+        dataStore.tasks = []
+        dataStore.profile.totalXP = 10
+        XCTAssertTrue(dataStore.hasExistingUserData)
+    }
+
     func testCompletingUnscheduledTaskRecordsProgressWithoutMakingItDue() async throws {
         let dataStore = DataStore()
         let task = try XCTUnwrap(makeOnboardingCustomTask(named: "Call the landlord"))

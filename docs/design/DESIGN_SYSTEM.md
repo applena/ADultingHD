@@ -47,6 +47,25 @@ not included in the open-source release. See
 | `sky` | `#70A7E8` | Information and bathroom/clean-water cues |
 | `plum` | `#765BC6` | Level progression and rare achievements |
 
+The palette values above are fills and decoration. Text and icons use the
+semantic tokens below, which have light and dark variants that reach WCAG AA
+(4.5:1) on the system background:
+
+| Token | Light | Dark | Use |
+| --- | --- | --- | --- |
+| `accent` | `adventureBlue` | `#8CBDF5` | Links, secondary actions, selected icons |
+| `accentFill` | `adventureBlue` | `adventureBlue` | Fill behind white text |
+| `successGreen` | `leafGreen` | `#78CC8C` | Complete/success foregrounds |
+| `successFill` | `leafGreen` | `leafGreen` | Fill behind white text |
+| `xpGold` / `streakOrange` | `#9E5900` | `hearthGold` | XP and streak text |
+| `warningRed` | `#C23333` | `coral` | Errors, overdue |
+
+The navy Home screen ("twilight" surface) is dark in both modes, so content on
+it uses fixed tokens instead of the adaptive ones: `twilightSurface`
+(`adventureBlue` at 72%), `onTwilightPrimary` (`cream`), `onTwilightAccent`
+(`#9EC9FA`), `onTwilightSuccess` (`#85DB99`), plus `hearthGold` and `coral`.
+Cards there use `.twilightCard()` instead of `.card()`.
+
 All semantic colors need light and dark variants with WCAG-compliant text
 contrast. Status must also use shape, icon, and label; color alone is never the
 only signal.

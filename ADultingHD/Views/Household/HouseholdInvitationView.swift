@@ -32,7 +32,7 @@ struct HouseholdInvitationView: View {
                     if let errorMessage {
                         Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                             .font(.subheadline)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(Theme.warningRed)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("household-invitation-error")
                     }

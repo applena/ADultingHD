@@ -53,7 +53,7 @@ struct NameClashSheet: View {
                     if isDuplicate {
                         Label("That name is already taken in this household", systemImage: "exclamationmark.circle.fill")
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(Theme.warningRed)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -81,7 +81,7 @@ struct NameClashSheet: View {
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
-                            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 12))
+                            .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 12))
                             .foregroundStyle(.white)
                             .opacity(canSave ? 1.0 : 0.5)
                     }

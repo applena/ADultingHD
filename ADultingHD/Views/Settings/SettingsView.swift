@@ -31,6 +31,13 @@ struct SettingsView: View {
 
     private static let feedbackEmail = "adultinghd@shadowpuppet.net"
     private static let privacyURL = URL(string: "https://adultinghd.shadowpuppet.net/privacy.html")!
+    private static var notificationSettingsURL: URL? {
+        #if os(iOS)
+        URL(string: UIApplication.openNotificationSettingsURLString)
+        #else
+        URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+        #endif
+    }
     private static let termsURL = URL(string: "https://adultinghd.shadowpuppet.net/terms.html")!
 
     enum SettingsTab: String, CaseIterable, Identifiable {
@@ -155,7 +162,7 @@ struct SettingsView: View {
         #endif
         #if os(iOS)
         .fullScreenCover(isPresented: $showWelcomeTour) {
-            WelcomeView(onComplete: { showWelcomeTour = false })
+            welcomeTourReplay
         }
         .sheet(isPresented: $showingMailComposer) {
             MailComposer(
@@ -174,7 +181,7 @@ struct SettingsView: View {
         }
         #else
         .sheet(isPresented: $showWelcomeTour) {
-            WelcomeView(onComplete: { showWelcomeTour = false })
+            welcomeTourReplay
                 .frame(minWidth: 520, minHeight: 640)
         }
         #endif
@@ -188,7 +195,11 @@ struct SettingsView: View {
                 if notificationManager.isAuthorized {
                     @Bindable var nm = notificationManager
                     Toggle("Daily Reminder", isOn: $nm.dailyReminderEnabled)
-                    if notificationManager.dailyReminderEnabled {
+                    Toggle("Task Due Alerts", isOn: $nm.taskDueAlertsEnabled)
+                    Text("A separate alert for each chore on the day it's due")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if notificationManager.reminderTimeIsUsed {
                         DatePicker("Reminder Time", selection: timeBinding(hour: \.reminderHour, minute: \.reminderMinute), displayedComponents: .hourAndMinute)
                     }
                     Toggle("Streak Protection", isOn: $nm.streakReminderEnabled)
@@ -202,6 +213,16 @@ struct SettingsView: View {
                     Text("Get notified when household members complete tasks or move up the leaderboard")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                } else if notificationManager.isDenied {
+                    Label("Notifications are turned off for ADultingHD", systemImage: "bell.slash")
+                    Text("To get reminders, allow notifications for ADultingHD in Settings.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let url = Self.notificationSettingsURL {
+                        Link(destination: url) {
+                            Label("Open Notification Settings", systemImage: "gear")
+                        }
+                    }
                 } else {
                     Button {
                         Task { await notificationManager.requestAuthorization() }
@@ -481,7 +502,7 @@ struct SettingsView: View {
                     if let importOutcome {
                         Label(importOutcome.message, systemImage: importOutcome.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                             .font(.caption)
-                            .foregroundStyle(importOutcome.isSuccess ? .green : .red)
+                            .foregroundStyle(importOutcome.isSuccess ? Theme.successGreen : Theme.warningRed)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
@@ -494,11 +515,23 @@ struct SettingsView: View {
                     showResetConfirm = true
                 } label: {
                     Label("Reset All Data", systemImage: "trash")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Theme.warningRed)
                 }
             }
         }
         .formStyle(.grouped)
+    }
+
+    /// Read-only replay: no rename, seeding, sharing, or leaving.
+    private var welcomeTourReplay: some View {
+        HomeOnboardingTourView(
+            playerName: dataStore.profile.name,
+            tasks: dataStore.activeTasks,
+            onboardingPosition: 1,
+            onboardingTotal: 1,
+            onComplete: { showWelcomeTour = false },
+            isReplay: true
+        )
     }
 
     // MARK: - Helpers

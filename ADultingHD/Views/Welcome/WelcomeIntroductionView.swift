@@ -135,6 +135,7 @@ struct WelcomeIntroductionView: View {
     @State private var sharePresentation = HouseholdSharePresentation()
     @State private var selectedStarterTaskNames: Set<String> = []
     @State private var visibleStarterTaskCount = 5
+    @State private var confirmLeaveJoinedHousehold = false
     @State private var starterLocationSnapshot: Set<HomeLocation> = []
     @AppStorage(PrefKey.onboardingPlayerName) private var playerName = ""
 
@@ -188,6 +189,19 @@ struct WelcomeIntroductionView: View {
                 .accessibilityHidden(!isActive)
         }
         .onAppear(perform: prepareDefaults)
+        .onChange(of: dataStore.hasExistingUserData, initial: true) { _, _ in
+            skipSetupForReturningUser()
+        }
+        .confirmationDialog(
+            "Leave \(joiningHouseholdName)?",
+            isPresented: $confirmLeaveJoinedHousehold,
+            titleVisibility: .visible
+        ) {
+            Button("Leave and Create My Own", role: .destructive) { leaveJoinedHousehold() }
+            Button("Stay", role: .cancel) {}
+        } message: {
+            Text("You'll stop seeing this household's chores on this device. You can be invited again later.")
+        }
         .onChange(of: dataStore.pendingOnboardingShare?.id) { _, shareID in
             mergeSourceID = nil
             if shareID != nil {
@@ -410,7 +424,7 @@ struct WelcomeIntroductionView: View {
             if let joinError {
                 Label(joinError, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Theme.warningRed)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 Label(
@@ -476,7 +490,7 @@ struct WelcomeIntroductionView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Theme.warningRed)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if let errorCode = sharePresentation.errorCode {
@@ -687,13 +701,18 @@ struct WelcomeIntroductionView: View {
             return
         }
         let activeHouseholdID = dataStore.activeHouseholdId
+        // Only the empty household created at first launch takes the
+        // player's name; an existing, shared, or populated one keeps its own.
+        let shouldNameHousehold = dataStore.activeHouseholdIsUntouchedBootstrap
         isSaving = true
         joinError = nil
         Task { @MainActor in
             await dataStore.renameActiveProfile(to: name)
             // The owner's display name is also the home name used in later
             // invites. The selected spaces remain temporary task filters.
-            await dataStore.renameHousehold(activeHouseholdID, to: name)
+            if shouldNameHousehold {
+                await dataStore.renameHousehold(activeHouseholdID, to: name)
+            }
             isSaving = false
             advance()
         }
@@ -739,15 +758,32 @@ struct WelcomeIntroductionView: View {
             dataStore.declinePendingOnboardingShare()
             resetToCreatingFlow()
         case .joined:
-            isSaving = true
-            Task { @MainActor in
-                await dataStore.leaveJoinedHouseholdForOnboarding()
-                isSaving = false
-                resetToCreatingFlow()
-            }
+            confirmLeaveJoinedHousehold = true
         case .creating:
             break
         }
+    }
+
+    private func leaveJoinedHousehold() {
+        guard !isSaving, case .joined = flow.route else { return }
+        isSaving = true
+        Task { @MainActor in
+            await dataStore.leaveJoinedHouseholdForOnboarding()
+            isSaving = false
+            resetToCreatingFlow()
+        }
+    }
+
+    /// A returning user (reinstall, new device, or data that synced down
+    /// while this screen is up) goes straight to the app instead of through
+    /// first-run setup, which would otherwise rename and add to their data.
+    /// Only checked before the user has started the flow, so the flow's own
+    /// changes (starter chores) never cut it short.
+    private func skipSetupForReturningUser() {
+        guard dataStore.hasExistingUserData,
+              !flow.canGoBack, !isSaving,
+              dataStore.pendingOnboardingShare == nil else { return }
+        onComplete()
     }
 
     private func resetToCreatingFlow() {

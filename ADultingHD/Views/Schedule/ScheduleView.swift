@@ -214,7 +214,7 @@ struct ScheduleView: View {
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(Theme.streakOrange, in: RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
+                        .background(Theme.xpFill, in: RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
                         .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
@@ -345,7 +345,7 @@ struct ScheduleView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Theme.accent, in: Capsule())
+                        .background(Theme.accentFill, in: Capsule())
                 }
                 Spacer()
                 Text("\(tasks.count) tasks")

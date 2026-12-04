@@ -136,7 +136,7 @@ struct ProUpgradeView: View {
             if let message = storeManager.failureMessage {
                 Text(message)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Theme.warningRed)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -175,7 +175,7 @@ struct ProPromptCard: View {
                     .foregroundStyle(Theme.xpGold)
             }
             .padding(12)
-            .background(Theme.xpGold.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.cornerRadius))
+            .background(Theme.xpFill.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.cornerRadius))
         }
         .buttonStyle(.plain)
         .sheet(isPresented: $showUpgrade) {

@@ -148,6 +148,10 @@ final class DataStore {
 
     func configure(notificationManager: NotificationManager) {
         self.notificationManager = notificationManager
+        notificationManager.onTaskDueAlertsEnabled = { [weak self, weak notificationManager] in
+            guard let self, let notificationManager else { return }
+            for task in self.activeTasks { notificationManager.scheduleTaskReminder(for: task) }
+        }
     }
 
     // MARK: - Derived State
@@ -346,8 +350,15 @@ final class DataStore {
             }
             loadedIndex = savedIndex
         } else if householdIndex.households.isEmpty {
-            loadedIndex = makeFreshDefaultIndex()
-            await store.saveHouseholdIndex(loadedIndex)
+            // A fresh install may see iCloud placeholders before the user's
+            // synced index downloads. Wait briefly for it rather than writing
+            // a bootstrap that could replace it.
+            if await store.cloudMayHoldUndownloadedIndex(), let synced = await waitForSyncedHouseholdIndex() {
+                loadedIndex = synced
+            } else {
+                loadedIndex = makeFreshDefaultIndex()
+                await store.saveBootstrapHouseholdIndex(loadedIndex)
+            }
         } else {
             loadedIndex = householdIndex
         }
@@ -956,14 +967,17 @@ final class DataStore {
         }
     }
 
+    /// Adds the chosen starter tasks to the active household. Never removes
+    /// or replaces anything: names already present (case- and
+    /// whitespace-insensitive) are skipped.
     private func seedOnboardingTasksWhileSerialized(
         recommendedTasks: [CatalogTask],
         customTasks: [HouseholdTask]
     ) async {
-        var names = Set<String>()
+        var names = Set(tasks.map { normalizedName($0.name) })
         let today = Calendar.current.startOfDay(for: Date())
         let catalogTasks = recommendedTasks.compactMap { catalogTask -> HouseholdTask? in
-            let key = catalogTask.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let key = normalizedName(catalogTask.name)
             guard !key.isEmpty, names.insert(key).inserted else { return nil }
             var task = catalogTask.toHouseholdTask()
             // The home screen is the final onboarding destination, so make
@@ -973,16 +987,16 @@ final class DataStore {
             return task
         }
         let additionalTasks = customTasks.compactMap { customTask -> HouseholdTask? in
-            let key = customTask.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let key = normalizedName(customTask.name)
             guard !key.isEmpty, names.insert(key).inserted else { return nil }
             return normalizePersonalAssignment(customTask.withDefaultSchedule())
         }
         let selectedTasks = catalogTasks + additionalTasks
         guard !selectedTasks.isEmpty else { return }
 
-        tasks = selectedTasks
+        tasks.append(contentsOf: selectedTasks)
         registerPersonalTaskOwnership(for: selectedTasks, householdID: activeHouseholdId)
-        for task in tasks { syncReminder(for: task) }
+        for task in selectedTasks { syncReminder(for: task) }
         await persistActiveTasksWhileSerialized()
     }
 
@@ -1347,6 +1361,20 @@ final class DataStore {
         await resumeHouseholdSharing()
     }
 
+    /// The user already has data here (a returning user, a reinstall, or
+    /// data that synced down), so first-run setup must not run.
+    var hasExistingUserData: Bool {
+        !tasks.isEmpty || !completions.isEmpty || profile.totalXP > 0
+    }
+
+    /// The active household is still the untouched one created at first
+    /// launch: owned, unshared, alone, and empty. Only such a household may be
+    /// renamed by onboarding.
+    var activeHouseholdIsUntouchedBootstrap: Bool {
+        let household = activeHousehold
+        return !household.isShared && household.members.count <= 1 && !hasExistingUserData
+    }
+
     func renameActiveProfile(to newName: String) async {
         let expectedHouseholdID = activeHouseholdId
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
@@ -1366,14 +1394,14 @@ final class DataStore {
     }
 
     private func household(_ household: Household, hasMemberNamed candidate: String, excluding profileID: UUID) -> Bool {
-        let normalizedCandidate = normalizedProfileName(candidate)
+        let normalizedCandidate = normalizedName(candidate)
         guard !normalizedCandidate.isEmpty else { return false }
         return household.members.contains { member in
-            member.id != profileID && normalizedProfileName(member.name) == normalizedCandidate
+            member.id != profileID && normalizedName(member.name) == normalizedCandidate
         }
     }
 
-    private func normalizedProfileName(_ name: String) -> String {
+    private func normalizedName(_ name: String) -> String {
         name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
@@ -1811,8 +1839,23 @@ final class DataStore {
     }
 
     /// Start listening for remote iCloud and CloudKit changes. Safe to call once.
+    /// Polls for a downloading household index for up to `timeout`.
+    private func waitForSyncedHouseholdIndex(timeout: Duration = .seconds(8)) async -> HouseholdIndex? {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(400))
+            if let index = await store.loadHouseholdIndex() { return index }
+        }
+        logger.info("☁️ Synced household index did not arrive in time; starting with a local bootstrap")
+        return nil
+    }
+
     func startSyncObserver() {
         guard syncObserverTokens.isEmpty else { return }
+
+        observe(.iCloudInitialGatherDidFinish, into: &syncObserverTokens) { [weak self] in
+            await self?.store.finishCloudReconciliationIfRemoteEmpty()
+        }
 
         observe(.dataDidSync, into: &syncObserverTokens) { [weak self] in
             await self?.load()
@@ -2278,7 +2321,7 @@ final class DataStore {
         pendingNameClash = nil
         let household = activeHousehold
         guard !household.ownerIsCurrentUser,
-              !normalizedProfileName(profile.name).isEmpty,
+              !normalizedName(profile.name).isEmpty,
               self.household(household, hasMemberNamed: profile.name, excluding: profile.id) else { return }
         let others = household.members.filter { $0.id != profile.id }
         pendingNameClash = NameClash(
@@ -2296,7 +2339,7 @@ final class DataStore {
             let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, let clash = pendingNameClash else { return }
             guard !clash.existingNames.contains(where: {
-                normalizedProfileName($0) == normalizedProfileName(trimmed)
+                normalizedName($0) == normalizedName(trimmed)
             }), !isProfileNameTakenInActiveHousehold(trimmed) else { return }
             profile.name = trimmed
             await saveCurrentWorkspaceWhileSerialized()
