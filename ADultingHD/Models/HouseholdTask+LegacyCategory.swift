@@ -26,3 +26,44 @@ extension HouseholdTask {
     /// `category` field. A custom or missing room projects to `General`.
     var category: TaskCategory { TaskCategory.legacyFallback(for: room) }
 }
+
+// MARK: - Task Category
+
+enum TaskCategory: String, Codable, CaseIterable, Identifiable {
+    case kitchen = "Kitchen"
+    case bathroom = "Bathroom"
+    case bedroom = "Bedroom"
+    case livingRoom = "Living Room"
+    case laundry = "Laundry"
+    case outdoor = "Outdoor"
+    case garage = "Garage"
+    case office = "Office"
+    case general = "General"
+
+    var id: String { rawValue }
+
+    /// Maps the fixed legacy category vocabulary onto the new freeform room
+    /// field. `General` represented "no meaningful room" in older records,
+    /// so it migrates to `nil` instead of becoming a user-visible room.
+    var roomValue: String? { self == .general ? nil : rawValue }
+
+    static func legacyFallback(for room: String?) -> TaskCategory {
+        guard let room = HouseholdTask.normalizedRoom(room) else { return .general }
+        let identity = HouseholdTask.roomIdentity(room)
+        return allCases.first { HouseholdTask.roomIdentity($0.rawValue) == identity } ?? .general
+    }
+
+    var icon: String {
+        switch self {
+        case .kitchen: "fork.knife"
+        case .bathroom: "shower"
+        case .bedroom: "bed.double"
+        case .livingRoom: "sofa"
+        case .laundry: "washer"
+        case .outdoor: "leaf"
+        case .garage: "car"
+        case .office: "desktopcomputer"
+        case .general: "house"
+        }
+    }
+}

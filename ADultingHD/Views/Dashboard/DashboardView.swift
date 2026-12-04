@@ -413,7 +413,7 @@ struct DashboardView: View {
 
     private var seasonalSuggestions: [SeasonalSuggestion] {
         let existingNames = Set(dataStore.tasks.map(\.name))
-        return currentSeasonSuggestions().filter { !existingNames.contains($0.name) }
+        return Season.current.suggestions.filter { !existingNames.contains($0.name) }
     }
 
     private var seasonalSection: some View {

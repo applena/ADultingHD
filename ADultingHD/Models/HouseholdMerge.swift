@@ -41,8 +41,7 @@ struct HouseholdMerge {
 /// independently on two devices before those households were merged.
 enum TaskDuplicates {
     static func key(for task: HouseholdTask) -> String {
-        let name = task.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        let name = task.name.nameKey
         let room = HouseholdTask.roomIdentity(task.room) ?? ""
         return "\(task.isPersonal)|\(room)|\(name)"
     }

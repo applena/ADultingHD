@@ -286,7 +286,7 @@ final class DataStoreTests: XCTestCase {
         )
 
         XCTAssertEqual(dataStore.tasks.map(\.name), [taskCatalog[0].name, "Polish the moon"])
-        XCTAssertTrue(dataStore.tasks[0].isDue)
+        XCTAssertTrue(dataStore.tasks[0].isDue(on: Date()))
         XCTAssertEqual(
             dataStore.tasks[0].scheduledOverrideDate.map { Calendar.current.isDateInToday($0) },
             true
@@ -524,7 +524,7 @@ final class DataStoreTests: XCTestCase {
         await dataStore.uncompleteTask(completion)
 
         XCTAssertEqual(dataStore.tasks.first?.scheduledOverrideDate, dueDate)
-        XCTAssertTrue(dataStore.tasks.first?.isDue == true)
+        XCTAssertTrue(dataStore.tasks.first?.isDue(on: Date()) == true)
     }
 
     func testUndoRecurringCompletionPreservesOneTimeDateAddedLater() async throws {

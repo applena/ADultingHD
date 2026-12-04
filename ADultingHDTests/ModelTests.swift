@@ -50,7 +50,7 @@ final class ModelTests: XCTestCase {
             id: UUID(), name: "Test", description: "", room: "Kitchen",
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
-        XCTAssertTrue(task.isDue)
+        XCTAssertTrue(task.isDue(on: Date()))
     }
 
     func testIsDueWhenRecentlyCompleted() {
@@ -59,7 +59,7 @@ final class ModelTests: XCTestCase {
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         task.lastCompleted = Date()
-        XCTAssertFalse(task.isDue)
+        XCTAssertFalse(task.isDue(on: Date()))
     }
 
     func testIsDueWhenOverdue() {
@@ -68,7 +68,7 @@ final class ModelTests: XCTestCase {
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         task.lastCompleted = Calendar.current.date(byAdding: .day, value: -10, to: Date())
-        XCTAssertTrue(task.isDue)
+        XCTAssertTrue(task.isDue(on: Date()))
         XCTAssertTrue(task.isOverdue(on: Date()))
     }
 
@@ -77,7 +77,7 @@ final class ModelTests: XCTestCase {
             id: UUID(), name: "Test", description: "", room: "Kitchen",
             frequency: .daily, estimatedMinutes: 5, difficulty: .easy, supplies: [], isActive: false
         )
-        XCTAssertFalse(task.isDue)
+        XCTAssertFalse(task.isDue(on: Date()))
         XCTAssertFalse(task.isOverdue(on: Date()))
     }
 
