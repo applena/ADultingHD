@@ -31,9 +31,9 @@ struct CreateHouseholdButton: View {
 
     var body: some View {
         Button {
-            if storeManager.isPro { showCreateSheet = true } else { showProUpgrade = true }
+            if storeManager.unlocks(.households) { showCreateSheet = true } else { showProUpgrade = true }
         } label: {
-            if storeManager.isPro {
+            if storeManager.unlocks(.households) {
                 Label(title, systemImage: systemImage)
             } else {
                 Label("\(title) (Pro)", systemImage: "crown.fill")

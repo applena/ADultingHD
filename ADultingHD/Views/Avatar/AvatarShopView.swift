@@ -38,8 +38,8 @@ struct AvatarShopView: View {
                 coinBalance
                 familyPicker
                 itemsGrid
-                if !storeManager.isPro {
-                    ProPromptCard(title: "Full Avatar Shop", icon: "paintpalette.fill")
+                if !storeManager.unlocks(.heroAvatars) {
+                    ProPromptCard(feature: .heroAvatars)
                 }
             }
             .padding()
@@ -66,8 +66,8 @@ struct AvatarShopView: View {
             VStack(alignment: .leading, spacing: Theme.sectionSpacing) {
                 familyPicker
                 itemsGrid
-                if !storeManager.isPro {
-                    ProPromptCard(title: "Full Avatar Shop", icon: "paintpalette.fill")
+                if !storeManager.unlocks(.heroAvatars) {
+                    ProPromptCard(feature: .heroAvatars)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -149,7 +149,9 @@ private struct ShopItemCard: View {
     private var equipped: Bool { profile.avatarState.equipped(slot: .character) == item.id }
     private var canAfford: Bool { profile.coins >= item.cost }
     private var levelLocked: Bool { profile.level < item.unlockLevel }
-    private var proLocked: Bool { !storeManager.isPro && item.cost > 0 && !owned }
+    /// Free players can buy the animals; heroes need Pro.
+    private var proLocked: Bool { !storeManager.unlocks(.heroAvatars) && item.tier == .hero && !owned }
+    @State private var confirmingPurchase = false
 
     var body: some View {
         Button { handleTap() } label: {
@@ -227,6 +229,11 @@ private struct ShopItemCard: View {
                             .font(.caption2.bold())
                     }
                     .foregroundStyle(canAfford ? Theme.xpGold : .secondary)
+                    if !canAfford {
+                        Text("Need \(item.cost - profile.coins) more")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .frame(maxWidth: .infinity)
@@ -242,6 +249,21 @@ private struct ShopItemCard: View {
         }
         .buttonStyle(.plain)
         .disabled((levelLocked && !owned) || proLocked)
+        .confirmationDialog(
+            "Buy \(item.name) for \(item.cost) coins?",
+            isPresented: $confirmingPurchase,
+            titleVisibility: .visible
+        ) {
+            Button("Buy \(item.name)") {
+                Task {
+                    await dataStore.purchaseAvatarItem(item)
+                    FeedbackManager.achievementUnlocked()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("You'll have \(profile.coins - item.cost) coins left.")
+        }
     }
 
     private func handleTap() {
@@ -249,11 +271,10 @@ private struct ShopItemCard: View {
             if !equipped {
                 Task { await dataStore.equipAvatarItem(item) }
             }
+        } else if item.cost == 0 {
+            Task { await dataStore.purchaseAvatarItem(item) }
         } else if canAfford && !levelLocked {
-            Task {
-                await dataStore.purchaseAvatarItem(item)
-                FeedbackManager.achievementUnlocked()
-            }
+            confirmingPurchase = true
         }
     }
 }

@@ -308,6 +308,13 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
     /// normal occurrence: it becomes overdue via carry-forward once the
     /// moved-to day passes, same as `Recurrence`'s existing semantics.
     var scheduledOverrideDate: Date? = nil
+    /// The built-in template this task was added from ("catalog:<name>" or
+    /// "seasonal:<name>"), kept through renames. Local only, like
+    /// `createdAt`: it is not in the CloudKit schema.
+    var templateID: String? = nil
+    /// Profile id of whoever added the task on this device. Local only, so
+    /// a housemate's tasks arrive without it.
+    var createdBy: UUID? = nil
 
     /// Compatibility projection for older UI/data code and the CloudKit
     /// fallback field. New code should display/group by `room`; a custom or
@@ -614,6 +621,8 @@ extension HouseholdTask {
         case checklist
         case scheduledOverrideDate
         case scheduledOverrideDay
+        case templateID
+        case createdBy
     }
 
     /// Decode older task files that predate optional schedule, assignment,
@@ -659,6 +668,8 @@ extension HouseholdTask {
             scheduledOverrideDate = try container.decodeIfPresent(Date.self, forKey: .scheduledOverrideDate)
                 .map { CalendarDay.normalized($0) }
         }
+        templateID = try container.decodeIfPresent(String.self, forKey: .templateID)
+        createdBy = try container.decodeIfPresent(UUID.self, forKey: .createdBy)
     }
 
 
@@ -698,6 +709,8 @@ extension HouseholdTask {
             try container.encode(CalendarDay.string(for: scheduledOverrideDate), forKey: .scheduledOverrideDay)
             try container.encode(CalendarDay.normalized(scheduledOverrideDate), forKey: .scheduledOverrideDate)
         }
+        try container.encodeIfPresent(templateID, forKey: .templateID)
+        try container.encodeIfPresent(createdBy, forKey: .createdBy)
     }
 }
 

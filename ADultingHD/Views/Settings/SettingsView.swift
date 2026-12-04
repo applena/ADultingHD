@@ -283,7 +283,7 @@ struct SettingsView: View {
 
             dataSection
 
-            if storeManager.isPro {
+            if storeManager.unlocks(.seasonal) {
                 Section("Task Management") {
                     Toggle("Seasonal Task Suggestions", isOn: $showSeasonalSection)
                     Text("Show a dashboard card suggesting tasks for the current season.")
@@ -298,7 +298,7 @@ struct SettingsView: View {
     /// Backup, restore, and reset live together in one place.
     private var dataSection: some View {
         Section("Data") {
-            if storeManager.isPro {
+            if storeManager.unlocks(.backup) {
                 Button { exportData() } label: {
                     Label(isExporting ? "Preparing Backup…" : "Export Backup", systemImage: "square.and.arrow.up")
                 }
@@ -391,6 +391,12 @@ struct SettingsView: View {
                         Task { await storeManager.restorePurchases() }
                     } label: {
                         Label("Restore Purchase", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(storeManager.isPurchasing)
+                    if let message = storeManager.purchaseState.message {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(storeManager.purchaseState.isError ? Theme.warningRed : .secondary)
                     }
                 }
 

@@ -905,18 +905,34 @@ final class DataStore {
     }
 
     private func addCustomTaskWhileSerialized(_ task: HouseholdTask) async {
-        let normalizedTask = normalizePersonalAssignment(task.withDefaultSchedule())
+        var normalizedTask = normalizePersonalAssignment(task.withDefaultSchedule())
+        normalizedTask.createdBy = normalizedTask.createdBy ?? profile.id
         tasks.append(normalizedTask)
         registerPersonalTaskOwnership(for: normalizedTask, householdID: activeHouseholdId)
         syncReminder(for: normalizedTask)
         await persistActiveTasksWhileSerialized()
     }
 
-    /// Tasks that don't match a built-in catalog entry by name — counted
-    /// against the free-tier custom-task limit.
+    /// Custom tasks this user added, counted against the free-tier limit.
     var customTaskCount: Int {
-        let catalogNames = Set(taskCatalog.map { $0.name.lowercased() })
-        return tasks.filter { !catalogNames.contains($0.name.lowercased()) }.count
+        Self.customTaskCount(
+            tasks, by: profile.id, inOwnHousehold: activeHousehold.ownerIsCurrentUser
+        )
+    }
+
+    private static let templateNames = Set(
+        taskCatalog.map { $0.name.lowercased() } + seasonalSuggestions.map { $0.name.lowercased() }
+    )
+
+    /// Tasks added from a built-in or seasonal template never count, nor do
+    /// a housemate's. Older tasks that predate `createdBy` fall back to a
+    /// name check, and only in a household this user owns.
+    static func customTaskCount(_ tasks: [HouseholdTask], by profileID: UUID, inOwnHousehold: Bool) -> Int {
+        tasks.filter { task in
+            if task.templateID != nil { return false }
+            if let creator = task.createdBy { return creator == profileID }
+            return inOwnHousehold && !templateNames.contains(task.name.lowercased())
+        }.count
     }
 
     func deleteTask(_ task: HouseholdTask) async {
@@ -1062,7 +1078,9 @@ final class DataStore {
         let additionalTasks = customTasks.compactMap { customTask -> HouseholdTask? in
             let key = normalizedName(customTask.name)
             guard !key.isEmpty, names.insert(key).inserted else { return nil }
-            return normalizePersonalAssignment(customTask.withDefaultSchedule())
+            var task = normalizePersonalAssignment(customTask.withDefaultSchedule())
+            task.createdBy = profile.id
+            return task
         }
         let selectedTasks = catalogTasks + additionalTasks
         guard !selectedTasks.isEmpty else { return }
@@ -2023,6 +2041,8 @@ final class DataStore {
             if cloudTask.lastCompleted == nil, localTask.lastCompleted == nil {
                 merged.createdAt = localTask.createdAt
             }
+            merged.templateID = localTask.templateID
+            merged.createdBy = localTask.createdBy
             let completedElsewhere = (merged.lastCompleted ?? .distantPast) > (localTask.lastCompleted ?? .distantPast)
             if !completedElsewhere {
                 merged.scheduledOverrideDate = localTask.scheduledOverrideDate

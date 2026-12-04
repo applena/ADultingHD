@@ -357,7 +357,7 @@ struct ShoppingListView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            if !shoppingList.isEmpty && storeManager.isPro {
+            if !shoppingList.isEmpty && storeManager.unlocks(.shoppingList) {
                 ToolbarItem(placement: .primaryAction) {
                     ShareLink(item: Self.shareText(for: shoppingList))
                 }

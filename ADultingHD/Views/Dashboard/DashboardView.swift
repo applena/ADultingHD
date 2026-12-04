@@ -2,28 +2,42 @@ import SwiftUI
 
 // MARK: - Tips
 
-private let gameTips: [String] = [
-    "Clear all your due tasks in a day to earn a 25 XP bonus!",
-    "Complete every active task in a week for a 75 XP consistency bonus.",
-    "Hit every task in a month and you'll earn a massive 150 XP bonus.",
-    "Keep your streak alive! Each day adds up to +50 bonus XP per task.",
-    "When completing a task, expand the description to see exactly what's involved.",
-    "Add notes when you complete a task to track what you did.",
-    "Tap the frequency on any task to change how often it's due.",
-    "Coins are earned alongside XP — spend them in the Avatar Shop!",
-    "Unlock new characters, hats, and accessories as you level up.",
-    "Complete 5 tasks in one day to unlock the \"Productive Day\" achievement.",
-    "Your streak resets if you skip a day — don't break the chain!",
-    "Higher-difficulty tasks earn more XP. Challenge yourself!",
-    "Less-frequent tasks (monthly, quarterly) earn extra XP per completion.",
-    "Browse the All Tasks tab to discover new tasks to add to your list.",
-    "You can create your own custom tasks from the All Tasks tab.",
-    "Check the Supplies view to track what cleaning products you need.",
-    "Longer tasks earn a time bonus — every 10 minutes adds +2 XP.",
-    "Reach level 5 to unlock the Panda and the Crown in the shop!",
-    "Completing a task early (before it's due) can unlock the Early Bird achievement.",
-    "Turn on Seasonal Tasks in Settings to get suggestions for the current season!",
-]
+/// A daily tip. Each names something the player can actually find:
+/// `proOnly` tips are hidden from free players, `freeOnly` from Pro.
+struct GameTip {
+    let text: String
+    var proOnly = false
+    var freeOnly = false
+
+    static let all: [GameTip] = [
+        GameTip(text: "Clear all your due tasks in a day to earn a 25 XP bonus!"),
+        GameTip(text: "Complete every active task in a week for a 75 XP consistency bonus."),
+        GameTip(text: "Hit every task in a month and you'll earn a 150 XP bonus."),
+        GameTip(text: "Keep your streak alive! Each streak day adds bonus XP per task, up to +50."),
+        GameTip(text: "When completing a task, expand the description to see exactly what's involved."),
+        GameTip(text: "Add notes when you complete a task to track what you did."),
+        GameTip(text: "Tap the frequency on any task to change how often it's due."),
+        GameTip(text: "Coins are earned alongside XP. Spend them on new animals in the Avatar Shop!"),
+        GameTip(text: "Reach level 5 to unlock the Panda in the Avatar Shop."),
+        GameTip(text: "Hero avatars like Chef Cat unlock with Pro.", freeOnly: true),
+        GameTip(text: "Hero avatars unlock as you level up. Check the Avatar Shop!", proOnly: true),
+        GameTip(text: "Complete 5 tasks in one day to unlock the \"Productive Day\" achievement."),
+        GameTip(text: "Your streak resets if you skip a day. Don't break the chain!"),
+        GameTip(text: "Higher-difficulty tasks earn more XP. Challenge yourself!"),
+        GameTip(text: "Less-frequent tasks (monthly, quarterly) earn extra XP per completion."),
+        GameTip(text: "Open Tasks → Add Task to browse ideas for your list."),
+        GameTip(text: "You can create your own tasks from Tasks → Add Task."),
+        GameTip(text: "Check Supplies in the Tasks tab to track what cleaning products you need."),
+        GameTip(text: "Longer tasks earn a time bonus: every 10 minutes adds +2 XP."),
+        GameTip(text: "Complete a scheduled task before it's due to unlock the Early Bird achievement."),
+        GameTip(text: "Turn on Seasonal Task Suggestions in Settings for ideas for the current season!", proOnly: true),
+    ]
+
+    /// The tips this player can act on.
+    static func available(isPro: Bool) -> [GameTip] {
+        all.filter { isPro ? !$0.freeOnly : !$0.proOnly }
+    }
+}
 
 struct DashboardView: View {
     @Environment(DataStore.self) private var dataStore
@@ -37,7 +51,7 @@ struct DashboardView: View {
     @State private var showOnlyMine = false
     private static let collapsedDueCount = 10
 
-    private var seasonalSectionVisible: Bool { storeManager.isPro && showSeasonalSection }
+    private var seasonalSectionVisible: Bool { storeManager.unlocks(.seasonal) && showSeasonalSection }
 
     private var greeting: String {
         let hour = Calendar.current.component(.hour, from: Date())
@@ -62,7 +76,8 @@ struct DashboardView: View {
 
     private var currentTip: String {
         let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 0
-        return gameTips[day % gameTips.count]
+        let tips = GameTip.available(isPro: storeManager.isPro)
+        return tips[day % tips.count].text
     }
 
     var body: some View {

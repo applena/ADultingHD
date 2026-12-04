@@ -11,7 +11,7 @@ struct ProfileView: View {
     private var totalCount: Int { allAchievements.count }
 
     private var visibleAchievements: [Achievement] {
-        if storeManager.isPro { return allAchievements }
+        if storeManager.unlocks(.achievements) { return allAchievements }
         return allAchievements.filter { StoreManager.freeAchievementIDs.contains($0.id) }
     }
 
@@ -199,8 +199,8 @@ struct ProfileView: View {
                 }
             }
 
-            if !storeManager.isPro {
-                ProPromptCard(title: "All 18 Achievements", icon: "medal.fill")
+            if !storeManager.unlocks(.achievements) {
+                ProPromptCard(feature: .achievements)
             }
         }
         .card()

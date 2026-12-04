@@ -4,18 +4,6 @@ struct ProUpgradeView: View {
     @Environment(StoreManager.self) private var storeManager
     @Environment(\.dismiss) private var dismiss
 
-    private let features: [(icon: String, title: String, detail: String)] = [
-        ("house.lodge.fill", "More Households", "Keep separate chore lists for a second home, office, or cabin"),
-        ("chart.bar.fill", "Advanced Analytics", "XP charts, completion trends, category breakdown, streak calendar"),
-        ("medal.fill", "All 18 Achievements", "Unlock the complete achievement collection"),
-        ("paintpalette.fill", "Full Avatar Shop", "38 items: characters, hats, glasses, accessories, backgrounds"),
-        ("plus.circle.fill", "Unlimited Custom Tasks", "Create as many custom tasks as you want"),
-        ("flame.fill", "Streak & Consistency Bonuses", "Earn bonus XP for daily, weekly, and monthly consistency"),
-        ("leaf.fill", "Seasonal Suggestions", "Seasonal task recommendations throughout the year"),
-        ("list.clipboard.fill", "Shopping List Export", "Share your supply shopping list"),
-        ("square.and.arrow.up", "Data Export & Import", "Backup and restore your progress"),
-    ]
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -31,6 +19,20 @@ struct ProUpgradeView: View {
                 }
             }
         }
+        .task {
+            if storeManager.proProduct == nil, !storeManager.isLoadingProducts {
+                await storeManager.loadProducts()
+            }
+        }
+        .onChange(of: storeManager.purchaseState) { _, state in
+            // Confirm briefly, then close: the paywall has nothing left to sell.
+            guard state == .purchased || state == .restored else { return }
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                dismiss()
+            }
+        }
+        .onDisappear { storeManager.clearPurchaseOutcome() }
     }
 
     // MARK: - Header
@@ -61,7 +63,7 @@ struct ProUpgradeView: View {
 
     private var featureList: some View {
         VStack(spacing: 0) {
-            ForEach(Array(features.enumerated()), id: \.element.title) { index, feature in
+            ForEach(Array(ProFeature.allCases.enumerated()), id: \.element) { index, feature in
                 HStack(spacing: 14) {
                     Image(systemName: feature.icon)
                         .font(.title3)
@@ -83,7 +85,7 @@ struct ProUpgradeView: View {
                 .padding(.vertical, 10)
                 .padding(.horizontal)
 
-                if index < features.count - 1 {
+                if index < ProFeature.allCases.count - 1 {
                     Divider().padding(.leading, 56)
                 }
             }
@@ -96,71 +98,87 @@ struct ProUpgradeView: View {
 
     private var purchaseSection: some View {
         VStack(spacing: 12) {
-            Button {
-                Task { await storeManager.purchase() }
-            } label: {
-                Group {
-                    if storeManager.isPurchasing {
-                        ProgressView()
-                            .tint(.white)
-                    } else if let product = storeManager.proProduct {
-                        Text("Unlock Pro \u{2014} \(product.displayPrice)")
-                            .font(.headline)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Text("Unlock Pro \u{2014} $9.99")
-                            .font(.headline)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+            if storeManager.isPro {
+                Label("You're Pro. Thank you!", systemImage: "checkmark.seal.fill")
+                    .font(.headline)
+                    .foregroundStyle(Theme.successGreen)
+            } else if storeManager.productsUnavailable {
+                VStack(spacing: 8) {
+                    Text("Couldn't reach the App Store.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Button("Retry") { Task { await storeManager.loadProducts() } }
+                        .buttonStyle(.bordered)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .padding(.horizontal, 12)
-                .background(Theme.levelPurple, in: RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
-                .foregroundStyle(.white)
+            } else {
+                buyButton
             }
-            .buttonStyle(.plain)
-            .disabled(storeManager.proProduct == nil || storeManager.isPurchasing)
 
-            Button {
-                Task { await storeManager.restorePurchases() }
-            } label: {
-                Text("Restore Purchase")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.accent)
+            if !storeManager.isPro {
+                Button {
+                    Task { await storeManager.restorePurchases() }
+                } label: {
+                    Text("Restore Purchase")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
+                .disabled(storeManager.isPurchasing)
             }
-            .buttonStyle(.plain)
 
-            if let message = storeManager.failureMessage {
+            if let message = storeManager.purchaseState.message {
                 Text(message)
                     .font(.caption)
-                    .foregroundStyle(Theme.warningRed)
+                    .foregroundStyle(storeManager.purchaseState.isError ? Theme.warningRed : .secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("pro-purchase-status")
             }
         }
         .padding(.horizontal)
         .padding(.bottom, 20)
+    }
+
+    private var buyButton: some View {
+        Button {
+            Task { await storeManager.purchase() }
+        } label: {
+            Group {
+                if storeManager.isPurchasing || storeManager.proProduct == nil {
+                    ProgressView()
+                        .tint(.white)
+                } else if let product = storeManager.proProduct {
+                    Text("Unlock Pro \u{2014} \(product.displayPrice)")
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .padding(.horizontal, 12)
+            .background(Theme.levelPurple, in: RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
+            .foregroundStyle(.white)
+        }
+        .buttonStyle(.plain)
+        .disabled(storeManager.proProduct == nil || storeManager.isPurchasing)
     }
 }
 
 // MARK: - Inline Pro Prompt
 
 struct ProPromptCard: View {
-    let title: String
-    let icon: String
+    let feature: ProFeature
     @State private var showUpgrade = false
 
     var body: some View {
         Button { showUpgrade = true } label: {
             HStack(spacing: 10) {
-                Image(systemName: icon)
+                Image(systemName: feature.icon)
                     .font(.title3)
                     .foregroundStyle(Theme.xpGold)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
+                    Text(feature.title)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
