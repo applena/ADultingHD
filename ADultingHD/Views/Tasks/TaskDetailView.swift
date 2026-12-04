@@ -160,9 +160,9 @@ struct TaskDetailView: View {
     private func frequencyDisplay(for task: HouseholdTask) -> String {
         if let summary = task.scheduleSummary {
             if task.frequency == .unscheduled { return "One time · \(summary)" }
-            return "\(task.frequency.rawValue) · \(summary)"
+            return "\(task.frequency.displayName) · \(summary)"
         }
-        return task.frequency.rawValue
+        return task.frequency.displayName
     }
 
     private func assigneeDisplay(for task: HouseholdTask) -> String {

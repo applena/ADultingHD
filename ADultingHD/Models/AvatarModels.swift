@@ -71,6 +71,17 @@ struct AvatarState: Codable {
     }
 }
 
+extension AvatarState {
+    /// Missing keys fall back to the starting avatar, so a new field can't
+    /// make a saved profile undecodable.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = AvatarState()
+        ownedItemIds = try c.decodeIfPresent(Set<String>.self, forKey: .ownedItemIds) ?? defaults.ownedItemIds
+        equippedItemIds = try c.decodeIfPresent([AvatarSlot: String].self, forKey: .equippedItemIds) ?? defaults.equippedItemIds
+    }
+}
+
 // MARK: - Shop Catalog
 
 /// Family display order, derived from `avatarShopItems` declaration order so a

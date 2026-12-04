@@ -243,7 +243,7 @@ struct SupplyRow: View {
                     Text(task.name)
                         .font(.subheadline)
                     Spacer()
-                    Text(task.frequency.rawValue)
+                    Text(task.frequency.displayName)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -278,14 +278,14 @@ struct SupplyRow: View {
         Menu {
             Picker("Stock", selection: Binding(get: { stock }, set: { setStock($0) })) {
                 ForEach(SupplyStock.allCases, id: \.self) { option in
-                    Label(option.rawValue, systemImage: option.icon).tag(option)
+                    Label(option.displayName, systemImage: option.icon).tag(option)
                 }
             }
             .pickerStyle(.inline)
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: stock.icon)
-                Text(stock.rawValue)
+                Text(stock.displayName)
                 Image(systemName: "chevron.up.chevron.down")
                     .imageScale(.small)
             }
@@ -299,7 +299,7 @@ struct SupplyRow: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel("\(supply) stock")
-        .accessibilityValue(stock.rawValue)
+        .accessibilityValue(stock.displayName)
         .accessibilityHint("Changes whether this supply is in stock, low, or out")
     }
 

@@ -1,0 +1,25 @@
+{
+  "avatar" : "person.crop.circle.fill",
+  "avatarState" : {
+    "equippedItemIds" : [
+      "Character",
+      "cat"
+    ],
+    "ownedItemIds" : [
+      "person",
+      "cat"
+    ]
+  },
+  "coins" : 120,
+  "currentStreak" : 3,
+  "id" : "11111111-1111-1111-1111-111111111111",
+  "joinDate" : "2026-11-02T15:30:00Z",
+  "lastActiveDate" : "2026-11-02T15:30:00Z",
+  "longestStreak" : 9,
+  "name" : "Taylor",
+  "totalTasksCompleted" : 12,
+  "totalXP" : 340,
+  "unlockedAchievements" : [
+    "first_task"
+  ]
+}
