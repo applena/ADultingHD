@@ -2,10 +2,13 @@
 set -euo pipefail
 
 # ADultingHD - Local TestFlight Deploy
-# Usage: ./deploy.sh [--skip-tests] [--no-bump] [--export-only] [--macos] [--ios] [--all]
+# Usage: ./deploy.sh [--skip-tests] [--export-only] [--macos] [--ios] [--all]
 # Default (no platform flag): iOS only
-# --no-bump: use the next App Store Connect build number without changing Git
-# --export-only: archive, sign, and verify, but do not upload (implies --no-bump)
+# Build number: always max(App Store Connect, project.yml) + 1, passed to
+#   xcodebuild on the command line. This script never modifies, commits, or
+#   pushes any tracked file. A push to main already deploys via CI.
+# --no-bump: accepted as a no-op for backwards compatibility
+# --export-only: archive, sign, and verify, but do not upload
 # --macos: macOS only
 # --all: both iOS and macOS
 
@@ -126,15 +129,14 @@ TEST_DERIVED_DATA="$BUILD_DIR/test"
 
 # Parse flags
 SKIP_TESTS=false
-NO_BUMP=false
 EXPORT_ONLY=false
 BUILD_IOS=false
 BUILD_MACOS=false
 for arg in "$@"; do
     case "$arg" in
         --skip-tests) SKIP_TESTS=true ;;
-        --no-bump) NO_BUMP=true ;;
-        --export-only) EXPORT_ONLY=true; NO_BUMP=true ;;
+        --no-bump) ;; # no-op: the repository is never changed
+        --export-only) EXPORT_ONLY=true ;;
         --macos) BUILD_MACOS=true ;;
         --ios) BUILD_IOS=true ;;
         --all) BUILD_IOS=true; BUILD_MACOS=true ;;
@@ -254,28 +256,7 @@ if [ "$REMOTE_BUILD" -gt "$CURRENT_BUILD" ]; then
 fi
 NEW_BUILD=$((CURRENT_BUILD + 1))
 
-if $NO_BUMP; then
-    echo "📦 Build number: $CURRENT_BUILD → $NEW_BUILD (--no-bump; repository remains unchanged)"
-else
-    ORIG_PROJECT_YML=$(mktemp)
-    ORIG_PBXPROJ=$(mktemp)
-    cp project.yml "$ORIG_PROJECT_YML"
-    cp "$PROJECT/project.pbxproj" "$ORIG_PBXPROJ"
-
-    echo "📦 Build number: $CURRENT_BUILD → $NEW_BUILD"
-    /usr/bin/sed -i '' "s/CURRENT_PROJECT_VERSION: ${LOCAL_BUILD}/CURRENT_PROJECT_VERSION: ${NEW_BUILD}/" project.yml
-
-    DEPLOY_SUCCESS=false
-    rollback_build_bump() {
-        if [ "$DEPLOY_SUCCESS" = "false" ]; then
-            echo "↩️  Rolling back build number bump (deploy did not complete)..."
-            cp "$ORIG_PROJECT_YML" project.yml 2>/dev/null || true
-            cp "$ORIG_PBXPROJ" "$PROJECT/project.pbxproj" 2>/dev/null || true
-        fi
-        rm -f "$ORIG_PROJECT_YML" "$ORIG_PBXPROJ"
-    }
-    trap rollback_build_bump EXIT
-fi
+echo "📦 Build number: $CURRENT_BUILD → $NEW_BUILD (repository remains unchanged)"
 
 echo "⚙️  Regenerating Xcode project..."
 xcodegen generate
@@ -548,10 +529,31 @@ upload_build() {
         echo "❌ $label upload succeeded but no delivery UUID was returned"
         exit 1
     fi
-    # Waiting for Apple to process this delivery also spaces it from the next
-    # platform's upload, avoiding Apple CDN contention.
-    verify_delivery_processing "$label" "$delivery_id"
+    DELIVERY_LABELS+=("$label")
+    DELIVERY_IDS+=("$delivery_id")
 }
+
+# Wait for Apple to process every uploaded delivery concurrently, so the
+# platforms' processing waits overlap instead of running back to back. Fails
+# if any delivery is not VALID.
+verify_all_deliveries() {
+    local pids=() i failed=false
+    for i in "${!DELIVERY_IDS[@]}"; do
+        verify_delivery_processing "${DELIVERY_LABELS[$i]}" "${DELIVERY_IDS[$i]}" &
+        pids+=("$!")
+    done
+    for i in "${!pids[@]}"; do
+        if ! wait "${pids[$i]}"; then
+            echo "❌ ${DELIVERY_LABELS[$i]} delivery did not process successfully"
+            failed=true
+        fi
+    done
+    if $failed; then
+        exit 1
+    fi
+}
+DELIVERY_LABELS=()
+DELIVERY_IDS=()
 
 # Production iOS entitlements. Must match what the App ID actually grants,
 # minus any wildcards/development-only keys that App Store Connect validation
@@ -633,7 +635,14 @@ if $BUILD_IOS; then
     upload_build "iOS" "ios" "$IOS_FILE"
 fi
 if $BUILD_MACOS; then
+    # A short gap between uploads avoids Apple CDN contention.
+    if $BUILD_IOS && ! $EXPORT_ONLY; then
+        sleep 20
+    fi
     upload_build "macOS" "macos" "$MACOS_FILE"
+fi
+if [ "${#DELIVERY_IDS[@]}" -gt 0 ]; then
+    verify_all_deliveries
 fi
 
 if $EXPORT_ONLY; then
@@ -642,18 +651,6 @@ else
     echo "✅ Build $NEW_BUILD submitted to TestFlight."
 fi
 
-if ! $NO_BUMP; then
-    git add project.yml "$PROJECT/project.pbxproj"
-    git commit -m "build: bump to build $NEW_BUILD" -m "TestFlight source: $SOURCE_SHA"
-    DEPLOY_SUCCESS=true
-    echo "📝 Committed build number bump"
-
-    echo "⬆️  Pushing build record to $DEPLOY_REMOTE/$DEPLOY_BRANCH..."
-    git push "$DEPLOY_REMOTE" "$DEPLOY_BRANCH"
-    echo "✅ Build record pushed"
-else
-    echo "📝 Skipped build-number commit (--no-bump)"
-fi
 
 rm -rf "$BUILD_DIR"
 echo "🧹 Cleaned build artifacts"

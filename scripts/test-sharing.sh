@@ -93,6 +93,7 @@ ok "Simulator B: $SIM_B_NAME ($UDID_B)"
 step "Building $SCHEME (development-signed, Debug)"
 mkdir -p "$BUILD_DIR"
 
+xcodegen generate --quiet
 xcodebuild build \
     -project ADultingHD.xcodeproj \
     -scheme "$SCHEME" \
