@@ -19,7 +19,7 @@ struct Achievement: Identifiable, Hashable {
         lhs.id == rhs.id
     }
 
-    func currentProgress(profile: UserProfile, completions: [TaskCompletion]) -> Int {
+    func currentProgress(profile: UserProfile, completions: [TaskCompletion], calendar: Calendar = .current) -> Int {
         switch id {
         case "first_task", "ten_tasks", "fifty_tasks", "hundred_tasks":
             return profile.totalTasksCompleted
@@ -30,7 +30,6 @@ struct Achievement: Identifiable, Hashable {
         case "xp_1000", "xp_10000":
             return profile.totalXP
         case "five_in_day":
-            let calendar = Calendar.current
             let grouped = Dictionary(grouping: completions) { calendar.startOfDay(for: $0.completedAt) }
             return grouped.values.map(\.count).max() ?? 0
         case "early_bird", "room_sweep":

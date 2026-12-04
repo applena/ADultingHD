@@ -227,7 +227,7 @@ struct TaskDetailView: View {
             .accessibilityHint("Choose Household or Personal. Personal tasks are assigned to you and excluded from the household leaderboard.")
 
 
-            if let days = task.daysSinceLastCompleted {
+            if let days = task.daysSinceLastCompleted(asOf: dataStore.currentDay, calendar: .current) {
                 DetailItem(label: "Last Done", value: "\(days)d ago", icon: "calendar.badge.clock")
             } else {
                 DetailItem(label: "Last Done", value: "Never", icon: "calendar.badge.clock")

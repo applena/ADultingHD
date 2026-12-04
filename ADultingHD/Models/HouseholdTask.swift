@@ -211,7 +211,6 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
 
     var roomDisplayName: String { Self.normalizedRoom(room) ?? "No Room" }
 
-    var isDue: Bool { isDue(on: Date()) }
 
     /// The fixed day this task's occurrence falls on — see
     /// `Recurrence.nextOccurrence` for the full model, including how
@@ -316,10 +315,9 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
         }
     }
 
-    var daysSinceLastCompleted: Int? {
+    func daysSinceLastCompleted(asOf day: Date, calendar: Calendar) -> Int? {
         guard let last = lastCompleted else { return nil }
-        let calendar = Calendar.current
-        return calendar.dateComponents([.day], from: calendar.startOfDay(for: last), to: calendar.startOfDay(for: Date())).day
+        return calendar.dateComponents([.day], from: calendar.startOfDay(for: last), to: calendar.startOfDay(for: day)).day
     }
 
     func hash(into hasher: inout Hasher) {
