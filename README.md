@@ -98,6 +98,18 @@ iOS and macOS TestFlight trains; the two platforms' Apple processing waits run
 concurrently. A superseded push is skipped so an older queued workflow cannot
 deploy after newer code, and an in-flight deploy is never cancelled.
 
+The unit suites above gate every merge. The functional UI tests
+(`ADultingHDUITests`, minus `ScreenshotTests`) run nightly and on demand in
+`ui-tests.yml`, which uploads the `.xcresult` when they fail. `ScreenshotTests`
+only captures App Store images and never runs in CI. Run the UI tests locally
+with:
+
+```bash
+xcodebuild test -project ADultingHD.xcodeproj -scheme ADultingHD_iOS \
+  -only-testing:ADultingHDUITests -skip-testing:ADultingHDUITests/ScreenshotTests \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+```
+
 The deployment job requires these GitHub Actions secrets:
 
 - `TEAM_ID`

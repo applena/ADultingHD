@@ -69,6 +69,7 @@ struct HouseholdInvitationView: View {
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("household-invitation-inviter")
         }
     }
 

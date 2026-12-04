@@ -88,6 +88,7 @@ struct ProfileView: View {
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("profile-customize-avatar")
 
             // Level info
             HStack(spacing: 8) {

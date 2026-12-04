@@ -6,10 +6,9 @@ final class ScheduleEditorUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
         app.launch()
-        let addTask = app.buttons["Add task"]
+        let addTask = app.buttons["dashboard-add-task"]
         XCTAssertTrue(addTask.waitForExistence(timeout: 10))
-        for _ in 0..<6 where !addTask.isHittable { app.scrollViews.firstMatch.swipeUp() }
-        XCTAssertTrue(addTask.isHittable)
+        XCTAssertTrue(app.reveal(addTask))
         addTask.tap()
 
         let name = app.textFields["task-form-name"]

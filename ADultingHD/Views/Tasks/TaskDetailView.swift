@@ -238,9 +238,11 @@ struct TaskDetailView: View {
                 Text("Personal task · Not counted on the household leaderboard")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("task-personal-note")
             } else if dataStore.hasMultipleAssignees {
                 VStack(alignment: .leading, spacing: 8) {
                     DetailItem(label: "Assignees", value: assigneeDisplay(for: task), icon: "person.crop.circle")
+                        .accessibilityIdentifier("task-assignees")
                     ViewThatFits(in: .horizontal) {
                         HStack { assignmentButtons(task) }
                         VStack(alignment: .leading) { assignmentButtons(task) }
