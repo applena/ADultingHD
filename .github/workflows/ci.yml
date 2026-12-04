@@ -56,7 +56,7 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Pick and boot an iPhone simulator
+      - name: Pick an iPhone simulator
         if: matrix.platform == 'ios'
         id: sim
         run: |
@@ -90,13 +90,17 @@ jobs:
           fi
 
           echo "device_id=$device_id" >> "$GITHUB_OUTPUT"
-          # Boot in the background so it overlaps with compilation.
-          nohup xcrun simctl boot "$device_id" > /dev/null 2>&1 &
 
-      - name: Build iOS tests
+      - name: Build iOS tests (simulator boots meanwhile)
         if: matrix.platform == 'ios'
+        timeout-minutes: 20
         run: |
           set -euo pipefail
+          device_id="${{ steps.sim.outputs.device_id }}"
+          # Boot in the background within this step so it overlaps with
+          # compilation, then wait for it before the step ends.
+          xcrun simctl boot "$device_id" &
+          boot_pid=$!
           xcodebuild build-for-testing \
             -project ADultingHD.xcodeproj \
             -scheme ADultingHD_iOS \
@@ -109,12 +113,14 @@ jobs:
             -skipPackagePluginValidation \
             -skipMacroValidation \
             | xcbeautify
+          wait "$boot_pid" || true
+          xcrun simctl bootstatus "$device_id" -b
 
       - name: Run iOS unit tests
         if: matrix.platform == 'ios'
+        timeout-minutes: 15
         run: |
           set -euo pipefail
-          xcrun simctl bootstatus "${{ steps.sim.outputs.device_id }}" -b
           xcodebuild test-without-building \
             -project ADultingHD.xcodeproj \
             -scheme ADultingHD_iOS \
@@ -126,6 +132,7 @@ jobs:
 
       - name: Run macOS unit tests
         if: matrix.platform == 'macos'
+        timeout-minutes: 20
         run: |
           set -euo pipefail
 
