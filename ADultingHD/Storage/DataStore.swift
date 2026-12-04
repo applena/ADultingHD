@@ -82,9 +82,21 @@ final class DataStore {
     private(set) var pendingHouseholdInvitation: PendingHouseholdInvitation?
     private(set) var isJoiningHousehold = false
     var invitationLinkError: String?
-    /// Why a shared household isn't syncing right now (iCloud signed out,
-    /// offline, or a failed push or pull). The next success clears it.
-    private(set) var cloudSyncProblem: String?
+    enum CloudSyncProblem: Equatable {
+        case iCloudUnavailable, unreachable, unsentChanges
+
+        var message: String {
+            switch self {
+            case .iCloudUnavailable: "iCloud isn’t available, so shared homes aren’t syncing. Check that you’re signed in to iCloud."
+            case .unreachable: "Couldn’t reach iCloud. Shared changes will sync when you’re back online."
+            case .unsentChanges: "Some changes haven’t reached your household yet. They’ll retry automatically."
+            }
+        }
+    }
+
+    /// Why a shared household isn't syncing right now. The next successful
+    /// pull, or a push with no failures, clears it.
+    private(set) var cloudSyncProblem: CloudSyncProblem?
     private var queuedHouseholdInvitations: [PendingHouseholdInvitation] = []
     private var acceptedInvitationInfo: [String: HouseholdShareInfo] = [:]
     private let invitationClient: HouseholdInvitationClient
@@ -721,7 +733,7 @@ final class DataStore {
     private func uncompleteTaskWhileSerialized(_ completion: TaskCompletion) async {
         guard let idx = completions.firstIndex(where: { $0.id == completion.id }) else { return }
         completions.remove(at: idx)
-        queueCloudDeletion(of: completion.id, in: completion.householdId ?? activeHouseholdId)
+        await queueCloudDeletion(of: completion.id, in: completion.householdId ?? activeHouseholdId)
 
         let periodBonusTotal = completion.periodBonuses?.values.reduce(0, +) ?? 0
         profile.totalXP = max(0, profile.totalXP - completion.totalXP - periodBonusTotal)
@@ -917,7 +929,7 @@ final class DataStore {
 
     private func deleteTaskWhileSerialized(_ task: HouseholdTask) async {
         tasks.removeAll { $0.id == task.id }
-        queueCloudDeletion(of: task.id, in: activeHouseholdId)
+        await queueCloudDeletion(of: task.id, in: activeHouseholdId)
         notificationManager?.cancelTaskReminder(for: task)
         await persistActiveTasksWhileSerialized()
     }
@@ -1188,9 +1200,9 @@ final class DataStore {
     /// Persist the active workspace while `HouseholdWorkspaceStore` owns the
     /// serialized mutation transaction, so the active id and published state
     /// cannot change between mutation and disk writes.
-    private func saveCurrentWorkspaceWhileSerialized() async {
+    private func saveCurrentWorkspaceWhileSerialized(savesProfile: Bool = true) async {
         let householdID = activeHouseholdId
-        await store.saveProfile(profile)
+        if savesProfile { await store.saveProfile(profile) }
         await store.saveCompletions(completions)
         guard householdIndex.households.contains(where: { $0.id == householdID }) else { return }
 
@@ -1243,8 +1255,14 @@ final class DataStore {
             return Changes(tasks: changedTasks, pushesTasks: pushesTasks, completions: newCompletions, profileChanged: profileChanged)
         }
 
-        mutating func markSynced(_ synced: [HouseholdTask]) {
+        /// Deletes sent and not yet confirmed, so saves in between don't
+        /// resend them.
+        var deletionsInFlight: Set<UUID> = []
+
+        /// Record what the zone is known to hold.
+        mutating func seed(tasks synced: [HouseholdTask], completionIDs ids: [UUID]) {
             for task in synced { tasks[task.id] = try? Self.encoder.encode(task) }
+            completionIDs.formUnion(ids)
         }
 
         static let encoder: JSONEncoder = {
@@ -1283,17 +1301,22 @@ final class DataStore {
         var mirror = cloudMirrors[householdID] ?? CloudMirror()
         let personalIDs = personalTaskIDsForSync(householdID: householdID)
         let releasedIDs = target.pendingPersonalTaskReleases
+        // Most saves add at most one completion; skip the rest up front.
+        let unsent = completions.filter { !mirror.completionIDs.contains($0.id) }
         let changes = mirror.takeChanges(
-            tasks: tasks,
-            shareableCompletions: Self.completionsForSharing(
-                completions, householdID: target.id, privateTaskIDs: privateTaskIDsForCompletionSync()
+            // Personal tasks never go to the zone; changes to which tasks
+            // are personal are tracked by `personalTaskIDs`.
+            tasks: tasks.filter { !$0.isPersonal && !personalIDs.contains($0.id) },
+            shareableCompletions: unsent.isEmpty ? [] : Self.completionsForSharing(
+                unsent, householdID: target.id, privateTaskIDs: privateTaskIDsForCompletionSync()
             ),
             profileData: try? CloudMirror.encoder.encode(profile),
             personalTaskIDs: personalIDs,
             hasPendingReleases: !releasedIDs.isEmpty
         )
-        let deletions = target.pendingCloudDeletions
+        let deletions = (cloudSyncStates[householdID]?.pendingDeletions ?? []).subtracting(mirror.deletionsInFlight)
         guard changes != nil || !deletions.isEmpty else { return }
+        mirror.deletionsInFlight.formUnion(deletions)
         cloudMirrors[householdID] = mirror
 
         let push = CloudPush(
@@ -1316,14 +1339,17 @@ final class DataStore {
 
     private func performCloudPush(_ push: CloudPush) async {
         let householdID = push.target.id
+        var failed = false
         if !push.deletions.isEmpty {
-            if await ckSync.deleteRecords(push.deletions, household: push.target),
-               let position = householdIndex.households.firstIndex(where: { $0.id == householdID }) {
-                householdIndex.households[position].pendingCloudDeletions.subtract(push.deletions)
-                householdIndex.households[position].cloudSeenRecordIDs.subtract(push.deletions)
-                await store.saveHouseholdIndex(householdIndex)
+            let deleted = await ckSync.deleteRecords(push.deletions, household: push.target)
+            cloudMirrors[householdID]?.deletionsInFlight.subtract(push.deletions)
+            if deleted {
+                await updateCloudSyncState(for: householdID) {
+                    $0.pendingDeletions.subtract(push.deletions)
+                    $0.seenRecordIDs.subtract(push.deletions)
+                }
             } else {
-                cloudSyncProblem = Self.unsentChangesProblem
+                failed = true
             }
         }
         if push.pushesTasks {
@@ -1337,7 +1363,7 @@ final class DataStore {
             if !synced {
                 for task in push.tasks { cloudMirrors[householdID]?.tasks[task.id] = nil }
                 cloudMirrors[householdID]?.personalTaskIDs = nil
-                cloudSyncProblem = Self.unsentChangesProblem
+                failed = true
             } else if !push.releasedTaskIDs.isEmpty,
                       let position = householdIndex.households.firstIndex(where: { $0.id == householdID }) {
                 householdIndex.households[position].pendingPersonalTaskReleases.subtract(push.releasedTaskIDs)
@@ -1348,35 +1374,55 @@ final class DataStore {
         if !push.completions.isEmpty,
            !(await ckSync.pushCompletions(push.completions, household: push.target)) {
             cloudMirrors[householdID]?.completionIDs.subtract(push.completions.map(\.id))
-            cloudSyncProblem = Self.unsentChangesProblem
+            failed = true
         }
         if let profile = push.profile,
            !(await ckSync.pushProfile(profile, household: push.target)) {
             cloudMirrors[householdID]?.profileData = nil
-            cloudSyncProblem = Self.unsentChangesProblem
+            failed = true
         }
+        if failed {
+            cloudSyncProblem = .unsentChanges
+        } else if cloudSyncProblem == .unsentChanges {
+            cloudSyncProblem = nil
+        }
+    }
+
+    /// Per-device CloudKit bookkeeping, loaded on first use.
+    @ObservationIgnored private var cloudSyncStates: [UUID: CloudSyncState] = [:]
+
+    private func cloudSyncState(for householdID: UUID) async -> CloudSyncState {
+        if let state = cloudSyncStates[householdID] { return state }
+        let state = await store.loadCloudSyncState(for: householdID)
+        cloudSyncStates[householdID] = state
+        return state
+    }
+
+    private func updateCloudSyncState(for householdID: UUID, _ change: (inout CloudSyncState) -> Void) async {
+        var state = await cloudSyncState(for: householdID)
+        let before = state
+        change(&state)
+        cloudSyncStates[householdID] = state
+        if state != before { await store.saveCloudSyncState(state, for: householdID) }
     }
 
     /// Remember to delete this record from a shared household's zone; the
     /// next push sends it, and retries until it lands.
-    private func queueCloudDeletion(of id: UUID, in householdID: UUID) {
-        guard let position = householdIndex.households.firstIndex(where: { $0.id == householdID }),
-              householdIndex.households[position].isCloudBacked else { return }
-        householdIndex.households[position].pendingCloudDeletions.insert(id)
+    private func queueCloudDeletion(of id: UUID, in householdID: UUID) async {
+        guard householdIndex.households.first(where: { $0.id == householdID })?.isCloudBacked == true else { return }
+        await updateCloudSyncState(for: householdID) { $0.pendingDeletions.insert(id) }
     }
 
-    private static let iCloudUnavailableProblem = "iCloud isn’t available, so shared homes aren’t syncing. Check that you’re signed in to iCloud."
-    private static let unsentChangesProblem = "Some changes haven’t reached your household yet. They’ll retry automatically."
 
-    /// After the invite sheet closes. A home whose share was stopped, or
-    /// never sent to anyone, goes back to being private: no "Shared" badge,
-    /// no syncing, and it can be deleted offline. An unsent share stays in
-    /// iCloud and the next invite reuses it.
+    /// After an invite sheet closes without sending, or after sharing was
+    /// stopped. A home whose share has nobody in it goes back to being
+    /// private: no syncing, and it can be deleted offline. An unsent share
+    /// stays in iCloud and the next invite reuses it.
     func reconcileShareAfterInvite() async {
         let target = activeHousehold
         guard target.ownerIsCurrentUser, target.shareRecordName != nil,
-              let state = try? await ckSync.ownedShareState(for: target),
-              state != .shared else { return }
+              let hasParticipants = try? await ckSync.ownedShareHasParticipants(for: target),
+              !hasParticipants else { return }
         await mutateActiveWorkspace(expectedHouseholdID: target.id) {
             guard let position = householdIndex.households.firstIndex(where: { $0.id == target.id }) else { return }
             householdIndex.households[position].shareRecordName = nil
@@ -1815,7 +1861,7 @@ final class DataStore {
               ckSync.isAvailable else { return true }
         await waitForCloudPushes()
         guard let payload = await ckSync.pullAll(for: target) else {
-            cloudSyncProblem = "Couldn’t reach iCloud. Shared changes will sync when you’re back online."
+            cloudSyncProblem = .unreachable
             return false
         }
         cloudSyncProblem = nil
@@ -1834,7 +1880,7 @@ final class DataStore {
         guard Features.cloudKitSharing, isHouseholdSharingEnabled, activeHousehold.isCloudBacked else { return true }
         await ckSync.setup()
         guard ckSync.isAvailable else {
-            cloudSyncProblem = Self.iCloudUnavailableProblem
+            cloudSyncProblem = .iCloudUnavailable
             return false
         }
         return await pullFromCloudKit()
@@ -1852,13 +1898,12 @@ final class DataStore {
         let localPersonalTaskIDs = Set(tasks.filter(\.isPersonal).map(\.id))
         let cloudPersonalTaskIDs = payload.personalTaskIDs
             .union(payload.tasks.filter(\.isPersonal).map(\.id))
+        let current = householdIndex.households.first(where: { $0.id == target.id }) ?? target
         let persistedPrivateTaskIDs = householdIndex.orphanedPersonalTaskIDs
-            .union(target.allPrivateTaskIDs)
-        let releasedPersonalTaskIDs = householdIndex.households
-            .first(where: { $0.id == target.id })?
-            .pendingPersonalTaskReleases ?? []
-        let householdState = householdIndex.households.first(where: { $0.id == target.id })
-        let pendingDeletions = householdState?.pendingCloudDeletions ?? []
+            .union(current.allPrivateTaskIDs)
+        let releasedPersonalTaskIDs = current.pendingPersonalTaskReleases
+        let syncState = await cloudSyncState(for: target.id)
+        let pendingDeletions = syncState.pendingDeletions
         let sharedCloudTasks = payload.tasks.filter {
             !pendingDeletions.contains($0.id)
                 && !$0.isPersonal
@@ -1882,7 +1927,7 @@ final class DataStore {
         // Records someone else deleted (a task removed, a completion undone)
         // leave this device too, so they can't come back or be undone twice.
         let remotelyDeleted = Self.remotelyDeletedIDs(
-            seen: householdState?.cloudSeenRecordIDs ?? [],
+            seen: syncState.seenRecordIDs,
             fetched: payload.recordIDs,
             privateTaskIDs: personalTaskIDs
         )
@@ -1909,9 +1954,6 @@ final class DataStore {
         // user's profile remains authoritative through iCloud Documents.
         if let hIdx = householdIndex.households.firstIndex(where: { $0.id == activeHouseholdId }) {
             householdIndex.households[hIdx].cloudPersonalTaskIDs = cloudPersonalTaskIDs.subtracting(releasedPersonalTaskIDs)
-            if let fetched = payload.recordIDs {
-                householdIndex.households[hIdx].cloudSeenRecordIDs = fetched.subtracting(pendingDeletions)
-            }
             householdIndex.households[hIdx].personalTaskIDs.formUnion(localPersonalTaskIDs)
             if let inviterName = payload.inviterName {
                 householdIndex.households[hIdx].inviterName = inviterName
@@ -1930,22 +1972,20 @@ final class DataStore {
         // Seed the mirror with what the zone holds, so only real local
         // changes are pushed later.
         var mirror = cloudMirrors[target.id] ?? CloudMirror()
-        mirror.markSynced(tasks.filter { cloudTaskIds.contains($0.id) })
         for id in remotelyDeleted { mirror.tasks[id] = nil }
         mirror.completionIDs.subtract(remotelyDeleted)
-        mirror.completionIDs.formUnion(payload.completions.map(\.id))
+        mirror.seed(tasks: tasks.filter { cloudTaskIds.contains($0.id) }, completionIDs: payload.completions.map(\.id))
         if mirror.personalTaskIDs == nil { mirror.personalTaskIDs = cloudPersonalTaskIDs }
         cloudMirrors[target.id] = mirror
+        if let fetched = payload.recordIDs {
+            await updateCloudSyncState(for: target.id) { $0.seenRecordIDs = fetched.subtracting(pendingDeletions) }
+        }
 
-        // A pull persists only what it merged. It never rewrites the device
-        // user's profile (that would give a stale copy a fresh timestamp
-        // and let it beat a newer one from another device) and never pushes
-        // pulled records back; it only retries this device's unsent changes.
-        await store.saveCompletions(completions)
-        await store.saveTasks(tasks, for: target.id)
-        await store.saveHouseholdIndex(householdIndex)
-        updateWidgetData()
-        enqueueCloudPush(for: target.id)
+        // A pull never rewrites the device user's profile (that would give a
+        // stale copy a fresh timestamp and let it beat a newer one from
+        // another device), and its push only sends this device's unsent
+        // changes, never the pulled records.
+        await saveCurrentWorkspaceWhileSerialized(savesProfile: false)
         logger.info("☁️ CloudKit pull merged: \(self.tasks.count) tasks, \(self.completions.count) completions")
 
         detectHouseholdChanges(preProfiles: preProfiles, preCompletionIDs: preCompletionIDs, preRank: preRank)
@@ -2141,11 +2181,9 @@ final class DataStore {
         )
         // The snapshot holds everything, so later saves send only changes.
         var mirror = CloudMirror()
-        _ = mirror.takeChanges(
-            tasks: tasks, shareableCompletions: shareableCompletions,
-            profileData: try? CloudMirror.encoder.encode(profile),
-            personalTaskIDs: personalTaskIDs, hasPendingReleases: false
-        )
+        mirror.seed(tasks: tasks.filter { !personalTaskIDs.contains($0.id) }, completionIDs: shareableCompletions.map(\.id))
+        mirror.profileData = try? CloudMirror.encoder.encode(profile)
+        mirror.personalTaskIDs = personalTaskIDs
         cloudMirrors[sharedTarget.id] = mirror
         if !releasedPersonalTaskIDs.isEmpty,
            let householdIndex = householdIndex.households.firstIndex(where: { $0.id == sharedTarget.id }) {
@@ -2255,7 +2293,7 @@ final class DataStore {
               householdIndex.households.contains(where: \.isCloudBacked) else { return }
         await ckSync.setup()
         guard ckSync.isAvailable else {
-            cloudSyncProblem = Self.iCloudUnavailableProblem
+            cloudSyncProblem = .iCloudUnavailable
             return
         }
         UserDefaults.standard.set(true, forKey: PrefKey.householdSharingEnabled)

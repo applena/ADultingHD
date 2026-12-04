@@ -206,10 +206,11 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   saves only tasks, completions, and the household index. It never rewrites
   `profile.json` and never re-uploads pulled records.
 - **Deletions.** Deleting a task or undoing a completion adds its id to the
-  household's persisted `pendingCloudDeletions`; the next push deletes the
+  household's `CloudSyncState.pendingDeletions`; the next push deletes the
   record. Each complete pull records the zone's task and completion ids in
-  `cloudSeenRecordIDs`; an id seen before and missing now was deleted by
-  someone and is removed locally. Older builds still re-upload what they hold,
+  `seenRecordIDs`; an id seen before and missing now was deleted by someone
+  and is removed locally. `CloudSyncState` is per device and stored only
+  locally (`households/<id>/cloud_state.json`), never in the synced index. Older builds still re-upload what they hold,
   so every member needs a build with this change for deletes to stick.
 - **Status.** `DataStore.cloudSyncProblem` explains when a shared home isn't
   syncing (iCloud unavailable, failed push or pull); `CloudSyncProblemRow`

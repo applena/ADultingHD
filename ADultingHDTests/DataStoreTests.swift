@@ -420,13 +420,18 @@ final class DataStoreTests: XCTestCase {
         XCTAssertEqual(DataStore.remotelyDeletedIDs(seen: [], fetched: [kept], privateTaskIDs: []), [])
     }
 
-    func testHouseholdKeepsCloudDeletionStateAcrossSaves() throws {
-        var household = Household.newLocal(name: "Home", members: [UserProfile()])
-        household.cloudSeenRecordIDs = [UUID()]
-        household.pendingCloudDeletions = [UUID()]
-        let decoded = try JSONDecoder().decode(Household.self, from: JSONEncoder().encode(household))
-        XCTAssertEqual(decoded.cloudSeenRecordIDs, household.cloudSeenRecordIDs)
-        XCTAssertEqual(decoded.pendingCloudDeletions, household.pendingCloudDeletions)
+    func testCloudSyncStateIsKeptLocallyPerHousehold() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let cloud = root.appendingPathComponent("cloud")
+        let store = TaskStore(directory: root.appendingPathComponent("local"), cloudDirectory: cloud)
+        let householdID = UUID()
+        let state = CloudSyncState(seenRecordIDs: [UUID()], pendingDeletions: [UUID()])
+        await store.saveCloudSyncState(state, for: householdID)
+        let loaded = await store.loadCloudSyncState(for: householdID)
+        XCTAssertEqual(loaded, state)
+        // Never mirrored to iCloud Documents.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cloud.appendingPathComponent("households").path))
     }
 
     func testCompleterIdentifiesMemberAndTreatsLegacyAsSelf() {

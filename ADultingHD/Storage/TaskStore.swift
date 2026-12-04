@@ -493,6 +493,17 @@ actor TaskStore {
                   cloud: scopedCloud("supply_stock.json", householdId: householdId))?.value ?? [:]
     }
 
+    /// Local only: see `CloudSyncState`.
+    func loadCloudSyncState(for householdId: UUID) -> CloudSyncState {
+        guard let data = try? Data(contentsOf: scopedLocal("cloud_state.json", householdId: householdId)) else { return CloudSyncState() }
+        return (try? decoder.decode(CloudSyncState.self, from: data)) ?? CloudSyncState()
+    }
+
+    func saveCloudSyncState(_ state: CloudSyncState, for householdId: UUID) {
+        guard let data = try? encoder.encode(state) else { return }
+        _ = try? writeLocal(data, to: scopedLocal("cloud_state.json", householdId: householdId))
+    }
+
     func saveSupplyStock(_ stock: [String: SupplyStock], for householdId: UUID) {
         guard let data = try? encoder.encode(stock) else { return }
         let local = scopedLocal("supply_stock.json", householdId: householdId)
@@ -521,7 +532,11 @@ actor TaskStore {
         return index
     }
 
+    private var lastSavedActiveHouseholdId: UUID?
+
     private func saveDeviceState(activeHouseholdId: UUID) {
+        guard activeHouseholdId != lastSavedActiveHouseholdId else { return }
+        lastSavedActiveHouseholdId = activeHouseholdId
         guard let data = try? encoder.encode(DeviceState(activeHouseholdId: activeHouseholdId)) else { return }
         _ = try? writeLocal(data, to: deviceStateURL)
     }
@@ -643,6 +658,7 @@ actor TaskStore {
         }
         try? fileManager.removeItem(at: householdIndexURL)
         try? fileManager.removeItem(at: deviceStateURL)
+        lastSavedActiveHouseholdId = nil
         if let cloudIndex = cloudURL(for: Self.indexFilename) {
             try? fileManager.removeItem(at: cloudIndex)
         }
