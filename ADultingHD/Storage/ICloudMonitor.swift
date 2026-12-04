@@ -30,15 +30,24 @@ final class ICloudMonitor {
     private let debounceInterval: TimeInterval = 2.0
     private let writeSuppressionWindow: TimeInterval = 5.0
 
-    private(set) var isSyncing = false
     private(set) var isICloud = false
 
     private init() {}
 
+    /// Apple says not to resolve the ubiquity container on the main thread:
+    /// the first call can block while the container is set up.
+    private func refreshICloudAvailability() {
+        Task {
+            isICloud = await Task.detached {
+                FileManager.default.url(forUbiquityContainerIdentifier: CloudConfig.containerID) != nil
+            }.value
+        }
+    }
+
     func start() {
         guard query == nil else { return }
 
-        isICloud = FileManager.default.url(forUbiquityContainerIdentifier: CloudConfig.containerID) != nil
+        refreshICloudAvailability()
 
         let q = NSMetadataQuery()
         q.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
@@ -76,13 +85,6 @@ final class ICloudMonitor {
         NotificationCenter.default.removeObserver(self)
     }
 
-    func syncNow() async {
-        logger.info("☁️ manual sync triggered")
-        isSyncing = true
-        NotificationCenter.default.post(name: .dataDidSync, object: nil)
-        isSyncing = false
-    }
-
     func markLocalWrite() {
         lastWriteDate = Date()
     }
@@ -105,8 +107,14 @@ final class ICloudMonitor {
 
     @objc private func appDidEnterForeground(_ notification: Notification) {
         logger.info("☁️ app foregrounded — scheduling proactive iCloud sync")
-        isICloud = FileManager.default.url(forUbiquityContainerIdentifier: CloudConfig.containerID) != nil
+        refreshICloudAvailability()
         scheduleReload()
+    }
+
+    /// How much longer a reload must wait so it lands outside the window
+    /// after a local write, or nil to reload now.
+    nonisolated static func reloadDeferral(sinceLastWrite: TimeInterval, window: TimeInterval) -> TimeInterval? {
+        sinceLastWrite > window ? nil : window - sinceLastWrite + 0.1
     }
 
     private func triggerEvictedDownloads() {
@@ -126,17 +134,18 @@ final class ICloudMonitor {
         debounceTask?.cancel()
         debounceTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(debounceInterval))
+            // A change landing just after our own write may be a genuine
+            // remote edit, not our echo: defer it past the window, never drop it.
+            while !Task.isCancelled, let wait = Self.reloadDeferral(
+                sinceLastWrite: Date().timeIntervalSince(lastWriteDate),
+                window: writeSuppressionWindow
+            ) {
+                logger.info("☁️ deferring reload \(String(format: "%.1f", wait))s past a local write")
+                try? await Task.sleep(for: .seconds(wait))
+            }
             guard !Task.isCancelled else { return }
 
-            let sinceLastWrite = Date().timeIntervalSince(lastWriteDate)
-            guard sinceLastWrite > writeSuppressionWindow else {
-                logger.info("☁️ skipping reload, local write was \(String(format: "%.1f", sinceLastWrite))s ago")
-                return
-            }
-
-            isSyncing = true
             NotificationCenter.default.post(name: .dataDidSync, object: nil)
-            isSyncing = false
             logger.info("☁️ remote sync: triggered data reload")
         }
     }

@@ -3,6 +3,13 @@ import XCTest
 
 final class CloudKitLifecycleTests: XCTestCase {
 
+    func testRemoteChangeDuringWriteWindowIsDeferredNotDropped() {
+        XCTAssertNil(ICloudMonitor.reloadDeferral(sinceLastWrite: 6, window: 5))
+        let wait = ICloudMonitor.reloadDeferral(sinceLastWrite: 1, window: 5)
+        XCTAssertNotNil(wait)
+        XCTAssertGreaterThan(wait ?? 0, 4)
+    }
+
     func testOnlyCloudBackedHouseholdsAreSyncTargets() {
         let unshared = Household.newLocal(name: "Mine", members: [])
         var owned = Household.newLocal(name: "Shared", members: [])

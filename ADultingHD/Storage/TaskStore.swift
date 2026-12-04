@@ -68,11 +68,16 @@ actor TaskStore {
 
     private var documentsURL: URL { directory }
 
+    /// Resolved once it succeeds; the lookup is slow and every path uses it.
+    private var resolvedICloudURL: URL?
+
     private var iCloudURL: URL? {
         if let cloudDirectory { return cloudDirectory }
+        if let resolvedICloudURL { return resolvedICloudURL }
         guard usesSystemICloud,
               let base = fileManager.url(forUbiquityContainerIdentifier: CloudConfig.containerID) else { return nil }
-        return base.appendingPathComponent("Documents/ADultingHD", isDirectory: true)
+        resolvedICloudURL = base.appendingPathComponent("Documents/ADultingHD", isDirectory: true)
+        return resolvedICloudURL
     }
 
     private var tasksURL: URL { documentsURL.appendingPathComponent("tasks.json") }
@@ -151,7 +156,12 @@ actor TaskStore {
 
     /// Preserve unreadable bytes before a later explicit save replaces them.
     /// If preservation fails, fail the write instead of destroying recovery data.
-    private func writeLocal(_ data: Data, to url: URL) throws {
+    /// Returns false when the file already held exactly these bytes, so an
+    /// unchanged save costs one read instead of a write, a read-back, and an
+    /// iCloud upload.
+    @discardableResult
+    private func writeLocal(_ data: Data, to url: URL) throws -> Bool {
+        if !unreadableFiles.contains(url), (try? Data(contentsOf: url)) == data { return false }
         try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if unreadableFiles.contains(url), fileManager.fileExists(atPath: url.path) {
             let recoveryURL = url.appendingPathExtension("recovery-\(UUID().uuidString)")
@@ -160,13 +170,13 @@ actor TaskStore {
         }
         try data.write(to: url, options: .atomic)
         guard try Data(contentsOf: url) == data else { throw StorageError.verificationFailed }
+        return true
     }
 
     private func mirrorToCloud(_ data: Data, at cloud: URL?) {
         guard let cloud else { return }
         do {
-            try writeLocal(data, to: cloud)
-            if usesSystemICloud {
+            if try writeLocal(data, to: cloud), usesSystemICloud {
                 Task { @MainActor in ICloudMonitor.shared.markLocalWrite() }
             }
         } catch {
@@ -296,6 +306,14 @@ actor TaskStore {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .iso8601
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return e
+    }()
+
+    /// Sorted keys keep the bytes stable so unchanged saves are skipped.
+    private let compactEncoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        e.outputFormatting = [.sortedKeys]
         return e
     }()
 
@@ -456,7 +474,8 @@ actor TaskStore {
     }
 
     func saveCompletions(_ completions: [TaskCompletion]) {
-        guard let data = try? encoder.encode(completions) else { return }
+        // The history grows without bound; skip pretty-printing it.
+        guard let data = try? compactEncoder.encode(completions) else { return }
         dualWrite(data, local: completionsURL, filename: "completions.json")
     }
 

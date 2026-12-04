@@ -12,6 +12,8 @@ struct SettingsView: View {
     @AppStorage(PrefKey.showSeasonalSection) private var showSeasonalSection = false
     @SceneStorage("settingsTab") private var selectedTab: SettingsTab = .general
     @State private var showResetConfirm = false
+    @State private var isSyncing = false
+    @State private var lastSync: (date: Date, succeeded: Bool)?
     @State private var resetError: String?
     @State private var showImportPicker = false
     @State private var importOutcome: ImportOutcome?
@@ -242,19 +244,34 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(ICloudMonitor.shared.isICloud ? "Syncing across devices" : "Sign in to iCloud to sync")
                             .font(.subheadline)
+                        if isSyncing {
+                            Text("Syncing…").font(.caption).foregroundStyle(.secondary)
+                        } else if let lastSync {
+                            Text(lastSync.succeeded
+                                 ? "Synced \(lastSync.date.formatted(.relative(presentation: .named)))"
+                                 : "Couldn't reach iCloud. Try again.")
+                                .font(.caption)
+                                .foregroundStyle(lastSync.succeeded ? Color.secondary : Theme.warningRed)
+                        }
                     }
                     Spacer()
                     if ICloudMonitor.shared.isICloud {
                         Button {
-                            Task { await ICloudMonitor.shared.syncNow() }
+                            Task {
+                                isSyncing = true
+                                let succeeded = await dataStore.syncNow()
+                                lastSync = (Date(), succeeded)
+                                isSyncing = false
+                            }
                         } label: {
-                            if ICloudMonitor.shared.isSyncing {
+                            if isSyncing {
                                 ProgressView().controlSize(.small)
                             } else {
                                 Image(systemName: "arrow.triangle.2.circlepath.icloud")
                             }
                         }
-                        .disabled(ICloudMonitor.shared.isSyncing)
+                        .disabled(isSyncing)
+                        .accessibilityLabel("Sync Now")
                     }
                 }
             }

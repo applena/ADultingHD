@@ -42,7 +42,7 @@ final class DataStoreTests: XCTestCase {
         cloudTask.createdAt = Date(timeIntervalSince1970: 1_800_000_000)
         cloudTask.scheduledOverrideDate = nil
 
-        let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask])
+        let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask], completions: [])
 
         XCTAssertEqual(merged.first?.name, "Cloud name")
         XCTAssertEqual(merged.first?.createdAt, createdAt)
@@ -64,7 +64,7 @@ final class DataStoreTests: XCTestCase {
         cloudTask.scheduledOverrideDate = nil
         cloudTask.lastCompleted = utcDate(2024, 3, 8)
 
-        let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask])
+        let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask], completions: [])
 
         XCTAssertNil(merged.first?.scheduledOverrideDate)
         XCTAssertEqual(merged.first?.lastCompleted, utcDate(2024, 3, 8))
@@ -435,6 +435,32 @@ final class DataStoreTests: XCTestCase {
         await dataStore.updateTask(updated)
 
         XCTAssertEqual(dataStore.tasks.first?.defaultAssigneeId, dataStore.profile.id)
+    }
+
+    func testLoadDoesNotRewriteUnattributableLegacyCompletions() async throws {
+        try StorageTestPreferences.preserve(in: self)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let storage = TaskStore(directory: root)
+        let home = Household.newLocal(name: "Home", members: [])
+        // Its task was deleted long ago, so no household can claim it.
+        let orphan = TaskCompletion(
+            id: UUID(), taskId: UUID(), taskName: "Gone", completedAt: Date(),
+            xpEarned: 10, streakBonus: 0, notes: nil, profileId: nil
+        )
+        await storage.saveCompletions([orphan])
+        try await storage.saveHouseholdIndexReliably(HouseholdIndex(
+            households: [home], activeHouseholdId: home.id,
+            schemaVersion: HouseholdIndex.currentSchemaVersion
+        ))
+        let completionsFile = root.appendingPathComponent("completions.json")
+        let past = Date(timeIntervalSince1970: 1_000_000)
+        try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: completionsFile.path)
+
+        await DataStore(store: storage).load()
+
+        let modified = try FileManager.default.attributesOfItem(atPath: completionsFile.path)[.modificationDate] as? Date
+        XCTAssertEqual(modified, past)
     }
 
     func testJoinedMemberCanChangeScopeAndPersonalCompletionStaysOffLeaderboard() async throws {

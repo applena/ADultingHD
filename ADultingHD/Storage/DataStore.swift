@@ -377,8 +377,13 @@ final class DataStore {
                 let homeTasks = home.id == activeId ? loadedWorkspace.0 : await store.loadTasks(for: home.id)
                 for task in homeTasks { ownersByTaskID[task.id, default: []].insert(home.id) }
             }
-            scopedCompletions = Self.attributingLegacyCompletions(scopedCompletions, ownersByTaskID: ownersByTaskID)
-            await store.saveCompletions(scopedCompletions)
+            let attributed = Self.attributingLegacyCompletions(scopedCompletions, ownersByTaskID: ownersByTaskID)
+            // Un-attributable completions stay nil; only save when something
+            // changed, or every launch and reload rewrites the whole history.
+            if attributed.map(\.householdId) != scopedCompletions.map(\.householdId) {
+                scopedCompletions = attributed
+                await store.saveCompletions(scopedCompletions)
+            }
         }
         var finalIndex = loadedIndex
         var indexNeedsSave = false
@@ -678,8 +683,7 @@ final class DataStore {
         }
 
         if let taskIdx = tasks.firstIndex(where: { $0.id == completion.taskId }) {
-            let lastRemaining = completions.filter { $0.taskId == completion.taskId }.map(\.completedAt).max()
-            tasks[taskIdx].lastCompleted = lastRemaining
+            tasks[taskIdx].lastCompleted = Self.latestCompletionDates(completions)[completion.taskId]
             let hasLaterCompletion = completions.contains {
                 $0.taskId == completion.taskId && $0.completedAt > completion.completedAt
             }
@@ -1568,27 +1572,40 @@ final class DataStore {
     }
 
     /// Pull latest from CloudKit and merge, preferring higher XP / more recent completions.
-    func pullFromCloudKit() async {
+    /// Returns false only when a CloudKit pull was attempted and failed.
+    @discardableResult
+    func pullFromCloudKit() async -> Bool {
         if isReloading {
             pendingReload = .cloudKit
-            return
+            return true
         }
         isReloading = true
         defer {
             isReloading = false
             drainPendingReload()
         }
-        await householdWorkspaceStore.withSerializedAccess {
+        return await householdWorkspaceStore.withSerializedAccess {
             await pullSerializedWorkspaceFromCloudKit(for: activeHousehold)
         }
     }
 
-    private func pullSerializedWorkspaceFromCloudKit(for target: Household) async {
+    @discardableResult
+    private func pullSerializedWorkspaceFromCloudKit(for target: Household) async -> Bool {
         guard activeHouseholdId == target.id,
               target.isCloudBacked,
-              ckSync.isAvailable,
-              let payload = await ckSync.pullAll(for: target) else { return }
+              ckSync.isAvailable else { return true }
+        guard let payload = await ckSync.pullAll(for: target) else { return false }
         await applyCloudKitPayloadWhileSerialized(payload, for: target)
+        return true
+    }
+
+    /// Settings "Sync Now": re-read local and iCloud files, then pull the
+    /// active household from CloudKit when it is shared. Returns false when
+    /// the CloudKit pull failed.
+    func syncNow() async -> Bool {
+        await load()
+        guard isHouseholdSharingEnabled, activeHousehold.isCloudBacked else { return true }
+        return await pullFromCloudKit()
     }
 
     private func applyCloudKitPayloadWhileSerialized(_ payload: CloudKitPayload, for target: Household) async {
@@ -1679,12 +1696,10 @@ final class DataStore {
     static func mergeCloudTasks(
         _ cloudTasks: [HouseholdTask],
         preserving localTasks: [HouseholdTask],
-        completions: [TaskCompletion] = []
+        completions: [TaskCompletion]
     ) -> [HouseholdTask] {
         let localByID = Dictionary(localTasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let latestCompletion = completions.reduce(into: [UUID: Date]()) { result, completion in
-            result[completion.taskId] = max(result[completion.taskId] ?? .distantPast, completion.completedAt)
-        }
+        let latestCompletion = latestCompletionDates(completions)
         return cloudTasks.map { cloudTask in
             var merged = cloudTask
             merged.lastCompleted = latestCompletion[cloudTask.id] ?? cloudTask.lastCompleted
@@ -1693,10 +1708,17 @@ final class DataStore {
                 merged.createdAt = localTask.createdAt
             }
             let completedElsewhere = (merged.lastCompleted ?? .distantPast) > (localTask.lastCompleted ?? .distantPast)
-            if cloudTask.scheduledOverrideDate == nil, !completedElsewhere {
+            if !completedElsewhere {
                 merged.scheduledOverrideDate = localTask.scheduledOverrideDate
             }
             return merged
+        }
+    }
+
+    /// Each task's most recent completion: the source of `lastCompleted`.
+    static func latestCompletionDates(_ completions: [TaskCompletion]) -> [UUID: Date] {
+        completions.reduce(into: [:]) { result, completion in
+            result[completion.taskId] = max(result[completion.taskId] ?? .distantPast, completion.completedAt)
         }
     }
 
@@ -2262,7 +2284,10 @@ final class DataStore {
                 .union(householdIndex.orphanedPersonalTaskIDs)
             let cloudTasks = payload.tasks.filter { !$0.isPersonal && !destinationPrivateIDs.contains($0.id) }
             let cloudIDs = Set(cloudTasks.map(\.id))
-            let destinationTasks = Self.mergeCloudTasks(cloudTasks, preserving: savedTasks)
+            let savedCompletions = await store.loadCompletions().filter { $0.householdId == joined.id }
+            let destinationTasks = Self.mergeCloudTasks(
+                cloudTasks, preserving: savedTasks, completions: savedCompletions + payload.completions
+            )
                 + savedTasks.filter { !cloudIDs.contains($0.id) && (!payload.personalTaskIDs.contains($0.id) || $0.isPersonal) }
             var mergedTasks = destinationTasks
             var mergedStock = savedStock
