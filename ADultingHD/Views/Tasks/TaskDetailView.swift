@@ -92,7 +92,7 @@ struct TaskDetailView: View {
     // MARK: - Header
 
     private func headerCard(_ task: HouseholdTask) -> some View {
-        let status = task.dueStatus()
+        let status = dataStore.dueStatus(of: task)
         return VStack(spacing: 12) {
             HStack(alignment: .top) {
                 Image(systemName: task.category.icon)

@@ -35,7 +35,7 @@ enum IncomingHouseholdShareError: LocalizedError {
 @Observable
 @MainActor
 final class DataStore {
-    var tasks: [HouseholdTask] = []
+    var tasks: [HouseholdTask] = [] { didSet { derivedCache = nil } }
     var profile: UserProfile = UserProfile()
     var completions: [TaskCompletion] = []
     var supplyStock: [String: SupplyStock] = [:]
@@ -149,7 +149,19 @@ final class DataStore {
     /// app is foregrounded — SwiftUI has no other reason to re-render those
     /// views, since nothing about `tasks` itself changed. Advanced only by
     /// `refreshForCurrentDay()`.
-    private(set) var currentDay: Date = Calendar.current.startOfDay(for: Date())
+    private(set) var currentDay: Date = Calendar.current.startOfDay(for: Date()) { didSet { derivedCache = nil } }
+
+    @ObservationIgnored private var derivedCache: DerivedTaskState?
+
+    /// Schedules derived from `tasks` as of `currentDay`, rebuilt only when
+    /// either changes. Reading it observes both.
+    var derivedTaskState: DerivedTaskState {
+        let tasks = tasks, day = currentDay
+        if let derivedCache { return derivedCache }
+        let state = DerivedTaskState(tasks: tasks, day: day)
+        derivedCache = state
+        return state
+    }
 
     @ObservationIgnored
     private var dayRolloverObserverTokens: [NSObjectProtocol] = []
@@ -172,27 +184,8 @@ final class DataStore {
 
     var activeTasks: [HouseholdTask] { tasks.filter(\.isActive) }
 
-    /// (task, occurrence) for every active, currently-due task, sorted by
-    /// occurrence ascending (longest-missed first). Computed once per
-    /// task — rather than inside `dueTasks`/`overdueTasks`' own sort
-    /// comparators — so `nextOccurrence()`'s calendar search doesn't rerun
-    /// on every comparison, and `overdueTasks` can reuse the same sorted,
-    /// already-filtered list instead of re-deriving it.
-    private var sortedDueTasksWithOccurrence: [(task: HouseholdTask, occurrence: Date)] {
-        activeTasks
-            .compactMap { task -> (task: HouseholdTask, occurrence: Date)? in
-                guard let occurrence = task.nextOccurrence(),
-                      Recurrence.isDue(occurrence: occurrence, on: currentDay, calendar: .current)
-                else { return nil }
-                return (task, occurrence)
-            }
-            .sorted { $0.occurrence < $1.occurrence }
-    }
-
     /// Active tasks due on or before `currentDay`, longest-missed first.
-    /// Overdue tasks (earlier occurrence) always sort above tasks due today,
-    /// since sorting is purely by occurrence date ascending.
-    var dueTasks: [HouseholdTask] { sortedDueTasksWithOccurrence.map(\.task) }
+    var dueTasks: [HouseholdTask] { derivedTaskState.due }
 
     /// Active tasks with no schedule that haven't been done yet. Shown on
     /// Home so a name-only task is visible, but never counted as due.
@@ -204,10 +197,11 @@ final class DataStore {
     /// carried-forward misses, not merely due today. Surfaced in the task
     /// list, Schedule, and dashboard so carry-forward is visible, not just
     /// a silent sort-order nudge.
-    var overdueTasks: [HouseholdTask] {
-        sortedDueTasksWithOccurrence
-            .filter { Recurrence.isOverdue(occurrence: $0.occurrence, on: currentDay, calendar: .current) }
-            .map(\.task)
+    var overdueTasks: [HouseholdTask] { derivedTaskState.overdue }
+
+    /// Due state for a task row, on the same day the lists use.
+    func dueStatus(of task: HouseholdTask) -> (isDue: Bool, isOverdue: Bool, daysOverdue: Int) {
+        derivedTaskState.status(of: task)
     }
 
     /// Every member's completions in the active household (legacy
@@ -981,8 +975,8 @@ final class DataStore {
     /// overdue." Dropping a task back onto the day it's already shown on is
     /// a no-op, including an overdue task dropped back onto "today" — it's
     /// displayed there via carry-forward (see `Recurrence`'s doc comment),
-    /// not because today is its true occurrence, so the no-op check mirrors
-    /// `ScheduleView.tasksByDate`'s bucketing rule rather than comparing
+    /// not because today is its true occurrence, so the no-op check uses
+    /// `DerivedTaskState.isShown`, the rule Schedule buckets by, rather than comparing
     /// `date` against the raw occurrence directly. A thin wrapper around
     /// `updateTask` — it shares that method's persistence (dual-write,
     /// reminder sync) rather than a heavier one-off, and `RecurrenceRule`
@@ -1013,8 +1007,7 @@ final class DataStore {
 
         // Already shown there: nothing to change, but the task is where asked.
         if let currentOccurrence = task.nextOccurrence(calendar: calendar),
-           calendar.isDate(currentOccurrence, inSameDayAs: targetDay)
-            || (calendar.isDate(targetDay, inSameDayAs: today) && Recurrence.isDue(occurrence: currentOccurrence, on: today, calendar: calendar)) {
+           DerivedTaskState.isShown(occurrence: currentOccurrence, on: targetDay, today: today, calendar: calendar) {
             return true
         }
 

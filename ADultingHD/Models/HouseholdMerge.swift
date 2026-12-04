@@ -47,6 +47,12 @@ enum TaskDuplicates {
         return "\(task.isPersonal)|\(room)|\(name)"
     }
 
+    /// Stops at the first repeated key; cheaper than `groups` for a badge.
+    static func hasDuplicates(in tasks: [HouseholdTask]) -> Bool {
+        var seen = Set<String>()
+        return tasks.contains { !seen.insert(key(for: $0)).inserted }
+    }
+
     static func groups(in tasks: [HouseholdTask]) -> [[HouseholdTask]] {
         let grouped = Dictionary(grouping: tasks, by: key(for:))
         return grouped.values.filter { $0.count > 1 }

@@ -174,12 +174,10 @@ struct DashboardView: View {
         }
     }
 
-    private var todayTaskTotal: Int {
-        dataStore.dueTasks.count + dataStore.todayCompletions.count
-    }
-
     private var progressCard: some View {
-        HStack(spacing: 14) {
+        let done = dataStore.todayCompletions.count
+        let total = dataStore.dueTasks.count + done
+        return HStack(spacing: 14) {
             ZStack {
                 Circle().fill(Theme.hearthGold.opacity(0.18))
                 Image(systemName: "flame.fill").foregroundStyle(Theme.hearthGold)
@@ -188,11 +186,11 @@ struct DashboardView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 Text("Today’s progress").font(.headline)
-                ProgressView(value: Double(dataStore.todayCompletions.count), total: Double(max(todayTaskTotal, 1)))
+                ProgressView(value: Double(done), total: Double(max(total, 1)))
                     .tint(Theme.hearthGold)
             }
             Spacer()
-            Text("\(dataStore.todayCompletions.count) / \(todayTaskTotal)")
+            Text("\(done) / \(total)")
                 .font(.subheadline.weight(.bold))
         }
         .padding(14)
@@ -490,7 +488,7 @@ private struct HomeQuestRow: View {
 
     var body: some View {
         let color = Theme.roomColor(task.room)
-        let status = task.dueStatus()
+        let status = dataStore.dueStatus(of: task)
         HStack(spacing: 12) {
             // Only the leading content opens the task, so taps on the
             // checkmark and menu never also navigate.
