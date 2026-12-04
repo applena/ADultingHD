@@ -286,11 +286,8 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Task Management") {
-                NavigationLink { ManageTasksView() } label: {
-                    Label("Manage Active Tasks", systemImage: "checklist")
-                }
-                if storeManager.isPro {
+            if storeManager.isPro {
+                Section("Task Management") {
                     Toggle("Seasonal Task Suggestions", isOn: $showSeasonalSection)
                     Text("Show a dashboard card suggesting tasks for the current season.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -694,28 +691,3 @@ private struct BackupShareSheet: UIViewControllerRepresentable {
 }
 #endif
 
-// MARK: - Manage Tasks View
-
-struct ManageTasksView: View {
-    @Environment(DataStore.self) private var dataStore
-
-    var body: some View {
-        List {
-            Section {
-                ForEach(dataStore.tasks.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { task in
-                    Toggle(isOn: Binding(
-                        get: { task.isActive },
-                        set: { _ in Task { await dataStore.toggleTask(task) } }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(task.name).font(.subheadline)
-                            Text("\(task.frequency.rawValue) · \(task.roomDisplayName) · \(task.estimatedMinutes)m")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-        }
-        .navigationTitle("Manage Tasks")
-    }
-}

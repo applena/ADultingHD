@@ -22,7 +22,7 @@ struct TaskListView: View {
     @State private var showAddCustom = false
     @State private var showProUpgrade = false
     @State private var showDuplicateReview = false
-    @State private var duplicateToDelete: HouseholdTask?
+    @State private var taskToDelete: HouseholdTask?
 
     init(initialTab: TaskTab = .myTasks, initialRoom: String? = nil) {
         _selectedTab = State(initialValue: initialTab)
@@ -195,9 +195,11 @@ struct TaskListView: View {
             Section {
                 ForEach(filteredTasks) { task in
                     TaskRow(task: task)
+                        .taskRowActions(task) { taskToDelete = task }
                 }
             }
         }
+        .confirmDeleteTask($taskToDelete)
         #if os(macOS)
         .listStyle(.inset)
         #endif
@@ -219,7 +221,7 @@ struct TaskListView: View {
                                 }
                                 Spacer()
                                 Button("Remove", role: .destructive) {
-                                    duplicateToDelete = task
+                                    taskToDelete = task
                                 }
                                 .buttonStyle(.borderless)
                             }
@@ -233,21 +235,7 @@ struct TaskListView: View {
                     Button("Done") { showDuplicateReview = false }
                 }
             }
-            .confirmationDialog(
-                "Remove duplicate chore?",
-                isPresented: Binding(
-                    get: { duplicateToDelete != nil },
-                    set: { if !$0 { duplicateToDelete = nil } }
-                ),
-                presenting: duplicateToDelete
-            ) { task in
-                Button("Remove \(task.name)", role: .destructive) {
-                    Task { await dataStore.deleteTask(task) }
-                    duplicateToDelete = nil
-                }
-            } message: { _ in
-                Text("This removes this copy from the household. Past completions remain in your history.")
-            }
+            .confirmDeleteTask($taskToDelete)
         }
     }
 
@@ -422,18 +410,18 @@ struct TaskRow: View {
     var body: some View {
         let status = task.dueStatus()
         HStack(spacing: 8) {
-            Button {
-                Task { await dataStore.toggleTask(task) }
-            } label: {
-                Image(systemName: task.isActive ? "checkmark.circle.fill" : "pause.circle")
+            if task.isActive {
+                CompleteTaskButton(task: task)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Complete \(task.name)")
+            } else {
+                // Paused: resumed from the row's swipe/context menu or detail.
+                Image(systemName: "pause.circle")
                     .font(.title3)
-                    .foregroundStyle(task.isActive ? Theme.successGreen : .secondary)
+                    .foregroundStyle(.secondary)
                     .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    .accessibilityLabel("Paused")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(task.isActive ? "Pause \(task.name)" : "Restore \(task.name)")
-            .accessibilityValue(task.isActive ? "Active" : "Paused")
 
             NavigationLink(value: TaskNavDestination.detail(task)) {
                 HStack(spacing: 10) {

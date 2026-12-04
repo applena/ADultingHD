@@ -308,14 +308,13 @@ struct ScheduleView: View {
 
     private func todayTaskRow(_ task: HouseholdTask) -> some View {
         HStack(spacing: 10) {
-            Button {
-                Task { await dataStore.completeTask(task) }
-            } label: {
+            CompleteTaskButton(task: task) {
                 Image(systemName: "circle")
                     .foregroundStyle(.secondary)
                     .imageScale(.small)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Complete \(task.name)")
 
             Text(task.name)
                 .font(.subheadline)

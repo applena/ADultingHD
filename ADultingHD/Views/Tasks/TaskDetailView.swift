@@ -9,7 +9,7 @@ struct TaskDetailView: View {
     @State private var showAssigneePicker = false
     @State private var isUpdatingScope = false
     @State private var showEditSheet = false
-    @State private var showDeleteConfirm = false
+    @State private var taskToDelete: HouseholdTask?
 
     /// The live task. `task` is only a fallback for the frame in which the
     /// task disappears (deleted, or the household switched); the view then
@@ -62,7 +62,14 @@ struct TaskDetailView: View {
                     Button { showEditSheet = true } label: {
                         Label("Edit Task", systemImage: "pencil")
                     }
-                    Button(role: .destructive) { showDeleteConfirm = true } label: {
+                    Button {
+                        Task { await dataStore.toggleTask(currentTask) }
+                    } label: {
+                        currentTask.isActive
+                            ? Label("Pause Task", systemImage: "pause.circle")
+                            : Label("Resume Task", systemImage: "play.circle")
+                    }
+                    Button(role: .destructive) { taskToDelete = currentTask } label: {
                         Label("Delete Task", systemImage: "trash")
                     }
                 } label: {
@@ -76,16 +83,7 @@ struct TaskDetailView: View {
         .sheet(isPresented: $showEditSheet) {
             EditTaskView(task: currentTask)
         }
-        .confirmationDialog("Delete Task?", isPresented: $showDeleteConfirm) {
-            Button("Delete", role: .destructive) {
-                Task {
-                    await dataStore.deleteTask(currentTask)
-                    dismiss()
-                }
-            }
-        } message: {
-            Text("This will permanently delete \"\(currentTask.name)\" and cannot be undone.")
-        }
+        .confirmDeleteTask($taskToDelete) { dismiss() }
     }
 
     // MARK: - Header
@@ -111,6 +109,11 @@ struct TaskDetailView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                         }
+                        if !task.isActive {
+                            Label("Paused", systemImage: "pause.circle")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
 
@@ -133,7 +136,7 @@ struct TaskDetailView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
-                            .background(Theme.streakOrange, in: Capsule())
+                            .background(Theme.xpFill, in: Capsule())
                     }
                 }
             }

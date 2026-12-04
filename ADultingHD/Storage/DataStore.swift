@@ -552,8 +552,24 @@ final class DataStore {
     func completeTask(_ task: HouseholdTask, notes: String? = nil) async {
         let expectedHouseholdID = activeHouseholdId
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
-            guard let currentTask = tasks.first(where: { $0.id == task.id }) else { return }
+            guard let currentTask = tasks.first(where: { $0.id == task.id }),
+                  !Self.isDuplicateCompletion(of: task.id, by: profile.id, at: Date(), in: completions) else { return }
             await completeTaskWhileSerialized(currentTask, notes: notes)
+        }
+    }
+
+    /// Completion is not idempotent (each one records XP and coins), so a
+    /// second completion of the same task by the same person within this
+    /// window is treated as a double tap, whichever screen it came from.
+    static let duplicateCompletionWindow: TimeInterval = 2
+
+    static func isDuplicateCompletion(
+        of taskID: UUID, by profileID: UUID, at date: Date, in completions: [TaskCompletion]
+    ) -> Bool {
+        completions.contains {
+            $0.taskId == taskID
+                && ($0.profileId == nil || $0.profileId == profileID)
+                && abs(date.timeIntervalSince($0.completedAt)) < duplicateCompletionWindow
         }
     }
 

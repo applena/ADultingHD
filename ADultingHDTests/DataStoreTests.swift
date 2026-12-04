@@ -323,6 +323,32 @@ final class DataStoreTests: XCTestCase {
         XCTAssertFalse(dataStore.dueTasks.contains { $0.id == task.id })
     }
 
+    func testDoubleTapCompletesOnce() async throws {
+        let dataStore = DataStore()
+        let task = makeTask(frequency: .daily)
+        dataStore.tasks = [task]
+
+        async let first: Void = dataStore.completeTask(task)
+        async let second: Void = dataStore.completeTask(task)
+        _ = await (first, second)
+
+        XCTAssertEqual(dataStore.completions.filter { $0.taskId == task.id }.count, 1)
+    }
+
+    func testDuplicateCompletionWindowIsPerTaskAndPerson() {
+        let task = makeTask()
+        let me = UUID()
+        let now = Date()
+        let mine = TaskCompletion(
+            id: UUID(), taskId: task.id, taskName: task.name, completedAt: now,
+            xpEarned: 10, streakBonus: 0, notes: nil, profileId: me
+        )
+        XCTAssertTrue(DataStore.isDuplicateCompletion(of: task.id, by: me, at: now.addingTimeInterval(1), in: [mine]))
+        XCTAssertFalse(DataStore.isDuplicateCompletion(of: task.id, by: me, at: now.addingTimeInterval(5), in: [mine]))
+        XCTAssertFalse(DataStore.isDuplicateCompletion(of: task.id, by: UUID(), at: now, in: [mine]))
+        XCTAssertFalse(DataStore.isDuplicateCompletion(of: UUID(), by: me, at: now, in: [mine]))
+    }
+
     func testUnscheduledTaskDoesNotBlockRecurringConsistencyBonuses() async throws {
         let dataStore = DataStore()
         let recurringTask = makeTask(frequency: .daily)

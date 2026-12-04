@@ -571,7 +571,7 @@ private struct HomeQuestRow: View {
     @Environment(DataStore.self) private var dataStore
     let task: HouseholdTask
     let onEdit: () -> Void
-    @State private var isCompleting = false
+    @State private var taskToDelete: HouseholdTask?
 
     var body: some View {
         let color = Theme.roomColor(task.room)
@@ -591,27 +591,14 @@ private struct HomeQuestRow: View {
 
             Spacer()
 
-            Button {
-                guard !isCompleting else { return }
-                isCompleting = true
-                Task {
-                    await dataStore.completeTask(task)
-                    isCompleting = false
-                }
-            } label: {
-                Image(systemName: "checkmark.circle")
-                    .font(.title3)
-                    .foregroundStyle(Theme.onTwilightSuccess)
-                    .frame(width: 36, height: 36)
-            }
-            .buttonStyle(.plain)
-            .disabled(isCompleting)
-            .accessibilityLabel("Mark complete")
+            CompleteTaskButton(task: task, tint: Theme.onTwilightSuccess, size: 36)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Mark complete")
 
             Menu {
                 Button("Edit task", systemImage: "pencil", action: onEdit)
                 Button("Delete task", systemImage: "trash", role: .destructive) {
-                    Task { await dataStore.deleteTask(task) }
+                    taskToDelete = task
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -628,6 +615,7 @@ private struct HomeQuestRow: View {
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(Theme.cream.opacity(0.08))
         }
+        .confirmDeleteTask($taskToDelete)
     }
 }
 
@@ -640,12 +628,6 @@ struct DueTaskRow: View {
     /// button below so tapping to complete a task and tapping to edit it
     /// don't fight over the same gesture.
     let onSelect: () -> Void
-    /// Guards against a double-tap completing the same task twice before
-    /// `completeTask` finishes and the row leaves Today's Tasks — completion
-    /// isn't idempotent (each call records a new `TaskCompletion` and grants
-    /// XP/coins again), unlike the Completed Tasks row's undo button, which
-    /// a repeat tap safely no-ops.
-    @State private var isCompleting = false
 
     var body: some View {
         let status = task.dueStatus()
@@ -691,22 +673,9 @@ struct DueTaskRow: View {
 
             Spacer()
 
-            Button {
-                guard !isCompleting else { return }
-                isCompleting = true
-                Task {
-                    await dataStore.completeTask(task)
-                    isCompleting = false
-                }
-            } label: {
-                Image(systemName: "checkmark.circle")
-                    .font(.title3)
-                    .foregroundStyle(Theme.onTwilightSuccess)
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .disabled(isCompleting)
-            .accessibilityLabel("Mark complete")
+            CompleteTaskButton(task: task, tint: Theme.onTwilightSuccess)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Mark complete")
         }
         .padding(.vertical, 4)
     }
@@ -855,11 +824,8 @@ struct CompleteTaskSheet: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        Task {
-                            await dataStore.completeTask(task, notes: notes.isEmpty ? nil : notes)
-                            dismiss()
-                        }
+                    CompleteTaskButton(task: task, notes: notes.isEmpty ? nil : notes, onCompleted: { dismiss() }) {
+                        Text("Done")
                     }
                 }
             }
