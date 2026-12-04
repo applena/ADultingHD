@@ -98,9 +98,7 @@ struct ScheduleView: View {
         VStack(spacing: Theme.sectionSpacing) {
             scheduleHeader(todayTasks: todayTasks, dueCount: dueCount)
 
-            DatePicker("Week starting", selection: $selectedDate, displayedComponents: .date)
-                .datePickerStyle(.graphical)
-                .card()
+            weekStrip
 
             if dueCount > 0 {
                 dueSummaryChip
@@ -115,10 +113,42 @@ struct ScheduleView: View {
                 // only drop target a drag-to-reschedule gesture has, and an
                 // otherwise-free day is exactly where a user would want to
                 // move a task to (issue #25).
-                weekDayCard(date: date, tasks: tasksByDate[date] ?? [])
+                weekDayCard(date: date, tasks: tasksByDate[date] ?? [], todayListedAbove: !todayByRoom.isEmpty)
             }
         }
         .padding()
+    }
+
+    /// A one-line week picker: step a week at a time, jump to a date, or
+    /// return to today, without a month calendar pushing the list down.
+    private var weekStrip: some View {
+        HStack(spacing: 4) {
+            Button { shiftWeek(by: -1) } label: {
+                Image(systemName: "chevron.left").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Previous Week")
+
+            DatePicker("Week starting", selection: $selectedDate, displayedComponents: .date)
+                .datePickerStyle(.compact)
+                .labelsHidden()
+
+            Spacer(minLength: 0)
+
+            if !calendar.isDateInToday(selectedDate) {
+                Button("Today") { selectedDate = Date() }
+                    .font(.subheadline.weight(.semibold))
+            }
+
+            Button { shiftWeek(by: 1) } label: {
+                Image(systemName: "chevron.right").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Next Week")
+        }
+        .card()
+    }
+
+    private func shiftWeek(by weeks: Int) {
+        selectedDate = calendar.date(byAdding: .day, value: 7 * weeks, to: selectedDate) ?? selectedDate
     }
 
     #if os(macOS)
@@ -152,7 +182,7 @@ struct ScheduleView: View {
                 ForEach(dates, id: \.self) { date in
                     // Always render the card — see the iOS layout's comment
                     // above; the same reasoning applies to both layouts.
-                    weekDayCard(date: date, tasks: tasksByDate[date] ?? [])
+                    weekDayCard(date: date, tasks: tasksByDate[date] ?? [], todayListedAbove: !todayByRoom.isEmpty)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -335,15 +365,23 @@ struct ScheduleView: View {
                 .foregroundStyle(.tertiary)
         }
         .padding(.vertical, 3)
+        .contextMenu {
+            if task.frequency != .daily {
+                RescheduleMenuItems(task: task) { taskToReschedule = task }
+            }
+        }
     }
 
     @ViewBuilder
-    private func weekDayCard(date: Date, tasks: [HouseholdTask]) -> some View {
+    private func weekDayCard(date: Date, tasks: [HouseholdTask], todayListedAbove: Bool) -> some View {
+        // Today's tasks are already listed in the Today card; its day card
+        // stays (as a drop target) but doesn't list them a second time.
+        let listsTasks = !(todayListedAbove && calendar.isDateInToday(date))
         // Past days are not drop targets: a move there would be refused.
         if date < calendar.startOfDay(for: Date()) {
-            weekDayCardContent(date: date, tasks: tasks, acceptsDrops: false)
+            weekDayCardContent(date: date, tasks: tasks, acceptsDrops: false, listsTasks: listsTasks)
         } else {
-            weekDayCardContent(date: date, tasks: tasks, acceptsDrops: true)
+            weekDayCardContent(date: date, tasks: tasks, acceptsDrops: true, listsTasks: listsTasks)
                 .dropDestination(for: String.self) { items, _ in
                     guard let idString = items.first,
                           let taskId = UUID(uuidString: idString),
@@ -356,7 +394,7 @@ struct ScheduleView: View {
         }
     }
 
-    private func weekDayCardContent(date: Date, tasks: [HouseholdTask], acceptsDrops: Bool) -> some View {
+    private func weekDayCardContent(date: Date, tasks: [HouseholdTask], acceptsDrops: Bool, listsTasks: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(date, format: .dateTime.weekday(.wide).month().day())
@@ -379,9 +417,13 @@ struct ScheduleView: View {
                 Text(acceptsDrops ? "Nothing scheduled — drop a task here to move it" : "Nothing scheduled")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
+            } else if !listsTasks {
+                Text("Listed in Today's Tasks above")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
             }
 
-            ForEach(tasks) { task in
+            ForEach(listsTasks ? tasks : []) { task in
                 let status = task.dueStatus()
                 // Daily tasks are "due" every day by design, so dragging one
                 // to another day wouldn't have a distinct effect — only
@@ -428,7 +470,7 @@ struct ScheduleView: View {
                 }
             }
 
-            if !tasks.isEmpty {
+            if listsTasks && !tasks.isEmpty {
                 let totalMinutes = tasks.totalMinutes
                 let totalXP = tasks.totalXP
                 HStack {

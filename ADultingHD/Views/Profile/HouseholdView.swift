@@ -5,13 +5,65 @@ struct HouseholdView: View {
 
     @State private var metric: ContributionMetric = .tasks
     @State private var period: ContributionPeriod = .week
+    @State private var sharePresentation = HouseholdSharePresentation()
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            leaderboard(at: context.date)
+        Group {
+            if dataStore.hasMultipleAssignees {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    leaderboard(at: context.date)
+                }
+            } else {
+                soloInvite
+            }
         }
         .navigationTitle("Leaderboard")
         .rootTabNavigation("Leaderboard")
+    }
+
+    /// A one-person household has nobody to rank, so this tab asks the
+    /// player to invite someone instead of showing an empty leaderboard.
+    private var soloInvite: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Chores are better shared", systemImage: "person.2.fill")
+                        .font(.headline)
+                        .foregroundStyle(Theme.accent)
+                    Text("Invite someone to \(dataStore.activeHousehold.name) to split the work and compete on a weekly leaderboard.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("leaderboard-root-header")
+
+                if Features.cloudKitSharing {
+                    Button {
+                        Task { await sharePresentation.prepare(using: dataStore) }
+                    } label: {
+                        Label(sharePresentation.isPreparing ? "Preparing…" : "Invite Someone",
+                              systemImage: "person.crop.circle.badge.plus")
+                    }
+                    .disabled(sharePresentation.isPreparing)
+                    if let errorMessage = sharePresentation.errorMessage {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(Theme.warningRed)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+        .sheet(item: sharePresentation.payloadBinding) { payload in
+            CloudShareSheet(
+                share: payload.share,
+                container: payload.container,
+                householdName: payload.householdName,
+                onDismiss: sharePresentation.dismiss
+            )
+        }
     }
 
     private func leaderboard(at date: Date) -> some View {
@@ -116,7 +168,7 @@ struct HouseholdView: View {
             }
 
             // Recent Activity, from stored completions so it survives relaunch.
-            if dataStore.hasMultipleAssignees, !contributions.isEmpty {
+            if !contributions.isEmpty {
                 Section("Recent Activity") {
                     ForEach(contributions.prefix(10)) { completion in
                         let member = dataStore.completer(of: completion)

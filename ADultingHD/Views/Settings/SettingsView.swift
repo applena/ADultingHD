@@ -276,15 +276,7 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Stats") {
-                LabeledContent("Tasks Completed", value: "\(dataStore.profile.totalTasksCompleted)")
-                LabeledContent("Total XP", value: "\(dataStore.profile.totalXP)")
-                LabeledContent("Level", value: "\(dataStore.profile.level) — \(dataStore.profile.levelTitle)")
-                LabeledContent("Active / Total Tasks", value: "\(dataStore.activeTasks.count) / \(dataStore.tasks.count)")
-                if let joinDate = dataStore.profile.joinDate as Date? {
-                    LabeledContent("Member Since") { Text(joinDate, style: .date) }
-                }
-            }
+            dataSection
 
             if storeManager.isPro {
                 Section("Task Management") {
@@ -298,6 +290,39 @@ struct SettingsView: View {
         .formStyle(.grouped)
     }
 
+    /// Backup, restore, and reset live together in one place.
+    private var dataSection: some View {
+        Section("Data") {
+            if storeManager.isPro {
+                Button { exportData() } label: {
+                    Label(isExporting ? "Preparing Backup…" : "Export Backup", systemImage: "square.and.arrow.up")
+                }
+                .disabled(isExporting)
+                .accessibilityIdentifier("export-backup")
+                Button { showImportPicker = true } label: {
+                    Label("Import Backup", systemImage: "square.and.arrow.down")
+                }
+                if let importOutcome {
+                    Label(importOutcome.message, systemImage: importOutcome.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(importOutcome.isSuccess ? Theme.successGreen : Theme.warningRed)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Button { showProUpgrade = true } label: {
+                    Label("Backup & Restore (Pro)", systemImage: "crown.fill")
+                        .foregroundStyle(Theme.xpGold)
+                }
+            }
+            Button(role: .destructive) {
+                showResetConfirm = true
+            } label: {
+                Label("Reset All Data", systemImage: "trash")
+                    .foregroundStyle(Theme.warningRed)
+            }
+        }
+    }
+
     // MARK: - Household Tab
 
     private var householdTab: some View {
@@ -308,14 +333,6 @@ struct SettingsView: View {
 
             Section("Current") {
                 LabeledContent("Active Household", value: dataStore.activeHousehold.name)
-            }
-
-            Section("Members") {
-                NavigationLink {
-                    HouseholdView()
-                } label: {
-                    Label("Members & Leaderboard", systemImage: "person.3.fill")
-                }
             }
 
             if storeManager.isPro {
@@ -389,9 +406,6 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Backup") {
-                    ProPromptCard(title: "Data Export & Import", icon: "square.and.arrow.up")
-                }
             }
 
         }
@@ -500,36 +514,6 @@ struct SettingsView: View {
                 }
                 Link(destination: Self.termsURL) {
                     Label("Terms of Use", systemImage: "doc.text")
-                }
-            }
-
-            Section("Data") {
-                if storeManager.isPro {
-                    Button { exportData() } label: {
-                        Label(isExporting ? "Preparing Backup…" : "Export Backup", systemImage: "square.and.arrow.up")
-                    }
-                    .disabled(isExporting)
-                    .accessibilityIdentifier("export-backup")
-                    Button { showImportPicker = true } label: {
-                        Label("Import Backup", systemImage: "square.and.arrow.down")
-                    }
-                    if let importOutcome {
-                        Label(importOutcome.message, systemImage: importOutcome.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(importOutcome.isSuccess ? Theme.successGreen : Theme.warningRed)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
-                    Button { showProUpgrade = true } label: {
-                        Label("Backup & Restore (Pro)", systemImage: "crown.fill")
-                            .foregroundStyle(Theme.xpGold)
-                    }
-                }
-                Button(role: .destructive) {
-                    showResetConfirm = true
-                } label: {
-                    Label("Reset All Data", systemImage: "trash")
-                        .foregroundStyle(Theme.warningRed)
                 }
             }
         }

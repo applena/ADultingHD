@@ -25,9 +25,6 @@ struct ProfileView: View {
                     statsGrid
                     detailedStatsLink
                     achievementsSection
-                    if storeManager.isPro && dataStore.householdProfiles.count > 1 {
-                        leaderboardPreview
-                    }
                     categoryBreakdown
                 }
                 .padding()
@@ -207,38 +204,6 @@ struct ProfileView: View {
             }
         }
         .card()
-    }
-
-    // MARK: - Leaderboard Preview
-
-    private var leaderboardPreview: some View {
-        NavigationLink {
-            HouseholdView()
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Household leaderboard", systemImage: "person.3.fill")
-                    .font(.headline)
-
-                ForEach(dataStore.weeklyLeaderboard.prefix(3)) { entry in
-                    let member = entry.profile
-                    HStack {
-                        CompactAvatarView(
-                            avatarState: member.avatarState,
-                            size: 28,
-                            isCurrentUser: member.id == dataStore.profile.id
-                        )
-                        Text(member.name)
-                            .font(.subheadline)
-                        Spacer()
-                        Text("\(entry.taskCount) tasks · \(entry.weeklyXP) XP")
-                            .font(.caption.bold())
-                            .foregroundStyle(Theme.xpGold)
-                    }
-                }
-            }
-            .card()
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Room Breakdown
