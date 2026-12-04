@@ -43,6 +43,13 @@ struct Household: Identifiable, Codable {
         return false
     }
 
+    /// Every task ID this household treats as private: marked personal here,
+    /// marked personal in its CloudKit zone, or waiting for that mark to be
+    /// released. Completions for these tasks are never uploaded.
+    var allPrivateTaskIDs: Set<UUID> {
+        personalTaskIDs.union(cloudPersonalTaskIDs).union(pendingPersonalTaskReleases)
+    }
+
     /// Backed by a CloudKit zone: this user shared it, or joined someone
     /// else's. Only such households have anything to push to or pull from.
     var isCloudBacked: Bool { shareRecordName != nil || !ownerIsCurrentUser }

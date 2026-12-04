@@ -830,9 +830,7 @@ final class DataStore {
     /// private IDs before removing a household so a later save in another
     /// household cannot upload those completions to its collaborators.
     private func retainOrphanedPersonalTaskOwnership(from household: Household) {
-        householdIndex.orphanedPersonalTaskIDs.formUnion(household.personalTaskIDs)
-        householdIndex.orphanedPersonalTaskIDs.formUnion(household.cloudPersonalTaskIDs)
-        householdIndex.orphanedPersonalTaskIDs.formUnion(household.pendingPersonalTaskReleases)
+        householdIndex.orphanedPersonalTaskIDs.formUnion(household.allPrivateTaskIDs)
     }
 
     private func personalTaskIDsForSync(householdID: UUID) -> Set<UUID> {
@@ -850,9 +848,7 @@ final class DataStore {
     private func privateTaskIDsForCompletionSync() -> Set<UUID> {
         var privateTaskIDs = Set<UUID>()
         for household in householdIndex.households {
-            privateTaskIDs.formUnion(household.personalTaskIDs)
-            privateTaskIDs.formUnion(household.cloudPersonalTaskIDs)
-            privateTaskIDs.formUnion(household.pendingPersonalTaskReleases)
+            privateTaskIDs.formUnion(household.allPrivateTaskIDs)
         }
         privateTaskIDs.formUnion(householdIndex.orphanedPersonalTaskIDs)
         privateTaskIDs.formUnion(tasks.filter(\.isPersonal).map(\.id))
@@ -1681,9 +1677,7 @@ final class DataStore {
         let cloudPersonalTaskIDs = payload.personalTaskIDs
             .union(payload.tasks.filter(\.isPersonal).map(\.id))
         let persistedPrivateTaskIDs = householdIndex.orphanedPersonalTaskIDs
-            .union(target.personalTaskIDs)
-            .union(target.cloudPersonalTaskIDs)
-            .union(target.pendingPersonalTaskReleases)
+            .union(target.allPrivateTaskIDs)
         let releasedPersonalTaskIDs = householdIndex.households
             .first(where: { $0.id == target.id })?
             .pendingPersonalTaskReleases ?? []
@@ -2338,8 +2332,7 @@ final class DataStore {
             let savedTasks = await store.loadTasks(for: joined.id)
             let savedStock = await store.loadSupplyStock(for: joined.id)
             let destinationPrivateIDs = Set(savedTasks.filter(\.isPersonal).map(\.id))
-                .union(joined.personalTaskIDs).union(joined.cloudPersonalTaskIDs)
-                .union(joined.pendingPersonalTaskReleases).union(payload.personalTaskIDs)
+                .union(joined.allPrivateTaskIDs).union(payload.personalTaskIDs)
                 .union(payload.tasks.filter(\.isPersonal).map(\.id))
                 .union(householdIndex.orphanedPersonalTaskIDs)
             let cloudTasks = payload.tasks.filter { !$0.isPersonal && !destinationPrivateIDs.contains($0.id) }
@@ -2358,8 +2351,7 @@ final class DataStore {
                     sourceTasks: sourceTasks, sourceStock: sourceStock,
                     destinationTasks: destinationTasks, destinationStock: savedStock,
                     destinationMemberIDs: Set(payload.profiles.map(\.id)).union([profile.id]),
-                    privateTaskIDs: source.personalTaskIDs.union(source.cloudPersonalTaskIDs)
-                        .union(source.pendingPersonalTaskReleases).union(destinationPrivateIDs)
+                    privateTaskIDs: source.allPrivateTaskIDs.union(destinationPrivateIDs)
                 )
                 mergedTasks = merge.tasks
                 mergedStock = merge.supplyStock

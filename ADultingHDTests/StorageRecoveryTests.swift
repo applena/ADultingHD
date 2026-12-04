@@ -71,6 +71,38 @@ final class StorageRecoveryTests: XCTestCase {
                               schemaVersion: HouseholdIndex.currentSchemaVersion)
     }
 
+    func testActiveHouseholdIsPerDevice() async throws {
+        let root = try temporaryDirectory()
+        let cloud = root.appendingPathComponent("cloud")
+        let phone = TaskStore(directory: root.appendingPathComponent("phone"), cloudDirectory: cloud)
+        let mac = TaskStore(directory: root.appendingPathComponent("mac"), cloudDirectory: cloud)
+        let home = Household.newLocal(name: "Home", members: [UserProfile()])
+        let cabin = Household.newLocal(name: "Cabin", members: [UserProfile()])
+        var index = HouseholdIndex(households: [home, cabin], activeHouseholdId: home.id,
+                                   schemaVersion: HouseholdIndex.currentSchemaVersion)
+        await mac.saveHouseholdIndex(index)
+
+        // The phone first adopts the synced choice, then switches.
+        let phoneFirst = await phone.loadHouseholdIndex()
+        XCTAssertEqual(phoneFirst?.activeHouseholdId, home.id)
+        index.activeHouseholdId = cabin.id
+        await phone.saveHouseholdIndex(index)
+
+        // The Mac sees the synced list but keeps its own active household.
+        let macIndex = await mac.loadHouseholdIndex()
+        XCTAssertEqual(macIndex?.households.count, 2)
+        XCTAssertEqual(macIndex?.activeHouseholdId, home.id)
+        let phoneIndex = await phone.loadHouseholdIndex()
+        XCTAssertEqual(phoneIndex?.activeHouseholdId, cabin.id)
+
+        // If the Mac's household is removed elsewhere, it falls back to the synced one.
+        let removed = HouseholdIndex(households: [cabin], activeHouseholdId: cabin.id,
+                                     schemaVersion: HouseholdIndex.currentSchemaVersion)
+        await phone.saveHouseholdIndex(removed)
+        let macAfterRemoval = await mac.loadHouseholdIndex()
+        XCTAssertEqual(macAfterRemoval?.activeHouseholdId, cabin.id)
+    }
+
     func testUndownloadedCloudIndexIsDetectedAndBootstrapIsNotMirrored() async throws {
         let root = try temporaryDirectory()
         let local = root.appendingPathComponent("local")

@@ -81,6 +81,9 @@ actor TaskStore {
     private var supplyStockURL: URL { documentsURL.appendingPathComponent("supply_stock.json") }
     private var householdURL: URL { documentsURL.appendingPathComponent("household.json") }
     private var householdIndexURL: URL { documentsURL.appendingPathComponent(Self.indexFilename) }
+    /// Device-only choices (never mirrored to iCloud), such as which
+    /// household this device has open.
+    private var deviceStateURL: URL { documentsURL.appendingPathComponent("device_state.json") }
 
     private func householdDir(_ householdId: UUID) -> URL {
         let dir = documentsURL
@@ -499,7 +502,31 @@ actor TaskStore {
 
     // MARK: - Household Index
 
+    /// Per-device state. Each device keeps its own active household, so
+    /// switching homes on a phone doesn't switch the Mac too.
+    private struct DeviceState: Codable {
+        var activeHouseholdId: UUID?
+    }
+
+    /// The synced index with this device's own active household applied.
+    /// Falls back to the synced value on first run after updating, or when
+    /// the household this device had open was removed elsewhere.
     func loadHouseholdIndex() -> HouseholdIndex? {
+        guard var index = loadSyncedHouseholdIndex() else { return nil }
+        if let data = try? Data(contentsOf: deviceStateURL),
+           let localID = (try? decoder.decode(DeviceState.self, from: data))?.activeHouseholdId,
+           index.households.contains(where: { $0.id == localID }) {
+            index.activeHouseholdId = localID
+        }
+        return index
+    }
+
+    private func saveDeviceState(activeHouseholdId: UUID) {
+        guard let data = try? encoder.encode(DeviceState(activeHouseholdId: activeHouseholdId)) else { return }
+        _ = try? writeLocal(data, to: deviceStateURL)
+    }
+
+    private func loadSyncedHouseholdIndex() -> HouseholdIndex? {
         let validate: (HouseholdIndex) -> Bool = { index in
             index.activeHousehold != nil
                 && Set(index.households.map(\.id)).count == index.households.count
@@ -515,6 +542,7 @@ actor TaskStore {
     }
 
     func saveHouseholdIndex(_ index: HouseholdIndex) {
+        saveDeviceState(activeHouseholdId: index.activeHouseholdId)
         guard let data = try? encoder.encode(index) else { return }
         dualWrite(data, local: householdIndexURL, filename: Self.indexFilename)
     }
@@ -524,6 +552,7 @@ actor TaskStore {
     func saveHouseholdIndexReliably(_ index: HouseholdIndex) throws {
         let data = try encoder.encode(index)
         try writeLocal(data, to: householdIndexURL)
+        saveDeviceState(activeHouseholdId: index.activeHouseholdId)
         mirrorToCloud(data, at: cloudURL(for: Self.indexFilename))
     }
 
@@ -613,6 +642,7 @@ actor TaskStore {
             try? fileManager.removeItem(at: cloud.appendingPathComponent("households", isDirectory: true))
         }
         try? fileManager.removeItem(at: householdIndexURL)
+        try? fileManager.removeItem(at: deviceStateURL)
         if let cloudIndex = cloudURL(for: Self.indexFilename) {
             try? fileManager.removeItem(at: cloudIndex)
         }
