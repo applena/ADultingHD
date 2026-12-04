@@ -189,8 +189,11 @@ private struct TaskFormView: View {
                 } label: {
                     Image(systemName: isExpanded ? "chevron.up" : "text.bubble")
                         .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(isExpanded ? "Hide step instructions" : "Add step instructions")
             }
             if isExpanded {
                 TextField("Instructions (optional)", text: item.instructions, axis: .vertical)

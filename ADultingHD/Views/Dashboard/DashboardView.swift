@@ -244,6 +244,7 @@ struct DashboardView: View {
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 11)
                 .padding(.vertical, 8)
+                .frame(minHeight: 44)
                 .foregroundStyle(selected ? Theme.adventureBlue : Theme.cream.opacity(0.86))
                 .background(selected ? Theme.cream : Theme.twilightSurface, in: Capsule())
         }
@@ -551,8 +552,11 @@ struct DashboardView: View {
                             } label: {
                                 Image(systemName: "plus.circle.fill")
                                     .foregroundStyle(Theme.onTwilightAccent)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Add \(suggestion.name)")
                         }
                         .padding(.vertical, 2)
                     }

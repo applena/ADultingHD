@@ -81,5 +81,8 @@ struct HouseholdChoreMergeView: View {
             }
             .interactiveDismissDisabled(isMerging)
         }
+        #if os(macOS)
+        .frame(minWidth: 420, minHeight: 360)
+        #endif
     }
 }

@@ -67,11 +67,17 @@ struct HomeOnboardingTourView: View {
                 tourHeader
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        homeHeader
-                        progressCard
-                        filterRow
-                        taskList
-                        addButtonRow
+                        // The replica is a picture of Home, not real content;
+                        // VoiceOver reads the coach card's explanation instead.
+                        VStack(alignment: .leading, spacing: 14) {
+                            homeHeader
+                            progressCard
+                            filterRow
+                            taskList
+                            addButtonRow
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Preview of the Home screen")
                         coachCard
                     }
                     .frame(maxWidth: 680)

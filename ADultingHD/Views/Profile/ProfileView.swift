@@ -42,6 +42,7 @@ struct ProfileView: View {
                 Button { showSettings = true } label: {
                     Image(systemName: "gear")
                 }
+                .accessibilityLabel("Settings")
             }
         }
         .sheet(isPresented: $showSettings) {

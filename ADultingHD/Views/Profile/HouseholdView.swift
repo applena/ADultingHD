@@ -69,7 +69,7 @@ struct HouseholdView: View {
                         Text("\(rank)")
                             .font(.headline)
                             .foregroundStyle(rank == 1 ? Theme.xpGold : .secondary)
-                            .frame(width: 24)
+                            .frame(minWidth: 24)
 
                         CompactAvatarView(
                             avatarState: member.avatarState,

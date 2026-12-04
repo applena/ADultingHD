@@ -185,7 +185,12 @@ struct TaskListView: View {
                 } description: {
                     Text(dataStore.tasks.isEmpty ? "Browse the catalog to add tasks to your household." : "Try another assignee, room, or search.")
                 } actions: {
-                    if !dataStore.tasks.isEmpty {
+                    if dataStore.tasks.isEmpty {
+                        Button("Add a Task") {
+                            if canCreateCustomTask { showAddCustom = true } else { showProUpgrade = true }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else {
                         Button("Clear Filters") {
                             assigneeFilter = .all
                             selectedRoom = nil
@@ -417,7 +422,14 @@ struct TaskListView: View {
 
 struct TaskRow: View {
     @Environment(DataStore.self) private var dataStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let task: HouseholdTask
+
+    private var metadataLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 8))
+    }
 
     private var assigneeName: String {
         if task.isPersonal || task.defaultAssigneeId == dataStore.profile.id { return dataStore.profile.name }
@@ -477,7 +489,8 @@ struct TaskRow: View {
                             }
                         }
 
-                        HStack(spacing: 8) {
+                        // Stacks at accessibility sizes so nothing truncates.
+                        metadataLayout {
                             Text(rowStatusText)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)

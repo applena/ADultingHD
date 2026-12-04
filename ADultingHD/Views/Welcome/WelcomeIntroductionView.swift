@@ -293,7 +293,8 @@ struct WelcomeIntroductionView: View {
                 Text("\(flow.progressPosition) of \(flow.progressSteps.count)")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel("Onboarding progress")
+                    // The progress bar below speaks "Step N of M".
+                    .accessibilityHidden(true)
             }
 
             ProgressView(
@@ -302,7 +303,7 @@ struct WelcomeIntroductionView: View {
             )
             .tint(Theme.adventureBlue)
             .accessibilityLabel("Onboarding progress")
-            .accessibilityValue("\(flow.progressPosition) of \(flow.progressSteps.count)")
+            .accessibilityValue("Step \(flow.progressPosition) of \(flow.progressSteps.count)")
         }
     }
 

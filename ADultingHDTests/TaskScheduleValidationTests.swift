@@ -110,3 +110,30 @@ final class ScheduleSelectionTests: XCTestCase {
         XCTAssertEqual(task.applyingSchedule(selection, calendar: utc).scheduledOverrideDate, utc.startOfDay(for: wednesday))
     }
 }
+
+final class ActivityHeatmapTests: XCTestCase {
+    func testRowsFollowTheCalendarsFirstWeekday() {
+        for firstWeekday in [1, 2] {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: "UTC")!
+            calendar.locale = Locale(identifier: "en_US_POSIX")
+            calendar.firstWeekday = firstWeekday
+            // Every day of one week, so the label is checked on each weekday.
+            for day in 1...7 {
+                let now = calendar.date(from: DateComponents(year: 2026, month: 11, day: day, hour: 12))!
+                let weeks = ActivityHeatmap.weeks(endingOn: now, calendar: calendar)
+                XCTAssertEqual(weeks.count, 12)
+                for week in weeks {
+                    for (row, date) in week.enumerated() {
+                        guard let date else { continue }
+                        let weekday = calendar.component(.weekday, from: date)
+                        XCTAssertEqual((weekday - firstWeekday + 7) % 7, row)
+                    }
+                }
+                XCTAssertEqual(weeks.last?.compactMap { $0 }.last, calendar.startOfDay(for: now))
+            }
+            let labels = ActivityHeatmap.weekdayLabels(calendar: calendar)
+            XCTAssertEqual(labels.first, calendar.veryShortWeekdaySymbols[firstWeekday - 1])
+        }
+    }
+}

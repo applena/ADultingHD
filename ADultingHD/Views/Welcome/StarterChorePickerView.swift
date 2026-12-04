@@ -10,6 +10,7 @@ struct StarterChorePickerView: View {
         var id: String { room }
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let tasks: [CatalogTask]
     @Binding var selectedTaskNames: Set<String>
     @Binding var visibleTaskCount: Int
@@ -51,7 +52,7 @@ struct StarterChorePickerView: View {
 
             if nextBatchCount > 0 {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.25)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
                         visibleTaskCount = min(visibleTaskCount + batchSize, tasks.count)
                     }
                 } label: {

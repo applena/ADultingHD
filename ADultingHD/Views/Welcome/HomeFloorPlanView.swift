@@ -5,11 +5,12 @@ import SwiftUI
 struct HomeFloorPlanView: View {
     @Binding var selectedLocations: Set<HomeLocation>
     @State private var showsMoreSpaces = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 8),
-        GridItem(.flexible(), spacing: 8),
-    ]
+    /// One column at accessibility text sizes so room names never truncate.
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -105,8 +106,7 @@ struct HomeFloorPlanView: View {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(Theme.cream)
                     .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, minHeight: 76)
             .padding(.horizontal, 8)
@@ -202,6 +202,8 @@ struct HomeFloorPlanView: View {
         #if os(iOS)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        #else
+        .frame(minWidth: 420, minHeight: 360)
         #endif
     }
 
