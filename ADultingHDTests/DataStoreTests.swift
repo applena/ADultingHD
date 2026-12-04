@@ -323,6 +323,19 @@ final class DataStoreTests: XCTestCase {
         XCTAssertFalse(dataStore.dueTasks.contains { $0.id == task.id })
     }
 
+    func testNameOnlyTaskIsListedAnytimeUntilDone() async throws {
+        let dataStore = DataStore()
+        let task = try XCTUnwrap(makeOnboardingCustomTask(named: "Call the landlord"))
+        dataStore.tasks = [task]
+        XCTAssertEqual(dataStore.anytimeTasks.map(\.id), [task.id])
+        XCTAssertTrue(dataStore.dueTasks.isEmpty)
+
+        await dataStore.completeTask(task)
+
+        XCTAssertTrue(dataStore.anytimeTasks.isEmpty)
+        XCTAssertEqual(dataStore.tasks.first?.isDoneOneTime, true)
+    }
+
     func testDoubleTapCompletesOnce() async throws {
         let dataStore = DataStore()
         let task = makeTask(frequency: .daily)

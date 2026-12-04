@@ -23,6 +23,7 @@ struct TaskListView: View {
     @State private var showProUpgrade = false
     @State private var showDuplicateReview = false
     @State private var taskToDelete: HouseholdTask?
+    @State private var showDoneTasks = false
 
     init(initialTab: TaskTab = .myTasks, initialRoom: String? = nil) {
         _selectedTab = State(initialValue: initialTab)
@@ -192,10 +193,22 @@ struct TaskListView: View {
                 }
             }
 
+            let tasks = filteredTasks
             Section {
-                ForEach(filteredTasks) { task in
+                ForEach(tasks.filter { !$0.isDoneOneTime }) { task in
                     TaskRow(task: task)
                         .taskRowActions(task) { taskToDelete = task }
+                }
+            }
+            let doneTasks = tasks.filter(\.isDoneOneTime)
+            if !doneTasks.isEmpty {
+                Section {
+                    DisclosureGroup("Done (\(doneTasks.count))", isExpanded: $showDoneTasks) {
+                        ForEach(doneTasks) { task in
+                            TaskRow(task: task)
+                                .taskRowActions(task) { taskToDelete = task }
+                        }
+                    }
                 }
             }
         }
@@ -407,10 +420,24 @@ struct TaskRow: View {
         return dataStore.householdProfiles.first { $0.id == task.defaultAssigneeId }?.name ?? "Unassigned"
     }
 
+    private var rowStatusText: String {
+        if !task.isActive { return "Paused" }
+        if task.isDoneOneTime, let done = task.lastCompleted {
+            return "Done \(done.formatted(.relative(presentation: .named)))"
+        }
+        return task.frequency.rawValue
+    }
+
     var body: some View {
         let status = task.dueStatus()
         HStack(spacing: 8) {
-            if task.isActive {
+            if task.isDoneOneTime {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(Theme.successGreen)
+                    .frame(width: 44, height: 44)
+                    .accessibilityLabel("Done")
+            } else if task.isActive {
                 CompleteTaskButton(task: task)
                     .buttonStyle(.plain)
                     .accessibilityLabel("Complete \(task.name)")
@@ -447,7 +474,7 @@ struct TaskRow: View {
                         }
 
                         HStack(spacing: 8) {
-                            Text(task.isActive ? task.frequency.rawValue : "Paused")
+                            Text(rowStatusText)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             if let room = task.room {

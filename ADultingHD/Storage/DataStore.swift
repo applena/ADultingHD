@@ -187,6 +187,12 @@ final class DataStore {
     /// since sorting is purely by occurrence date ascending.
     var dueTasks: [HouseholdTask] { sortedDueTasksWithOccurrence.map(\.task) }
 
+    /// Active tasks with no schedule that haven't been done yet. Shown on
+    /// Home so a name-only task is visible, but never counted as due.
+    var anytimeTasks: [HouseholdTask] {
+        tasks.filter(\.isAnytime).sorted { $0.createdAt > $1.createdAt }
+    }
+
     /// The subset of `dueTasks` whose occurrence has actually passed —
     /// carried-forward misses, not merely due today. Surfaced in the task
     /// list, Schedule, and dashboard so carry-forward is visible, not just

@@ -356,6 +356,16 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
         self.scheduledOverrideDate = scheduledOverrideDate
     }
 
+    /// A no-schedule task with no one-time date: there is nothing to be due
+    /// on, so it is neither due work nor "done" until it is completed.
+    private var isOpenEnded: Bool { frequency == .unscheduled && scheduledOverrideDate == nil }
+
+    /// Not yet done, no date: listed under Home's "Anytime", never counted as due.
+    var isAnytime: Bool { isActive && isOpenEnded && lastCompleted == nil }
+
+    /// A one-time task that has been completed and has no new date.
+    var isDoneOneTime: Bool { isOpenEnded && lastCompleted != nil }
+
     var xpReward: Int {
         Self.computeXP(difficulty: difficulty, frequency: frequency, estimatedMinutes: estimatedMinutes)
     }
