@@ -201,6 +201,38 @@ final class StorageTests: XCTestCase {
 
         XCTAssertFalse(importedDuplicateCompletions)
     }
+
+    func testDecodeBackupReadsContentsWithoutWriting() async throws {
+        let store = try makeStore()
+        let householdId = UUID()
+        let task = HouseholdTask(
+            id: UUID(), name: "Existing", description: "",
+            category: .general, frequency: .weekly, estimatedMinutes: 15,
+            difficulty: .medium, supplies: [], isActive: true
+        )
+        await store.saveTasks([task], for: householdId)
+        let exportedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let backup = TaskStore.AppBackup(
+            version: 1,
+            exported: ISO8601DateFormatter().string(from: exportedAt),
+            tasks: [],
+            profile: UserProfile(),
+            completions: [
+                TaskCompletion(id: UUID(), taskId: task.id, taskName: "A", completedAt: exportedAt, xpEarned: 10, streakBonus: 0, notes: nil, profileId: nil),
+            ]
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+
+        let decoded = TaskStore.decodeBackup(try encoder.encode(backup))
+
+        XCTAssertEqual(decoded?.tasks.count, 0)
+        XCTAssertEqual(decoded?.completions.count, 1)
+        XCTAssertEqual(decoded?.exportedAt, exportedAt)
+        let tasksAfterDecode = await store.loadTasks(for: householdId)
+        XCTAssertEqual(tasksAfterDecode.map(\.id), [task.id], "Decoding for preview must not change stored data")
+        XCTAssertNil(TaskStore.decodeBackup(Data("not json".utf8)))
+    }
 }
 
 /// DataStore uses a few shared preferences in addition to its injected file

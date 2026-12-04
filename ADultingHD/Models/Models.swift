@@ -129,21 +129,31 @@ enum TaskFrequency: String, Codable, CaseIterable, Identifiable {
     }
 
     /// Days after a completion before `Recurrence` starts searching for the
-    /// next weekday/day-of-month match. Slightly shorter than `days` so it
-    /// lands on this cycle's occurrence whether the completion happened
-    /// early, late, or exactly on schedule, without ever finding the same
-    /// day that was just completed.
+    /// next weekday/day-of-month match.
+    ///
+    /// For weekly, monthly, and yearly schedules (anchored to a weekday, a
+    /// day of the month, or a day + month) this is about half the cycle, so a
+    /// completion resolves to the nearest upcoming slot: an on-time or early
+    /// completion skips the slot it just covered, and a late completion (up
+    /// to about half a cycle) still lands on the next slot instead of
+    /// skipping a whole cycle. Biweekly has a weekday but no week parity, so
+    /// its window is half a week: late by up to 4 days or early by up to 2.
+    ///
+    /// Quarterly and semiannual schedules are anchored only to a day of the
+    /// month, so their cycle follows the completion; their gap is one month
+    /// short of the cycle so an on-time or early completion lands on the
+    /// slot one full cycle later.
     var minGap: Int {
         switch self {
         case .unscheduled: return 0
         case .daily: return 1
         case .twiceWeekly: return 2
-        case .weekly: return 6
-        case .biweekly: return 13
-        case .monthly: return 23
+        case .weekly: return 4
+        case .biweekly: return 10
+        case .monthly: return 15
         case .quarterly: return 83
         case .semiannually: return 175
-        case .yearly: return 300
+        case .yearly: return 182
         }
     }
 }
@@ -798,6 +808,32 @@ enum SupplyStock: String, Codable, CaseIterable {
         }
     }
 
+}
+
+/// Stock counts and the shopping list for the supplies the Supplies screen
+/// lists. Stored stock is kept for supplies no active task uses any more
+/// (so re-enabling a task restores it), but it must not be counted.
+struct SupplySummary: Equatable {
+    let lowCount: Int
+    let outCount: Int
+    let shoppingList: [String]
+
+    var attentionCount: Int { lowCount + outCount }
+
+    init(stock: [String: SupplyStock], listedSupplies: some Sequence<String>) {
+        var low = 0, out = 0
+        var list: [String] = []
+        for supply in Set(listedSupplies) {
+            switch stock[supply] ?? .inStock {
+            case .low: low += 1; list.append(supply)
+            case .out: out += 1; list.append(supply)
+            case .inStock: break
+            }
+        }
+        lowCount = low
+        outCount = out
+        shoppingList = list.sorted()
+    }
 }
 
 // MARK: - User Profile

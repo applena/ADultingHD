@@ -435,13 +435,24 @@ struct ScheduleView: View {
 struct PowerHourView: View {
     @Environment(DataStore.self) private var dataStore
     @Environment(\.dismiss) private var dismiss
-    let tasks: [HouseholdTask]
-    @State private var currentIndex = 0
-    @State private var elapsedSeconds = 0
-    @State private var timer: Timer?
+    /// Snapshot of the tasks due when the session opened. The live due list
+    /// shrinks as tasks are completed, so the session never indexes into it.
+    @State private var session: PowerHourSession
+    @State private var startingXP: Int?
+    @State private var isCompleting = false
 
+    init(tasks: [HouseholdTask]) {
+        _session = State(initialValue: PowerHourSession(taskIDs: tasks.map(\.id), startedAt: Date()))
+    }
+
+    /// The current task's live value, or `nil` once the session is over.
     private var currentTask: HouseholdTask? {
-        currentIndex < tasks.count ? tasks[currentIndex] : nil
+        guard let id = session.currentID else { return nil }
+        return dataStore.tasks.first { $0.id == id }
+    }
+
+    private var xpEarned: Int {
+        max(0, dataStore.profile.totalXP - (startingXP ?? dataStore.profile.totalXP))
     }
 
     var body: some View {
@@ -449,73 +460,11 @@ struct PowerHourView: View {
             GeometryReader { geo in
                 ScrollView {
                     VStack(spacing: 24) {
-                        // Progress
-                        HStack {
-                            Text("Task \(min(currentIndex + 1, tasks.count)) of \(tasks.count)")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(formatTime(elapsedSeconds))
-                                .font(.system(.title3, design: .monospaced).bold())
-                                .foregroundStyle(Theme.streakOrange)
-                        }
-
-                        ProgressView(value: Double(currentIndex), total: Double(tasks.count))
-                            .tint(Theme.successGreen)
-
-                        if let task = currentTask {
-                            Spacer(minLength: 8)
-
-                            Image(systemName: task.category.icon)
-                                .font(.system(size: 50))
-                                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                                .foregroundStyle(Theme.roomColor(task.room))
-
-                            Text(task.name)
-                                .font(.title.bold())
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            Text(task.description)
-                                .font(.body)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            Text("~\(task.estimatedMinutes) min")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-
-                            Spacer(minLength: 8)
-
-                            Button {
-                                Task {
-                                    await dataStore.completeTask(task)
-                                    advanceOrFinish()
-                                }
-                            } label: {
-                                Label(currentIndex < tasks.count - 1 ? "Done — Next" : "Done — Finish!", systemImage: "checkmark.circle.fill")
-                                    .font(.headline)
-                                    .multilineTextAlignment(.center)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity)
-                                    .padding()
-                                    .background(Theme.successGreen, in: RoundedRectangle(cornerRadius: Theme.cornerRadius))
-                                    .foregroundStyle(.white)
-                            }
-                            .buttonStyle(.plain)
-
-                            Button("Skip") { advanceOrFinish() }
-                            .foregroundStyle(.secondary)
-                        } else {
-                            Spacer(minLength: 8)
-                            Image(systemName: "trophy.fill")
-                                .font(.system(size: 60))
-                                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                                .foregroundStyle(Theme.xpGold)
-                            Text("All done!")
-                                .font(.title.bold())
-                            Spacer(minLength: 8)
+                        if session.isFinished {
+                            summary
+                        } else if let task = currentTask {
+                            progressHeader
+                            taskCard(task)
                         }
                     }
                     .padding()
@@ -529,38 +478,149 @@ struct PowerHourView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("End") { dismiss() }
+                    if session.isFinished {
+                        Button("Done") { dismiss() }
+                    } else {
+                        Button("End") { session.end(at: Date()) }
+                    }
                 }
             }
-            .onAppear { startTimer() }
-            .onDisappear { stopTimer() }
-        }
-    }
-
-    private func advanceOrFinish() {
-        if currentIndex < tasks.count - 1 {
-            currentIndex += 1
-        } else {
-            dismiss()
-        }
-    }
-
-    private func startTimer() {
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-            Task { @MainActor in
-                elapsedSeconds += 1
+            .onAppear {
+                if startingXP == nil { startingXP = dataStore.profile.totalXP }
+            }
+            .onChange(of: session.currentID, initial: true) { _, id in
+                // A task deleted mid-session can't be shown; move past it.
+                if let id, !dataStore.tasks.contains(where: { $0.id == id }) {
+                    session.skip(id, at: Date())
+                }
             }
         }
     }
 
-    private func stopTimer() {
-        timer?.invalidate()
-        timer = nil
+    private var progressHeader: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("Task \(session.position) of \(session.taskIDs.count)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                elapsedLabel
+            }
+            ProgressView(value: Double(session.handledCount), total: Double(max(session.taskIDs.count, 1)))
+                .tint(Theme.successGreen)
+        }
     }
 
-    private func formatTime(_ seconds: Int) -> String {
-        let m = seconds / 60
-        let s = seconds % 60
-        return String(format: "%d:%02d", m, s)
+    /// Elapsed time from the session's start date, so it stays correct
+    /// while the device is locked or the app is in the background.
+    private var elapsedLabel: some View {
+        TimelineView(.periodic(from: session.startedAt, by: 1)) { context in
+            Text(Self.formatTime(session.elapsedSeconds(at: context.date)))
+                .font(.system(.title3, design: .monospaced).bold())
+                .foregroundStyle(Theme.streakOrange)
+        }
+    }
+
+    @ViewBuilder
+    private func taskCard(_ task: HouseholdTask) -> some View {
+        Image(systemName: task.category.icon)
+            .font(.system(size: 50))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .foregroundStyle(Theme.roomColor(task.room))
+            .accessibilityHidden(true)
+
+        Text(task.name)
+            .font(.title.bold())
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+
+        if !task.description.isEmpty {
+            Text(task.description)
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        Text("~\(task.estimatedMinutes) min")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+
+        if !task.checklist.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Steps", systemImage: "checklist")
+                    .font(.headline)
+                ForEach(Array(task.checklist.enumerated()), id: \.element.id) { index, step in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(index + 1). \(step.text)")
+                            .font(.subheadline)
+                        if !step.instructions.isEmpty {
+                            Text(step.instructions)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        if !task.supplies.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Supplies", systemImage: "basket")
+                    .font(.headline)
+                Text(task.supplies.joined(separator: ", "))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        Button {
+            complete(task)
+        } label: {
+            Label(session.position < session.taskIDs.count ? "Done — Next" : "Done — Finish!", systemImage: "checkmark.circle.fill")
+        }
+        .buttonStyle(.successAction)
+        .disabled(isCompleting)
+
+        Button("Skip") { session.skip(task.id, at: Date()) }
+            .foregroundStyle(.secondary)
+            .disabled(isCompleting)
+    }
+
+    private var summary: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "trophy.fill")
+                .font(.system(size: 60))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .foregroundStyle(Theme.xpGold)
+                .accessibilityHidden(true)
+            Text(session.handledCount == session.taskIDs.count ? "All done!" : "Session ended")
+                .font(.title.bold())
+            VStack(spacing: 6) {
+                Text("\(session.completedIDs.count) of \(session.taskIDs.count) tasks done")
+                Text("+\(xpEarned) XP")
+                    .foregroundStyle(Theme.xpGold)
+                Text("Time: \(Self.formatTime(session.elapsedSeconds(at: Date())))")
+            }
+            .font(.headline)
+            Button("Done") { dismiss() }
+                .buttonStyle(.successAction)
+        }
+    }
+
+    private func complete(_ task: HouseholdTask) {
+        guard !isCompleting else { return }
+        isCompleting = true
+        Task {
+            await dataStore.completeTask(task)
+            session.complete(task.id, at: Date())
+            isCompleting = false
+        }
+    }
+
+    private static func formatTime(_ seconds: Int) -> String {
+        String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }
