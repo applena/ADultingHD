@@ -177,13 +177,6 @@ final class DataStore {
 
     var activeTasks: [HouseholdTask] { tasks.filter(\.isActive) }
 
-    /// Tasks that participate in weekly/monthly consistency goals. One-time
-    /// and unscheduled work still grants completion progress, but does not
-    /// become a recurring obligation in every future period.
-    private var recurringActiveTasks: [HouseholdTask] {
-        activeTasks.filter { $0.frequency != .unscheduled }
-    }
-
     /// (task, occurrence) for every active, currently-due task, sorted by
     /// occurrence ascending (longest-missed first). Computed once per
     /// task — rather than inside `dueTasks`/`overdueTasks`' own sort
@@ -688,7 +681,7 @@ final class DataStore {
         refreshStreakState()
         let newAchievements = RewardEngine.newAchievements(
             profile: profile,
-            ownCompletions: personalCompletions,
+            ownCompletions: earlierOwnCompletions + [completion],
             completedTask: task,
             timing: timing,
             tasks: tasks,
@@ -2676,11 +2669,5 @@ final class DataStore {
         supplyStock = [:]
         householdIndex = makeFreshDefaultIndex()
         await saveCurrentWorkspaceWhileSerialized()
-    }
-}
-
-private extension Array where Element == String {
-    mutating func appendIfNew(_ element: String) {
-        if !contains(element) { append(element) }
     }
 }

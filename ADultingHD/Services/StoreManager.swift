@@ -17,7 +17,9 @@ final class StoreManager {
     /// right even offline; `refreshEntitlement()` corrects it either way.
     private(set) var isPro = UserDefaults.standard.bool(forKey: PrefKey.lastKnownPro)
     private(set) var proProduct: Product?
-    private(set) var isLoadingProducts = false
+    private enum ProductLoad { case notStarted, loading, finished }
+    private var productLoad = ProductLoad.notStarted
+    var isLoadingProducts: Bool { productLoad == .loading }
     private(set) var purchaseState: PurchaseState = .idle
 
     /// What the paywall shows after the user acts. Every outcome is
@@ -51,8 +53,7 @@ final class StoreManager {
     var isPurchasing: Bool { purchaseState == .purchasing || purchaseState == .restoring }
 
     /// Products were asked for and the App Store didn't answer.
-    var productsUnavailable: Bool { proProduct == nil && !isLoadingProducts && hasTriedLoadingProducts }
-    private var hasTriedLoadingProducts = false
+    var productsUnavailable: Bool { proProduct == nil && productLoad == .finished }
 
     private var transactionListener: Task<Void, Never>?
 
@@ -78,11 +79,8 @@ final class StoreManager {
     #endif
 
     func loadProducts() async {
-        isLoadingProducts = true
-        defer {
-            isLoadingProducts = false
-            hasTriedLoadingProducts = true
-        }
+        productLoad = .loading
+        defer { productLoad = .finished }
         do {
             let products = try await Product.products(for: [Self.proProductID])
             proProduct = products.first

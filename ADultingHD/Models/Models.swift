@@ -367,6 +367,10 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
     /// on, so it is neither due work nor "done" until it is completed.
     private var isOpenEnded: Bool { frequency == .unscheduled && scheduledOverrideDate == nil }
 
+    /// Recurs on fixed weekdays or a fixed day of the month, rather than a
+    /// number of days after the last completion.
+    var hasFixedScheduleDay: Bool { !scheduledWeekdays.isEmpty || scheduledDayOfMonth != nil }
+
     /// Not yet done, no date: listed under Home's "Anytime", never counted as due.
     var isAnytime: Bool { isActive && isOpenEnded && lastCompleted == nil }
 
@@ -1007,9 +1011,7 @@ struct Achievement: Identifiable, Hashable {
             let calendar = Calendar.current
             let grouped = Dictionary(grouping: completions) { calendar.startOfDay(for: $0.completedAt) }
             return grouped.values.map(\.count).max() ?? 0
-        case "early_bird":
-            return profile.unlockedAchievements.contains("early_bird") ? 1 : 0
-        case "room_sweep":
+        case "early_bird", "room_sweep":
             return profile.unlockedAchievements.contains(id) ? 1 : 0
         default:
             return 0

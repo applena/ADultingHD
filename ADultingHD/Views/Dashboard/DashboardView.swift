@@ -709,13 +709,10 @@ struct CompleteTaskSheet: View {
     @State private var checkedStepIds: Set<UUID> = []
     @State private var expandedStepId: UUID?
 
-    /// Already done this cycle: completing again earns only a little.
-    private var isRepeat: Bool {
-        RewardEngine.timing(of: task, at: Date(), calendar: .current) == .repeated
-    }
-
     var body: some View {
-        NavigationStack {
+        // Already done this cycle: completing again earns only a little.
+        let isRepeat = RewardEngine.timing(of: task, at: Date(), calendar: .current) == .repeated
+        return NavigationStack {
             Form {
                 Section {
                     HStack {

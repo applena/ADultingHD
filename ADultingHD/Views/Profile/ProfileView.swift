@@ -191,10 +191,11 @@ struct ProfileView: View {
                     .foregroundStyle(.secondary)
             }
 
+            let ownCompletions = dataStore.personalCompletions
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: Theme.gridColumns), spacing: 8) {
                 ForEach(visibleAchievements) { achievement in
                     let unlocked = dataStore.profile.unlockedAchievements.contains(achievement.id)
-                    let progress = achievement.progressFraction(dataStore.profile, dataStore.personalCompletions)
+                    let progress = achievement.progressFraction(dataStore.profile, ownCompletions)
                     AchievementCard(achievement: achievement, unlocked: unlocked, progress: progress)
                 }
             }

@@ -10,6 +10,8 @@ enum RewardEngine {
     /// What a completion earns when the task was already done for its
     /// current cycle: doing it again is fine, but it isn't worth full XP.
     static let repeatCompletionXP = 5
+    /// Streak lengths that unlock an achievement and get a celebration.
+    static let streakMilestones = [3, 7, 14, 30, 100]
 
     enum Timing: Equatable {
         /// Due today or overdue, or a task with no schedule.
@@ -35,8 +37,7 @@ enum RewardEngine {
         }
         if Recurrence.isDue(occurrence: next, on: now, calendar: calendar) { return .due }
         guard task.lastCompleted != nil, task.frequency != .unscheduled else { return .early }
-        let hasFixedDay = !task.scheduledWeekdays.isEmpty || task.scheduledDayOfMonth != nil
-        guard hasFixedDay else { return .repeated }
+        guard task.hasFixedScheduleDay else { return .repeated }
         var completedNow = task
         completedNow.lastCompleted = now
         completedNow.scheduledOverrideDate = nil
@@ -138,7 +139,7 @@ enum RewardEngine {
         check("ten_tasks", count >= 10)
         check("fifty_tasks", count >= 50)
         check("hundred_tasks", count >= 100)
-        for days in [3, 7, 14, 30, 100] { check("streak_\(days)", profile.currentStreak >= days) }
+        for days in streakMilestones { check("streak_\(days)", profile.currentStreak >= days) }
         for level in [5, 10, 25] { check("level_\(level)", profile.level >= level) }
         check("xp_1000", profile.totalXP >= 1000)
         check("xp_10000", profile.totalXP >= 10000)
