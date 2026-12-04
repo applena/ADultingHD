@@ -116,8 +116,10 @@ struct DashboardView: View {
             homeHeader
             householdMembersIndicator
             progressCard
+            FirstChoreCoachCard()
             questSection
             addTaskButton
+            InviteSomeoneCard()
             completedTasksSection
             tipBanner
             if seasonalSectionVisible { seasonalSection }

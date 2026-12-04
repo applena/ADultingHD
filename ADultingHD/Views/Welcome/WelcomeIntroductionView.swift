@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// Onboarding's steps and back history. Creating a home is Name → Pick
+/// chores; joining is Name → Join. Both end on the real dashboard, which
+/// coaches the first completion (see `FirstChoreCoach`).
 struct WelcomeOnboardingFlow {
     enum Route: Equatable {
         case creating
@@ -31,22 +34,16 @@ struct WelcomeOnboardingFlow {
         }
     }
 
-    enum Step: Equatable {
-        case joinHousehold
-        case homeSpaces
+    enum Step: String, Equatable {
         case playerName
-        case invite
-        case suggestions
-        case homeTour
+        case chores
+        case joinHousehold
 
         var accessibilityID: String {
             switch self {
-            case .joinHousehold: "join-household"
-            case .homeSpaces: "home-spaces"
             case .playerName: "player-name"
-            case .invite: "invite"
-            case .suggestions: "suggestions"
-            case .homeTour: "home-tour"
+            case .chores: "suggestions"
+            case .joinHousehold: "join-household"
             }
         }
     }
@@ -55,32 +52,26 @@ struct WelcomeOnboardingFlow {
     private(set) var current: Step = .playerName
     private(set) var history: [Step] = []
     var canGoBack: Bool { !history.isEmpty }
+    var isLastStep: Bool { current == progressSteps.last }
 
     var progressSteps: [Step] {
-        if route.isJoining {
-            return [.playerName, .joinHousehold, .homeTour]
-        }
-        return [.playerName, .homeSpaces, .suggestions, .invite, .homeTour]
+        route.isJoining ? [.playerName, .joinHousehold] : [.playerName, .chores]
     }
 
     var progressPosition: Int {
         (progressSteps.firstIndex(of: current) ?? 0) + 1
     }
 
-    mutating func start(_ route: Route) {
+    /// Starts `route`, resuming at `step` (saved before a relaunch) when the
+    /// route has it.
+    mutating func start(_ route: Route, resumingAt step: Step? = nil) {
         self.route = route
         current = .playerName
         history = []
-    }
-
-    mutating func markInviteSent() {
-        guard current == .invite else { return }
-        advance()
-    }
-
-    mutating func finishInvitePresentation(wasInvalidated: Bool) {
-        guard !wasInvalidated else { return }
-        markInviteSent()
+        if let step, step != .playerName, progressSteps.contains(step) {
+            history = [.playerName]
+            current = step
+        }
     }
 
     mutating func markInviteAccepted(_ household: Household) {
@@ -91,22 +82,16 @@ struct WelcomeOnboardingFlow {
         )
     }
 
-    /// Walks the same list the progress bar shows, so a reordered route cannot
-    /// leave navigation and progress disagreeing.
     mutating func advance() {
         let steps = progressSteps
         guard let index = steps.firstIndex(of: current), index + 1 < steps.count else { return }
-        move(to: steps[index + 1])
+        history.append(current)
+        current = steps[index + 1]
     }
 
     mutating func back() {
         guard let previous = history.popLast() else { return }
         current = previous
-    }
-
-    private mutating func move(to step: Step) {
-        history.append(current)
-        current = step
     }
 }
 
@@ -117,9 +102,8 @@ private struct OnboardingPagePresentation {
     let imageLabel: String?
 }
 
-/// The short, action-first portion of onboarding. Navigation lives in the
-/// explicit flow value above, so invite/create routes and back history are not
-/// inferred from an index into a changing page array.
+/// First-run setup: a name, then either a few starter chores or the
+/// household you were invited to. Progress survives a relaunch.
 struct WelcomeIntroductionView: View {
     @Environment(DataStore.self) private var dataStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -130,64 +114,44 @@ struct WelcomeIntroductionView: View {
     @State private var isSaving = false
     @State private var joinError: HouseholdShareDiagnostic?
     @State private var mergeSourceID: UUID?
-    @State private var hasSentInvite = false
-    @State private var invitePresentationWasInvalidated = false
-    @State private var sharePresentation = HouseholdSharePresentation()
     @State private var selectedStarterTaskNames: Set<String> = []
     @State private var visibleStarterTaskCount = 5
+    @State private var spaceFilter: Set<HomeLocation> = []
+    @State private var customChoreName = ""
+    @State private var customChores: [HouseholdTask] = []
     @State private var confirmLeaveJoinedHousehold = false
-    @State private var starterLocationSnapshot: Set<HomeLocation> = []
+    @FocusState private var nameFieldFocused: Bool
     @AppStorage(PrefKey.onboardingPlayerName) private var playerName = ""
+    @AppStorage(PrefKey.onboardingStep) private var savedStep = ""
 
     let width: CGFloat
     let height: CGFloat
-    let isActive: Bool
-    @Binding var selectedLocations: Set<HomeLocation>
     let onComplete: () -> Void
 
+    /// Spaces offered as filters. With none chosen, suggestions come from
+    /// the rooms most homes have.
+    private static let defaultSpaces: Set<HomeLocation> = [.kitchen, .bathroom, .bedroom, .livingRoom, .laundryRoom]
+
     var body: some View {
-        Group {
-            if flow.current == .homeTour {
-                HomeOnboardingTourView(
-                    playerName: playerName,
-                    tasks: dataStore.activeTasks,
-                    onboardingPosition: flow.progressPosition,
-                    onboardingTotal: flow.progressSteps.count,
-                    onComplete: onComplete
-                )
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        header
-                        if flow.current == .homeSpaces || flow.current == .invite {
-                            heading
-                            artwork
-                                .id(flow.current)
-                                .transition(.opacity)
-                        } else {
-                            artwork
-                                .id(flow.current)
-                                .transition(.opacity)
-                            heading
-                        }
-                        pageContent
-                    }
-                    .frame(width: contentWidth)
-                    .padding(.horizontal, compactLayout ? 16 : 28)
-                    .padding(.top, 16)
-                    .padding(.bottom, 24)
-                    .frame(minHeight: max(0, height - 168), alignment: .center)
-                    .frame(maxWidth: .infinity)
-                }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                header
+                artwork
+                    .id(flow.current)
+                    .transition(.opacity)
+                heading
+                pageContent
             }
+            .frame(width: contentWidth)
+            .padding(.horizontal, compactLayout ? 16 : 28)
+            .padding(.top, 16)
+            .padding(.bottom, 24)
+            .frame(minHeight: max(0, height - 168), alignment: .center)
+            .frame(maxWidth: .infinity)
         }
         .accessibilityIdentifier("onboarding-page-\(flow.current.accessibilityID)")
         .scrollBounceBehavior(.basedOnSize)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            actions
-                .allowsHitTesting(isActive)
-                .accessibilityHidden(!isActive)
-        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { actions }
         .onAppear(perform: prepareDefaults)
         .onChange(of: dataStore.hasExistingUserData, initial: true) { _, _ in
             skipSetupForReturningUser()
@@ -208,22 +172,7 @@ struct WelcomeIntroductionView: View {
                 updateFlow { $0.start(routeFromStore) }
             }
         }
-        .onChange(of: flow.current) { _, step in
-            if step == .suggestions && !flow.route.isJoining {
-                prepareStarterChores()
-            }
-        }
-        .sheet(item: sharePresentation.payloadBinding, onDismiss: handleSharePresentationDismissed) { payload in
-            CloudShareSheet(
-                share: payload.share,
-                container: payload.container,
-                householdName: payload.householdName,
-                onShareSaved: handleInviteSent,
-                onShareInvalidated: handleInviteInvalidated,
-                onDismiss: sharePresentation.dismiss
-            )
-        }
-        .onDisappear(perform: sharePresentation.dismiss)
+        .onChange(of: suggestionSpaces) { _, _ in prepareStarterChores() }
     }
 
     private var compactLayout: Bool { width < 600 }
@@ -252,13 +201,10 @@ struct WelcomeIntroductionView: View {
         return .creating
     }
 
+    private var trimmedName: String { playerName.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private var joiningHouseholdName: String {
         flow.route.householdName ?? "Shared Home"
-    }
-
-    private var homeDisplayName: String {
-        let name = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "Your home" : "\(name)'s home"
     }
 
     private var inviterDisplayName: String {
@@ -280,7 +226,7 @@ struct WelcomeIntroductionView: View {
                             .font(.subheadline.weight(.semibold))
                     }
                     .buttonStyle(.borderless)
-                    .disabled(isBusy)
+                    .disabled(isSaving)
                     .accessibilityIdentifier("onboarding-back-action")
                 } else {
                     Label("ADultingHD", systemImage: "house.fill")
@@ -309,6 +255,20 @@ struct WelcomeIntroductionView: View {
 
     private var presentation: OnboardingPagePresentation {
         switch flow.current {
+        case .playerName:
+            OnboardingPagePresentation(
+                title: "Welcome! What is your name?",
+                subtitle: "Every chore you finish earns XP, builds your streak, and levels you up. Your name goes on your progress.",
+                imageName: "Onboarding/WelcomeHeroV1",
+                imageLabel: "A warmly lit cutaway home with a glowing path running through every room."
+            )
+        case .chores:
+            OnboardingPagePresentation(
+                title: "Pick a few easy wins.",
+                subtitle: "They'll be waiting on your home screen. Finish one to earn your first XP.",
+                imageName: nil,
+                imageLabel: nil
+            )
         case .joinHousehold:
             OnboardingPagePresentation(
                 title: "Join \(joiningHouseholdName).",
@@ -316,51 +276,12 @@ struct WelcomeIntroductionView: View {
                 imageName: "Onboarding/SharedHouseholdV1",
                 imageLabel: "Household members sharing dishes, laundry, and recycling from one cozy home."
             )
-        case .homeSpaces:
-            OnboardingPagePresentation(
-                title: "Make \(homeDisplayName) work for you.",
-                subtitle: "Choose the spaces that matter to you. We’ll suggest helpful tasks for each one.",
-                imageName: nil,
-                imageLabel: nil
-            )
-        case .playerName:
-            OnboardingPagePresentation(
-                title: "Welcome! What is your name?",
-                subtitle: "This name shows up on your progress, and on assignments and the leaderboard if you share a household.",
-                imageName: "Onboarding/WelcomeHeroV1",
-                imageLabel: "A warmly lit cutaway home with a glowing path running through every room."
-            )
-        case .invite:
-            OnboardingPagePresentation(
-                title: "Share the load.",
-                subtitle: "Invite someone you live with to share chores, assignments, and progress. You can always invite more people later.",
-                imageName: "Onboarding/SharedHouseholdV1",
-                imageLabel: "Household members sharing dishes, laundry, and recycling from one cozy home."
-            )
-        case .suggestions:
-            OnboardingPagePresentation(
-                title: flow.route.isJoining ? "You’re ready to join in." : "Start with a few easy wins.",
-                subtitle: flow.route.isJoining
-                    ? "Your shared household’s tasks will be waiting for you."
-                    : "Based on the spaces you chose, here are a few helpful chores to get you started. Pick any you want—you can always add more tasks later.",
-                imageName: flow.route.isJoining ? "Onboarding/ManageableSuggestionsV1" : nil,
-                imageLabel: flow.route.isJoining ? "A cozy kitchen with a few doable household suggestions." : nil
-            )
-        case .homeTour:
-            OnboardingPagePresentation(
-                title: "Meet your home screen.",
-                subtitle: "A quick tour will show you the controls you’ll use most.",
-                imageName: nil,
-                imageLabel: nil
-            )
         }
     }
 
     @ViewBuilder
     private var artwork: some View {
-        if flow.current == .homeSpaces {
-            HomeFloorPlanView(selectedLocations: $selectedLocations)
-        } else if let imageName = presentation.imageName {
+        if let imageName = presentation.imageName {
             Image(imageName)
                 .resizable()
                 .scaledToFit()
@@ -393,59 +314,106 @@ struct WelcomeIntroductionView: View {
     @ViewBuilder
     private var pageContent: some View {
         switch flow.current {
-        case .homeSpaces:
-            Label(
-                selectedLocations.isEmpty
-                    ? "Select at least one space to continue"
-                    : "\(selectedLocations.count) \(selectedLocations.count == 1 ? "space" : "spaces") selected",
-                systemImage: selectedLocations.isEmpty ? "hand.tap.fill" : "checkmark.circle.fill"
-            )
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(selectedLocations.isEmpty ? .secondary : Theme.successGreen)
         case .playerName:
-            VStack(alignment: .leading, spacing: 8) {
-                inputField(
-                    "What's your name?",
-                    icon: "person.fill",
-                    text: $playerName,
-                    accessibilityID: "onboarding-player-name-field"
+            inputField(
+                "What's your name?",
+                icon: "person.fill",
+                text: $playerName,
+                accessibilityID: "onboarding-player-name-field"
+            )
+            .focused($nameFieldFocused)
+            .onSubmit {
+                guard !primaryButtonDisabled else { return }
+                handlePrimaryAction()
+            }
+        case .chores:
+            VStack(alignment: .leading, spacing: 16) {
+                spaceFilterChips
+                StarterChorePickerView(
+                    tasks: starterSuggestions,
+                    selectedTaskNames: $selectedStarterTaskNames,
+                    visibleTaskCount: $visibleStarterTaskCount
                 )
-                .onSubmit {
-                    guard !primaryButtonDisabled else { return }
-                    handlePrimaryAction()
-                }
+                customChoreEntry
             }
         case .joinHousehold:
             if flow.route.pendingInviteID != nil {
                 HouseholdChoreSourcePicker(
                     sources: dataStore.onboardingMergeSources, selection: $mergeSourceID
                 )
-                .disabled(isBusy)
+                .disabled(isSaving)
             }
             if let joinError {
                 HouseholdErrorDetails(diagnostic: joinError)
             } else {
                 Label(
-                    "Your name will appear as \(playerName.trimmingCharacters(in: .whitespacesAndNewlines)).",
+                    "Your name will appear as \(trimmedName).",
                     systemImage: "person.crop.circle.badge.checkmark"
                 )
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
             }
-        case .invite:
-            inviteStatus
-        case .suggestions:
-            if flow.route.isJoining {
-                EmptyView()
-            } else {
-                StarterChorePickerView(
-                    tasks: starterSuggestions,
-                    selectedTaskNames: $selectedStarterTaskNames,
-                    visibleTaskCount: $visibleStarterTaskCount
-                )
+        }
+    }
+
+    /// Optional filters: tap a space to see chores for it.
+    private var spaceFilterChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(HomeLocation.primaryCases) { location in
+                    let selected = spaceFilter.contains(location)
+                    Button {
+                        if selected { spaceFilter.remove(location) } else { spaceFilter.insert(location) }
+                    } label: {
+                        Label(location.rawValue, systemImage: location.icon)
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .background(
+                                selected ? Theme.adventureBlue : Theme.adventureBlue.opacity(0.10),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(selected ? .white : Theme.adventureBlue)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("onboarding-location-\(location.id)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
             }
-        case .homeTour:
-            EmptyView()
+        }
+        .accessibilityLabel("Filter suggestions by space")
+    }
+
+    private var customChoreEntry: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                inputField(
+                    "Add your own chore",
+                    icon: "plus",
+                    text: $customChoreName,
+                    accessibilityID: "onboarding-custom-chore-field"
+                )
+                .onSubmit(addCustomChore)
+                Button("Add", action: addCustomChore)
+                    .buttonStyle(.bordered)
+                    .disabled(customChoreName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("onboarding-add-custom-chore")
+            }
+            ForEach(customChores) { chore in
+                HStack {
+                    Label(chore.name, systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(Theme.successGreen)
+                    Spacer()
+                    Button {
+                        customChores.removeAll { $0.id == chore.id }
+                    } label: {
+                        Image(systemName: "xmark.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Remove \(chore.name)")
+                }
+                .font(.subheadline)
+            }
         }
     }
 
@@ -483,21 +451,6 @@ struct WelcomeIntroductionView: View {
     }
 
     @ViewBuilder
-    private var inviteStatus: some View {
-        if let diagnostic = sharePresentation.diagnostic {
-            HouseholdErrorDetails(diagnostic: diagnostic, font: .subheadline)
-        } else if hasSentInvite {
-            Label("Invite sent", systemImage: "checkmark.circle.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.successGreen)
-        } else {
-            Label("Invites use Apple’s private iCloud sharing.", systemImage: "lock.shield.fill")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
     private var actions: some View {
         switch flow.current {
         case .joinHousehold:
@@ -508,78 +461,36 @@ struct WelcomeIntroductionView: View {
                 showsProgress: isSaving,
                 secondaryTitle: "Create my own household instead",
                 secondaryAction: leaveInvitedHousehold,
-                secondaryIsDisabled: isBusy,
-                isAccessibilityHidden: !isActive
+                secondaryIsDisabled: isSaving
             )
-        case .invite:
+        case .chores:
             WelcomeActionBar(
-                title: inviteButtonTitle,
-                action: handlePrimaryAction,
-                isDisabled: primaryButtonDisabled,
-                showsProgress: sharePresentation.isPreparing,
-                secondaryTitle: "Skip for now",
-                secondaryAction: advance,
-                secondaryIsDisabled: isBusy,
-                isAccessibilityHidden: !isActive
-            )
-        case .suggestions where !flow.route.isJoining:
-            WelcomeActionBar(
-                title: starterChoreActionTitle,
-                action: saveStarterChoresAndAdvance,
-                isDisabled: selectedStarterTaskNames.isEmpty || isBusy,
-                showsProgress: isSaving,
-                secondaryTitle: "Skip for now",
-                secondaryAction: skipStarterChores,
-                secondaryIsDisabled: isBusy,
-                isAccessibilityHidden: !isActive
-            )
-        case .homeTour:
-            EmptyView()
-        default:
-            WelcomeActionBar(
-                title: primaryButtonTitle,
+                title: choreCount == 0 ? "Pick a chore to start" : "Add \(choreCount) \(choreCount == 1 ? "chore" : "chores") and start",
                 action: handlePrimaryAction,
                 isDisabled: primaryButtonDisabled,
                 showsProgress: isSaving,
-                isAccessibilityHidden: !isActive
+                secondaryTitle: "Skip for now",
+                secondaryAction: { finishCreating(seeding: false) },
+                secondaryIsDisabled: isSaving
+            )
+        case .playerName:
+            WelcomeActionBar(
+                title: "Continue",
+                action: handlePrimaryAction,
+                isDisabled: primaryButtonDisabled,
+                showsProgress: isSaving
             )
         }
     }
 
-    private var isBusy: Bool { isSaving || sharePresentation.isPreparing }
-
-    private var isPlayerNameTaken: Bool {
-        dataStore.isProfileNameTakenInActiveHousehold(playerName)
-    }
-
-    private var primaryButtonTitle: String {
-        switch flow.current {
-        case .homeSpaces: "Continue to task suggestions"
-        case .playerName: "Continue"
-        case .suggestions: flow.route.isJoining ? "Next" : starterChoreActionTitle
-        case .homeTour: "Start using ADultingHD"
-        case .joinHousehold: "Join \(joiningHouseholdName)"
-        case .invite: inviteButtonTitle
-        }
-    }
-
-    private var inviteButtonTitle: String {
-        if sharePresentation.isPreparing { return "Preparing..." }
-        if hasSentInvite { return "Invite someone else" }
-        return "Invite someone"
-    }
+    private var choreCount: Int { selectedStarterTaskNames.count + customChores.count }
 
     private var primaryButtonDisabled: Bool {
-        if isBusy { return true }
+        if isSaving { return true }
         return switch flow.current {
-        case .homeSpaces:
-            selectedLocations.isEmpty
-        case .joinHousehold:
-            false
-        case .playerName:
-            playerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        default:
-            false
+        case .playerName: trimmedName.isEmpty
+        case .chores: choreCount == 0
+        case .joinHousehold: false
         }
     }
 
@@ -591,114 +502,89 @@ struct WelcomeIntroductionView: View {
         }
         guard !didConfigureFlow else { return }
         didConfigureFlow = true
-        flow.start(routeFromStore)
+        let route = routeFromStore
+        // Already in a household someone else owns (joined, then quit before
+        // setup ended): never show the join page again.
+        if case .joined = route {
+            finishOnboarding()
+            return
+        }
+        flow.start(route, resumingAt: WelcomeOnboardingFlow.Step(rawValue: savedStep))
+        prepareStarterChores()
+        #if os(iOS)
+        if flow.current == .playerName { nameFieldFocused = true }
+        #endif
+    }
+
+    private var suggestionSpaces: Set<HomeLocation> {
+        spaceFilter.isEmpty ? Self.defaultSpaces : spaceFilter
     }
 
     private var starterSuggestions: [CatalogTask] {
-        onboardingRecommendedCatalogTasks(for: selectedLocations)
+        onboardingRecommendedCatalogTasks(for: suggestionSpaces)
     }
 
-    private var selectedStarterTasks: [CatalogTask] {
-        starterSuggestions.filter { selectedStarterTaskNames.contains($0.name) }
-    }
-
-    private var starterChoreActionTitle: String {
-        "Add \(selectedStarterTaskNames.count) \(selectedStarterTaskNames.count == 1 ? "chore" : "chores")"
-    }
-
+    /// Starts each list with three chores picked; the user can change them.
     private func prepareStarterChores() {
-        guard starterLocationSnapshot != selectedLocations else { return }
-        starterLocationSnapshot = selectedLocations
         visibleStarterTaskCount = 5
-        selectedStarterTaskNames = Set(
-            starterSuggestions.prefix(5).enumerated().compactMap { index, task in
-                index.isMultiple(of: 2) ? task.name : nil
-            }
-        )
-    }
-
-    private func saveStarterChoresAndAdvance() {
-        guard !selectedStarterTaskNames.isEmpty, !isSaving else { return }
-        let tasks = selectedStarterTasks
-        isSaving = true
-        Task { @MainActor in
-            await dataStore.seedOnboardingTasks(recommendedTasks: tasks)
-            isSaving = false
-            advance()
+        let suggestions = starterSuggestions
+        selectedStarterTaskNames = selectedStarterTaskNames.filter { name in suggestions.contains { $0.name == name } }
+        if selectedStarterTaskNames.isEmpty {
+            selectedStarterTaskNames = Set(suggestions.prefix(3).map(\.name))
         }
     }
 
-    private func skipStarterChores() {
-        guard !isBusy else { return }
-        selectedStarterTaskNames.removeAll()
-        advance()
-    }
-
-    private func handleSharePresentationDismissed() {
-        let wasInvalidated = invitePresentationWasInvalidated
-        hasSentInvite = false
-        invitePresentationWasInvalidated = false
-        sharePresentation.dismiss()
-        updateFlow { $0.finishInvitePresentation(wasInvalidated: wasInvalidated) }
-    }
-
-    private func handleInviteSent() {
-        guard flow.current == .invite else { return }
-        hasSentInvite = true
-        updateFlow { $0.markInviteSent() }
-    }
-
-    private func handleInviteInvalidated() {
-        invitePresentationWasInvalidated = true
-        hasSentInvite = false
+    private func addCustomChore() {
+        guard let chore = makeOnboardingCustomTask(named: customChoreName),
+              !customChores.contains(where: { $0.name.caseInsensitiveCompare(chore.name) == .orderedSame }) else { return }
+        customChores.append(chore)
+        customChoreName = ""
     }
 
     private func handlePrimaryAction() {
         switch flow.current {
-        case .homeSpaces:
-            advance()
-        case .playerName:
-            persistPlayerNameAndAdvance()
-        case .joinHousehold:
-            acceptInvitedHousehold()
-        case .invite:
-            invitePresentationWasInvalidated = false
-            Task { await sharePresentation.prepare(using: dataStore) }
-        case .suggestions:
-            advance()
-        case .homeTour:
-            onComplete()
+        case .playerName: persistPlayerNameAndAdvance()
+        case .chores: finishCreating(seeding: true)
+        case .joinHousehold: acceptInvitedHousehold()
         }
     }
 
     private func persistPlayerNameAndAdvance() {
-        let name = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !isSaving else { return }
+        guard !trimmedName.isEmpty, !isSaving else { return }
         if flow.route.isJoining {
             advance()
             return
         }
-        let activeHouseholdID = dataStore.activeHouseholdId
-        // Only the empty household created at first launch takes the
-        // player's name; an existing, shared, or populated one keeps its own.
-        let shouldNameHousehold = dataStore.activeHouseholdIsUntouchedBootstrap
         isSaving = true
         joinError = nil
         Task { @MainActor in
-            await dataStore.renameActiveProfile(to: name)
-            // The owner's display name is also the home name used in later
-            // invites. The selected spaces remain temporary task filters.
-            if shouldNameHousehold {
-                await dataStore.renameHousehold(activeHouseholdID, to: name)
-            }
+            await dataStore.renameActiveProfile(to: trimmedName)
             isSaving = false
             advance()
+        }
+    }
+
+    /// The household is named only now, as "<Name>'s Home", so an invite
+    /// opened earlier in setup still replaces the untouched bootstrap.
+    private func finishCreating(seeding: Bool) {
+        guard !isSaving else { return }
+        let starter = seeding ? starterSuggestions.filter { selectedStarterTaskNames.contains($0.name) } : []
+        let custom = seeding ? customChores : []
+        let name = trimmedName
+        isSaving = true
+        Task { @MainActor in
+            await dataStore.nameOnboardingHousehold(for: name)
+            if !starter.isEmpty || !custom.isEmpty {
+                await dataStore.seedOnboardingTasks(recommendedTasks: starter, customTasks: custom)
+            }
+            isSaving = false
+            finishOnboarding()
         }
     }
 
     private func acceptInvitedHousehold() {
         guard flow.route.isJoining, !isSaving else { return }
-        let name = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmedName
         let pendingInviteID = flow.route.pendingInviteID
         let sourceID = mergeSourceID
         isSaving = true
@@ -718,11 +604,11 @@ struct WelcomeIntroductionView: View {
                     await dataStore.renameActiveProfile(to: name)
                 }
                 isSaving = false
-                advance()
+                finishOnboarding()
             } catch {
                 isSaving = false
                 if flow.route.pendingInviteID == pendingInviteID {
-                    joinError = householdShareDiagnostic(for: error, context: mergeSourceID == nil ? .join : .merge)
+                    joinError = householdShareDiagnostic(for: error, context: sourceID == nil ? .join : .merge)
                 }
             }
         }
@@ -761,11 +647,19 @@ struct WelcomeIntroductionView: View {
         guard dataStore.hasExistingUserData,
               !flow.canGoBack, !isSaving,
               dataStore.pendingOnboardingShare == nil else { return }
+        savedStep = ""
+        onComplete()
+    }
+
+    /// Hands over to the real dashboard, which coaches the first completion.
+    private func finishOnboarding() {
+        savedStep = ""
+        UserDefaults.standard.set(true, forKey: PrefKey.firstChoreCoachPending)
         onComplete()
     }
 
     private func resetToCreatingFlow() {
-        selectedLocations.removeAll()
+        spaceFilter.removeAll()
         updateFlow { $0.start(.creating) }
     }
 
@@ -774,7 +668,6 @@ struct WelcomeIntroductionView: View {
     }
 
     private func updateFlow(_ update: (inout WelcomeOnboardingFlow) -> Void) {
-        let wasOnInviteStep = flow.current == .invite
         if reduceMotion {
             update(&flow)
         } else {
@@ -782,8 +675,6 @@ struct WelcomeIntroductionView: View {
                 update(&flow)
             }
         }
-        if wasOnInviteStep && flow.current != .invite {
-            sharePresentation.dismiss()
-        }
+        savedStep = flow.current.rawValue
     }
 }

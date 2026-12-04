@@ -1,5 +1,7 @@
 import Foundation
 
+// Screenshot and `-demo` data only; never shipped in Release builds.
+#if DEBUG
 enum DemoData {
     struct Bundle {
         let tasks: [HouseholdTask]
@@ -194,3 +196,4 @@ enum DemoData {
         return [main, sarah, mike]
     }
 }
+#endif

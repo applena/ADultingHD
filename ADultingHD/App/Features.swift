@@ -30,12 +30,25 @@ enum PrefKey {
     static let hasCompletedOnboarding = "hasCompletedOnboarding"
     static let lastKnownPro = "lastKnownPro"
     static let taskDueAlertsEnabled = "taskDueAlertsEnabled"
-    static let onboardingHouseholdName = "onboardingHouseholdName"
     static let onboardingPlayerName = "onboardingPlayerName"
+    /// The onboarding step to resume after a relaunch mid-setup.
+    static let onboardingStep = "onboardingStep"
+    /// Set when onboarding ends; the dashboard then coaches the first
+    /// completion and explains XP, streak, and level once.
+    static let firstChoreCoachPending = "firstChoreCoachPending"
+    static let inviteCardDismissed = "inviteCardDismissed"
     static let householdsLayoutMigratedV2 = "householdsLayoutMigratedV2"
     static let defaultHouseholdId = "defaultHouseholdId"
     static let showSeasonalSection = "showSeasonalSection"
     static let streakReminderEnabled = "streakReminderEnabled"
     static let streakReminderHour = "streakReminderHour"
     static let streakReminderMinute = "streakReminderMinute"
+
+    /// Puts onboarding back to a fresh install's state.
+    static func clearOnboardingState(_ defaults: UserDefaults) {
+        for key in [hasCompletedOnboarding, onboardingPlayerName, onboardingStep,
+                    firstChoreCoachPending, inviteCardDismissed] {
+            defaults.removeObject(forKey: key)
+        }
+    }
 }

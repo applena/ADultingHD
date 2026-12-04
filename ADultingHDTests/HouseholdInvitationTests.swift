@@ -48,16 +48,18 @@ final class HouseholdInvitationTests: XCTestCase {
         let sourceID: UUID
     }
 
-    private func fixture() async throws -> Fixture {
+    private func fixture(bootstrap: Bool = false) async throws -> Fixture {
         try StorageTestPreferences.preserve(in: self)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let storage = TaskStore(directory: root)
         var profile = UserProfile()
         profile.name = "Taylor"
-        profile.totalXP = 120
-        profile.coins = 120
-        let source = Household.newLocal(name: "Original home", members: [profile])
+        // A bootstrap household is a fresh install: no progress yet.
+        profile.totalXP = bootstrap ? 0 : 120
+        profile.coins = bootstrap ? 0 : 120
+        var source = Household.newLocal(name: "Original home", members: [profile])
+        source.isOnboardingBootstrap = bootstrap
         await storage.saveProfile(profile)
         try await storage.saveHouseholdIndexReliably(HouseholdIndex(
             households: [source], activeHouseholdId: source.id, schemaVersion: HouseholdIndex.currentSchemaVersion
@@ -214,11 +216,26 @@ final class HouseholdInvitationTests: XCTestCase {
     }
 
     func testOnboardingOffersRestoredChoresButNotAnEmptyBootstrap() async throws {
-        let f = try await fixture()
-        await f.data.renameHousehold(f.sourceID, to: "My Household")
+        let f = try await fixture(bootstrap: true)
         XCTAssertTrue(f.data.onboardingMergeSources.isEmpty)
         await f.data.addCustomTask(task("Clean bathroom"))
         XCTAssertEqual(f.data.onboardingMergeSources.map(\.id), [f.sourceID])
+    }
+
+    func testNamingTheBootstrapKeepsItReplaceable() async throws {
+        let f = try await fixture(bootstrap: true)
+        await f.data.nameOnboardingHousehold(for: "  Taylor ")
+        XCTAssertEqual(f.data.activeHousehold.name, "Taylor's Home")
+        XCTAssertTrue(f.data.activeHousehold.isOnboardingBootstrap)
+        XCTAssertTrue(f.data.onboardingMergeSources.isEmpty)
+    }
+
+    func testRenamingTheBootstrapMakesItTheUsersHousehold() async throws {
+        let f = try await fixture(bootstrap: true)
+        await f.data.renameHousehold(f.sourceID, to: "Lake House")
+        XCTAssertFalse(f.data.activeHousehold.isOnboardingBootstrap)
+        await f.data.nameOnboardingHousehold(for: "Taylor")
+        XCTAssertEqual(f.data.activeHousehold.name, "Lake House")
     }
 
     func testBringChoresAfterJoiningPreservesSourceAndDoesNotReacceptShare() async throws {

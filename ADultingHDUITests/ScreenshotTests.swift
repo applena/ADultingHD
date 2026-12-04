@@ -192,74 +192,33 @@ final class ScreenshotTests: XCTestCase {
         capture("Onboarding_01_player_name")
         tapOnboardingPrimaryAction()
 
-        let spacesPage = app.descendants(matching: .any)
-            .matching(identifier: "onboarding-page-home-spaces")
-            .firstMatch
-        XCTAssertTrue(spacesPage.waitForExistence(timeout: 5), "Home spaces should follow the player's name")
-
-        let continueBeforeSelection = app.buttons["onboarding-primary-action"]
-        XCTAssertTrue(continueBeforeSelection.waitForExistence(timeout: 3))
-        XCTAssertFalse(continueBeforeSelection.isEnabled, "Home spaces should require at least one selection")
-
-        let kitchen = app.buttons["onboarding-location-kitchen"]
-        let bedroom = app.buttons["onboarding-location-bedroom"]
-        XCTAssertTrue(kitchen.waitForExistence(timeout: 3), "The home map should include a kitchen")
-        XCTAssertTrue(bedroom.waitForExistence(timeout: 3), "The home map should include a bedroom")
-        XCTAssertTrue(app.buttons["onboarding-more-spaces"].exists, "The home map should offer additional spaces")
-        kitchen.tap()
-        bedroom.tap()
-        XCTAssertTrue(continueBeforeSelection.isEnabled, "Selecting spaces should enable the next action")
-        capture("Onboarding_02_home_spaces")
-        tapOnboardingPrimaryAction()
-
         let suggestionsPage = app.descendants(matching: .any)
             .matching(identifier: "onboarding-page-suggestions")
             .firstMatch
-        XCTAssertTrue(suggestionsPage.waitForExistence(timeout: 5), "Starter chores should follow home space selection")
+        XCTAssertTrue(suggestionsPage.waitForExistence(timeout: 5), "Picking chores should follow the player's name")
         let choreButtons = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "onboarding-starter-chore-")
         )
-        XCTAssertEqual(choreButtons.count, 5, "Page three should begin with five chore ideas")
+        XCTAssertEqual(choreButtons.count, 5, "The chore picker should begin with five ideas")
+        let kitchen = app.buttons["onboarding-location-kitchen"]
+        XCTAssertTrue(kitchen.waitForExistence(timeout: 3), "Space filters should include the kitchen")
+        kitchen.tap()
         let showMoreChores = app.buttons["onboarding-show-more-chores"]
         XCTAssertTrue(showMoreChores.waitForExistence(timeout: 3))
         XCTAssertTrue(app.descendants(matching: .any)["onboarding-starter-chore-count"].exists)
         scrollClearOfActionBar(showMoreChores)
         showMoreChores.tap()
         XCTAssertGreaterThan(choreButtons.count, 5, "Show more should append another suggestion batch")
-        capture("Onboarding_03_starter_chores")
+        capture("Onboarding_02_pick_chores")
         tapOnboardingPrimaryAction()
 
-        let invitePage = app.descendants(matching: .any)
-            .matching(identifier: "onboarding-page-invite")
-            .firstMatch
-        XCTAssertTrue(invitePage.waitForExistence(timeout: 5), "The collaborator invite should follow starter chores")
-        capture("Onboarding_04_share_the_load")
-        let skipInvite = app.buttons["onboarding-secondary-action"]
-        XCTAssertTrue(skipInvite.waitForExistence(timeout: 3))
-        skipInvite.tap()
-
-        let tourPage = app.descendants(matching: .any)
-            .matching(identifier: "onboarding-page-home-tour")
-            .firstMatch
-        XCTAssertTrue(tourPage.waitForExistence(timeout: 5), "The Home walkthrough should be the final onboarding page")
-
-        let next = app.buttons["onboarding-tour-next"]
-        XCTAssertTrue(next.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.descendants(matching: .any)["onboarding-tour-target-add"].exists)
-        capture("Onboarding_05_tour_add")
-        next.tap()
-
-        XCTAssertTrue(app.descendants(matching: .any)["onboarding-tour-coach-edit"].waitForExistence(timeout: 3))
-        capture("Onboarding_05_tour_edit")
-        next.tap()
-
-        XCTAssertTrue(app.descendants(matching: .any)["onboarding-tour-coach-delete"].waitForExistence(timeout: 3))
-        capture("Onboarding_05_tour_delete")
-        next.tap()
-
-        XCTAssertTrue(app.descendants(matching: .any)["onboarding-tour-target-filter"].waitForExistence(timeout: 3))
-        capture("Onboarding_05_tour_filter")
-        next.tap()
+        let coach = app.descendants(matching: .any)["first-chore-coach"]
+        let explainer = app.descendants(matching: .any)["first-chore-explainer"]
+        XCTAssertTrue(
+            coach.waitForExistence(timeout: 5) || explainer.exists,
+            "Finishing onboarding should coach the first chore on the dashboard"
+        )
+        capture("Onboarding_03_first_chore_coach")
 
         let homeHeader = app.descendants(matching: .any)
             .matching(identifier: "home-root-header")

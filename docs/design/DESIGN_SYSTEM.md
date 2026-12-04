@@ -198,10 +198,10 @@ artwork lives under `ADultingHD/App/Assets.xcassets/`:
 
 - `Onboarding/WelcomeHeroV1` opens the first-run flow on the "what is your
   name?" screen with compact iPhone, iPad, and wide macOS variants.
-- `Onboarding/SharedHouseholdV1` supports the join, invite-choice, and invite
-  onboarding steps.
-- `Onboarding/ManageableSuggestionsV1` supports the suggested-task step, and
-  `Onboarding/XPStreaksV1` supports the rewards step.
+- `Onboarding/SharedHouseholdV1` supports the join onboarding step.
+- Both ship as high-quality JPEG (opaque paintings, no transparency), about
+  0.5 MB each. `ManageableSuggestionsV1` and `XPStreaksV1` were retired with
+  the onboarding redesign; their prompts stay in the log below.
 - `Avatars/raccoon`, `Avatars/turtle`, `Avatars/otter`, and `Avatars/capybara`
   are free starter companions; the avatar name and selection state remain
   SwiftUI copy and accessibility state rather than raster text.

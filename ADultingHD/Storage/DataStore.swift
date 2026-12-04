@@ -278,7 +278,7 @@ final class DataStore {
     /// is empty (only possible during migration or after reset).
     var activeHousehold: Household {
         householdIndex.activeHousehold
-            ?? Household.newLocal(id: householdIndex.activeHouseholdId, name: "My Household", members: [])
+            ?? Household.newLocal(id: householdIndex.activeHouseholdId, name: Household.defaultName, members: [])
     }
 
     var householdProfiles: [UserProfile] {
@@ -490,8 +490,7 @@ final class DataStore {
     }
 
     private func makeFreshDefaultIndex() -> HouseholdIndex {
-        let name = UserDefaults.standard.string(forKey: PrefKey.onboardingHouseholdName) ?? "My Household"
-        let household = Household.newLocal(name: name, members: [profile])
+        let household = Household.newLocal(name: Household.defaultName, members: [profile], isOnboardingBootstrap: true)
         return HouseholdIndex(
             households: [household],
             activeHouseholdId: household.id,
@@ -532,7 +531,7 @@ final class DataStore {
         defaults.set(defaultIdString, forKey: PrefKey.defaultHouseholdId)
         let defaultId = UUID(uuidString: defaultIdString) ?? UUID()
 
-        let householdName = defaults.string(forKey: PrefKey.onboardingHouseholdName) ?? "My Household"
+        let householdName = Household.defaultName
 
         // Load current profile so the device user is always in the household's
         // member list even if legacy household.json didn't include them.
@@ -1116,14 +1115,6 @@ final class DataStore {
         }
     }
 
-    /// Onboarding's companion picker only offers free items.
-    func selectStarterAvatar(id: String) async {
-        await householdWorkspaceStore.withSerializedAccess {
-            guard let item = avatarItem(byId: id), item.cost == 0 else { return }
-            await grantAvatarItemWhileSerialized(item)
-        }
-    }
-
     func equipAvatarItem(_ item: AvatarItem) async {
         await householdWorkspaceStore.withSerializedAccess {
             profile.avatarState.equip(item)
@@ -1471,10 +1462,11 @@ final class DataStore {
         }
     }
 
-    /// A new household this user owns, with only them in it.
-    private func newLocalHousehold(named name: String = "My Household") -> Household {
-        let id = UUID()
-        return Household.newLocal(id: id, name: name, members: [profile], zoneName: ZoneName.uniqueHousehold(for: id))
+    /// A new household this user owns, with only them in it. An unnamed one
+    /// is a fresh start, replaceable by a later invite like the first-launch
+    /// household.
+    private func newLocalHousehold(named name: String? = nil) -> Household {
+        Household.newLocal(name: name ?? Household.defaultName, members: [profile], isOnboardingBootstrap: name == nil)
     }
 
     /// The active household is someone else's and there is another one to
@@ -1582,8 +1574,23 @@ final class DataStore {
         await householdWorkspaceStore.withSerializedAccess {
             if let idx = householdIndex.households.firstIndex(where: { $0.id == id }) {
                 householdIndex.households[idx].name = trimmed
+                householdIndex.households[idx].isOnboardingBootstrap = false
                 await store.saveHouseholdIndex(householdIndex)
             }
+        }
+    }
+
+    /// Onboarding names the first-launch household "<Name>'s Home". It stays
+    /// the replaceable bootstrap, so a later invite still doesn't leave a
+    /// stray household behind. Any other household keeps its own name.
+    func nameOnboardingHousehold(for playerName: String) async {
+        let trimmed = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        await householdWorkspaceStore.withSerializedAccess {
+            guard let idx = householdIndex.households.firstIndex(where: { $0.id == activeHouseholdId }),
+                  isLocallyPristineOnboardingBootstrap(householdIndex.households[idx]) else { return }
+            householdIndex.households[idx].name = "\(trimmed)'s Home"
+            await store.saveHouseholdIndex(householdIndex)
         }
     }
 
@@ -2378,7 +2385,7 @@ final class DataStore {
     private func isLocallyPristineOnboardingBootstrap(_ household: Household) -> Bool {
         household.id == activeHouseholdId
             && household.ownerIsCurrentUser
-            && household.name == "My Household"
+            && household.isOnboardingBootstrap
             && household.shareRecordName == nil
             && household.members.count <= 1
             && tasks.isEmpty
@@ -2659,9 +2666,7 @@ final class DataStore {
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: PrefKey.householdsLayoutMigratedV2)
         defaults.removeObject(forKey: PrefKey.defaultHouseholdId)
-        defaults.removeObject(forKey: PrefKey.hasCompletedOnboarding)
-        defaults.removeObject(forKey: PrefKey.onboardingHouseholdName)
-        defaults.removeObject(forKey: PrefKey.onboardingPlayerName)
+        PrefKey.clearOnboardingState(defaults)
         defaults.removeObject(forKey: PrefKey.householdSharingEnabled)
         tasks = []
         profile = UserProfile()

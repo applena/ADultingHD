@@ -28,10 +28,6 @@ enum HomeLocation: String, CaseIterable, Hashable, Identifiable {
         .office, .entryway, .garage, .outsideArea,
     ]
 
-    static let additionalCases: [HomeLocation] = [
-        .diningRoom, .basement, .playroom, .nursery, .guestRoom, .storage,
-    ]
-
     var id: String {
         rawValue.lowercased().replacingOccurrences(of: " ", with: "-")
     }
