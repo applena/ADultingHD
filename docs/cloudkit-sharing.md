@@ -467,24 +467,13 @@ creating two test Apple IDs and signing them into the simulators.
 
 Run this test before any release that touches the sharing flow.
 
-## Related skills (Claudeception library)
+## Verification boundaries
 
-Problems that have bitten this codebase and are now captured as reusable
-skills in `~/.claude/skills/`:
-
-- `cloudkit-sharing-first-time-implementation-gotchas` — initial portal
-  setup, reserved record-type prefixes, CKShare atomic save
-- `cloudkit-stale-distribution-profile-trap` — how a cached
-  provisioning profile that predates a capability addition produces
-  runtime `CKContainer(identifier:)` traps even when the portal looks
-  correct
-- `xcodebuild-unsigned-archive-strips-entitlements` — the deploy.sh
-  re-sign dance above, in full detail, for other projects that hit
-  the same pattern
-- `xcodebuild-appgroup-provisioning-auth-failure` — why we can't use
-  `-allowProvisioningUpdates` during archive
-- `ckcontainer-test-launch-crash` — the unsigned-simulator variant of
-  the CKContainer trap
+Deterministic unit tests exercise the real invitation transaction and file
+store, with injected CloudKit responses for failures and retries. iOS UI tests
+exercise an isolated DEBUG-only invitation fixture. Neither proves Apple's live
+Messages routing or Production participation across two Apple IDs; those need
+the signed two-account acceptance pass above.
 
 ## Cross-references
 

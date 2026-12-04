@@ -34,13 +34,13 @@ The goal is a native iOS/macOS app that makes household management genuinely eng
 
 ### v1.0 — The Complete Game Loop
 
-The app delivers a full gamification cycle: discover tasks, complete them with quality ratings, earn XP, level up, maintain streaks, unlock achievements, and celebrate progress. Households can add multiple members who compete on a shared leaderboard. Widgets surface key stats without opening the app. Statistics charts visualize progress over time. Supply tracking connects tasks to real-world inventory. The experience feels rewarding on day one and sustaining on day thirty.
+The app delivers a full gamification cycle: discover tasks, complete them with quality ratings, earn XP, level up, maintain streaks, unlock achievements, and celebrate progress. Households can add multiple members who compete on a shared leaderboard. Statistics charts visualize progress over time. Supply tracking connects tasks to real-world inventory. The experience feels rewarding on day one and sustaining on day thirty.
 
 - **Core loop** — Completing any task feels immediately rewarding through XP gains, streak maintenance, and progress toward the next level
 - **Depth** — Achievements, seasonal suggestions, quality ratings, and optional room insights give long-term players new goals to chase
 - **Task clarity** — Every task starts with a user-defined name. Optional descriptions, supplies, rooms, schedules, and ordered step-by-step instructions (`ChecklistItem.instructions`) add context when "what" is not enough and a chore needs a "how"
 - **Household play** — Shipped via CloudKit `CKShare`: a household owner invites others (even across Apple IDs) through native participant management. Recipients review the invitation before joining, add the home separately or merge shared chores from a home they own, and switch between multiple homes. Merge retains the original home and personal chores; household completion history stays scoped to its source. Accepted invites sync the shared task list, completions, and leaderboard. Tasks can carry a `defaultAssigneeId` so a household can divide chores by member, and the activity feed/leaderboard shows who did what and when. The household leaderboard ranks shared contributions by completed tasks or task XP for this week or all time. Last week’s top XP contributors share a Weekly Champion crown displayed throughout the following week
-- **Passive engagement** — Widgets and notifications keep the game present without requiring the app to be open
+- **Passive engagement** — Notifications keep the game present without requiring the app to be open. A home-screen widget is built but not yet shipped in the app (#69)
 - **Supply awareness** — Task-linked inventory tracking bridges the gap between "what needs doing" and "what do I need to buy"
 
 ### v2.0 — Smarter Scheduling *(shipped)*
@@ -76,4 +76,4 @@ ADultingHD becomes the default way a household thinks about maintenance — not 
 
 ---
 
-For the tactical backlog and current work items, see [PLAN.md](./PLAN.md).
+For the tactical backlog and current work items, see the [issue tracker](https://github.com/applena/ADultingHD/issues).

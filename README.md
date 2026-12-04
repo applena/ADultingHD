@@ -138,7 +138,7 @@ code is guarded with `#if os(macOS)` / `#if os(iOS)`.
   artwork provenance and licensing
 - [`CLAUDE.md`](CLAUDE.md) — codebase guide for AI coding assistants
 - [`GOALS.md`](GOALS.md) — project goals and milestones
-- [`PLAN.md`](PLAN.md) — current roadmap
+- [Issue tracker](https://github.com/applena/ADultingHD/issues) — current roadmap and backlog
 
 ## License
 
