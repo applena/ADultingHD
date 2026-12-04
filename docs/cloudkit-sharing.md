@@ -89,7 +89,6 @@ device updates.
 
 | File | Role |
 |---|---|
-| `ADultingHD/App/Features.swift` | `Features.cloudKitSharing` compile-time flag that gates every CloudKit code path. Never call `CKContainer(identifier:)` when this is off — the init traps if the container entitlement isn't in the signed profile |
 | `ADultingHD/Storage/CloudKitSync.swift` | `CloudKitSync` singleton: per-household zone+database routing, record push/pull, privacy-preserving `PersonalTaskTombstone` markers, `createOrFetchShare(for:)` that saves the root + CKShare atomically, and `removeHouseholdCloudData(for:)` for owner revocation or participant leave. `uploadInitialShareSnapshot(...)` validates every required record before invite presentation. `acceptShare(from:)` returns `HouseholdShareInfo` including owner and inviter identity |
 | `ADultingHD/Storage/DataStore.swift` | `prepareHouseholdShare()` creates the share and awaits a fail-closed initial snapshot upload before returning `PreparedHouseholdShare`. `stagePendingOnboardingShare(...)` previews first-launch metadata without accepting it; `acceptPendingOnboardingShare(...)` commits the chosen invite and display name |
 | `ADultingHD/Models/Household.swift` | `Household` value type with explicit `.owned` / `.joined(ownerUserRecordName:inviterName:)` ownership. `HouseholdIndex.currentSchemaVersion = 5` |
@@ -221,8 +220,9 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
 
 ## Setup prerequisites
 
-These are one-time configuration steps. Flipping `Features.cloudKitSharing`
-to `true` without completing them will crash the app.
+These are one-time configuration steps. `CloudKitSync.runtimeSupportsCloudKit`
+keeps unsigned and test builds away from `CKContainer(identifier:)`, which traps
+when the container entitlement is missing from the signed profile.
 
 ### 1. Apple Developer portal
 

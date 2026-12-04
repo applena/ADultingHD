@@ -20,7 +20,7 @@ struct HouseholdInvitationClient {
             fetch: { try await sync.pullAllRequired(for: $0) },
             upload: { tasks, profile, household in
                 try await sync.uploadInitialShareSnapshot(
-                    tasks: tasks, profile: profile, completions: [], members: [], household: household
+                    tasks: tasks, profile: profile, completions: [], household: household
                 )
             }
         )

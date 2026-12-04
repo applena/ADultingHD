@@ -51,7 +51,7 @@ The active household is per device: it lives in a local-only `device_state.json`
 Cross-Apple-ID household sharing via `CKShare` + `UICloudSharingController`. See [`docs/cloudkit-sharing.md`](docs/cloudkit-sharing.md) for the full architecture, setup prerequisites, deploy.sh re-sign dance, and known gotchas (TestFlight share-URL routing, schema deploy ordering, entitlement wildcards App Store Connect rejects).
 
 Quick map:
-- `Features.cloudKitSharing` — compile-time gate; `CKContainer(identifier:)` traps if entitlements aren't in the signed profile
+- `CloudKitSync.runtimeSupportsCloudKit` — keeps unsigned/test builds away from `CKContainer(identifier:)`, which traps if entitlements aren't in the signed profile
 - `CloudKitSync.shared` — zone + share management
 - `DataStore.prepareHouseholdShare()` — entry point for the invite UI
 - `Views/Household/CloudShareSheet.swift` — native iOS share sheet wrapper

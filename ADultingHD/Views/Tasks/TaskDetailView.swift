@@ -92,7 +92,7 @@ struct TaskDetailView: View {
     // MARK: - Header
 
     private func headerCard(_ task: HouseholdTask) -> some View {
-        let status = task.dueStatus()
+        let status = dataStore.dueStatus(of: task)
         return VStack(spacing: 12) {
             HStack(alignment: .top) {
                 Image(systemName: task.category.icon)
@@ -352,7 +352,7 @@ struct TaskDetailView: View {
                             .foregroundStyle(.secondary)
                         CompletedByLabel(completion: completion)
                         Spacer()
-                        Text("+\(completion.xpEarned + completion.streakBonus) XP")
+                        Text("+\(completion.totalXP) XP")
                             .font(.caption.bold())
                             .foregroundStyle(Theme.xpGold)
                     }

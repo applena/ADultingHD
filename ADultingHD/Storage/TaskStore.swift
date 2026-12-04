@@ -46,11 +46,7 @@ actor TaskStore {
     /// application Documents or iCloud. Explicit roots also make recovery tests
     /// independent of the host's account and filesystem state.
     init(directory: URL? = nil, cloudDirectory: URL? = nil) {
-        let environment = ProcessInfo.processInfo.environment
-        let isTesting = environment["XCTestConfigurationFilePath"] != nil
-            || environment["XCTestBundlePath"] != nil
-            || NSClassFromString("XCTestCase") != nil
-            || NSClassFromString("XCTest.XCTestCase") != nil
+        let isTesting = ProcessInfo.processInfo.isRunningUnitTests
         if let directory {
             self.directory = directory
         } else if isTesting {

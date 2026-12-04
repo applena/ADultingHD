@@ -166,7 +166,7 @@ struct CelebrationOverlay: View {
     }
 
     private func generateConfetti(width: CGFloat) {
-        let colors: [Color] = [Theme.xpGold, Theme.levelPurple, Theme.streakOrange, Theme.successGreen, Theme.coral, Theme.sky, Theme.mint]
+        let colors: [Color] = [Theme.xpGold, Theme.levelPurple, Theme.streakOrange, Theme.successGreen, Theme.coral, Theme.sky, Theme.leafGreen]
         particles = (0..<40).map { _ in
             ConfettiPiece(
                 x: CGFloat.random(in: 0...width),

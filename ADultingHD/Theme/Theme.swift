@@ -52,10 +52,6 @@ enum Theme {
         #endif
     }
 
-    // Compatibility aliases for older call sites.
-    static let mint = leafGreen
-    static let lavender = plum
-
     static func categoryColor(_ category: TaskCategory) -> Color {
         switch category {
         case .kitchen: hearthGold
@@ -121,12 +117,10 @@ enum Theme {
     static let sectionSpacing: CGFloat = 20
     static let cornerRadius: CGFloat = 16
     static let macOSContentMaxWidth: CGFloat = 780
-    static let rowSpacing: CGFloat = 8
     #else
     static let cardPadding: CGFloat = 16
     static let sectionSpacing: CGFloat = 20
     static let cornerRadius: CGFloat = 16
-    static let rowSpacing: CGFloat = 8
     static let rootTabBottomClearance: CGFloat = 72
 
     static let rootNavigationSurface = Color(uiColor: UIColor { traits in

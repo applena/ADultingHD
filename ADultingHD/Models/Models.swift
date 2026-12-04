@@ -39,20 +39,6 @@ enum TaskCategory: String, Codable, CaseIterable, Identifiable {
         case .general: "house"
         }
     }
-
-    var color: String {
-        switch self {
-        case .kitchen: "orange"
-        case .bathroom: "blue"
-        case .bedroom: "purple"
-        case .livingRoom: "green"
-        case .laundry: "cyan"
-        case .outdoor: "mint"
-        case .garage: "gray"
-        case .office: "indigo"
-        case .general: "brown"
-        }
-    }
 }
 
 // MARK: - Task Frequency
@@ -168,7 +154,6 @@ enum Weekday: Int, CaseIterable, Identifiable {
     var id: Int { rawValue }
 
     var shortLabel: String { Calendar.current.shortWeekdaySymbols[rawValue - 1] }
-    var fullLabel: String { Calendar.current.weekdaySymbols[rawValue - 1] }
 
     static func label(for weekdays: [Int]) -> String {
         weekdays.compactMap(Weekday.init(rawValue:))
@@ -220,15 +205,6 @@ enum Difficulty: Int, Codable, CaseIterable, Identifiable, Comparable {
         case .medium: "hare"
         case .hard: "flame"
         case .epic: "bolt.fill"
-        }
-    }
-
-    var color: String {
-        switch self {
-        case .easy: "green"
-        case .medium: "yellow"
-        case .hard: "orange"
-        case .epic: "red"
         }
     }
 
@@ -485,8 +461,6 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
         return Recurrence.isDue(occurrence: occurrence, on: referenceDate, calendar: calendar)
     }
 
-    var isOverdue: Bool { isOverdue(on: Date()) }
-
     /// Has this task's occurrence already passed as of the given reference
     /// date? A never-completed task is not overdue until its first
     /// occurrence has passed (see `Recurrence.nextOccurrence`).
@@ -507,15 +481,6 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
     /// date, computed from one `nextOccurrence()` lookup. Prefer this over
     /// calling the three separately when a view needs more than one of
     /// them — e.g. a row that shows both an overdue badge and a day count.
-    func dueStatus(on referenceDate: Date = Date(), calendar: Calendar = .current) -> (isDue: Bool, isOverdue: Bool, daysOverdue: Int) {
-        guard let occurrence = nextOccurrence(calendar: calendar) else { return (false, false, 0) }
-        return (
-            Recurrence.isDue(occurrence: occurrence, on: referenceDate, calendar: calendar),
-            Recurrence.isOverdue(occurrence: occurrence, on: referenceDate, calendar: calendar),
-            Recurrence.daysOverdue(occurrence: occurrence, on: referenceDate, calendar: calendar)
-        )
-    }
-
     /// The stored fields that fully determine `Recurrence.nextOccurrence`'s
     /// schedule — everything except `lastCompleted`/`createdAt`. Equal
     /// values mean two tasks (or a task before/after an edit) compute the
@@ -845,8 +810,6 @@ struct HouseholdActivity: Identifiable {
         }
     }
 }
-
-// MARK: - Supply Stock
 
 // MARK: - Array Extensions
 

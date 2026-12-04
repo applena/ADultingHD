@@ -69,10 +69,6 @@ struct AvatarState: Codable {
     mutating func equip(_ item: AvatarItem) {
         equippedItemIds[.character] = item.id
     }
-
-    mutating func unequip(slot: AvatarSlot) {
-        if slot != .character { equippedItemIds.removeValue(forKey: slot) }
-    }
 }
 
 // MARK: - Shop Catalog

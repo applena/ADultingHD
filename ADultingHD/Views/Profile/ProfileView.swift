@@ -210,7 +210,8 @@ struct ProfileView: View {
     // MARK: - Room Breakdown
 
     private var categoryBreakdown: some View {
-        let rooms = dataStore.tasksByRoom.keys.sorted {
+        let tasksByRoom = dataStore.tasksByRoom
+        let rooms = tasksByRoom.keys.sorted {
             $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
         }
         return VStack(alignment: .leading, spacing: 8) {
@@ -218,7 +219,7 @@ struct ProfileView: View {
                 .font(.headline)
 
             ForEach(rooms, id: \.self) { room in
-                let tasks = dataStore.tasksByRoom[room] ?? []
+                let tasks = tasksByRoom[room] ?? []
                 let category = TaskCategory.legacyFallback(for: room)
                 let active = tasks.filter(\.isActive).count
                 let total = tasks.count

@@ -76,7 +76,7 @@ struct InviteSomeoneCard: View {
 
     var body: some View {
         let household = dataStore.activeHousehold
-        if Features.cloudKitSharing, !isDismissed, !coachPending,
+        if !isDismissed, !coachPending,
            household.ownerIsCurrentUser, household.members.count <= 1 {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {

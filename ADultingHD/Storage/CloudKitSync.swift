@@ -110,11 +110,7 @@ final class CloudKitSync: ObservableObject {
     nonisolated static var runtimeSupportsCloudKit: Bool {
         guard signingExpected(Bundle.main.object(forInfoDictionaryKey: "CloudKitSigningExpected")) else { return false }
         let environment = ProcessInfo.processInfo.environment
-        let runningTests = environment["XCTestConfigurationFilePath"] != nil
-            || environment["XCTestBundlePath"] != nil
-            || NSClassFromString("XCTestCase") != nil
-            || NSClassFromString("XCTest.XCTestCase") != nil
-        guard !runningTests || environment["CLOUDKIT_INTEGRATION_TESTS"] == "1" else { return false }
+        guard !ProcessInfo.processInfo.isRunningUnitTests || environment["CLOUDKIT_INTEGRATION_TESTS"] == "1" else { return false }
         #if os(macOS)
         guard let task = SecTaskCreateFromSelf(nil) else { return false }
         let services = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-services" as CFString, nil) as? [String]
@@ -290,51 +286,18 @@ final class CloudKitSync: ObservableObject {
             + personalIDs.map {
                 PersonalTaskTombstone(taskID: $0).toCKRecord(zoneID: zoneID, parentRecordID: rootID)
             }
-        let taskRecordNames = Set(personalIDs.map(\.uuidString))
-        let releasedTaskRecordNames = Set(deletingPersonalTaskIDs.map(\.uuidString))
-        let releasedTombstoneRecordNames = Set(deletingPersonalTaskIDs.map {
-            PersonalTaskTombstone.recordID(for: $0, zoneID: zoneID).recordName
-        })
-        let taskIDsToDelete: Set<CKRecord.ID>
-        let releasedTaskIDsToDelete: Set<CKRecord.ID>
-        let completionIDsToDelete: Set<CKRecord.ID>
-        let releasedTombstoneIDs: Set<CKRecord.ID>
+        let cleanup: PersonalTaskCleanup
         do {
-            taskIDsToDelete = try await existingRecordIDs(
-                ofType: RecordType.task,
-                recordNames: taskRecordNames,
-                from: db,
-                zoneID: zoneID
-            )
-            releasedTaskIDsToDelete = try await existingRecordIDs(
-                ofType: RecordType.task,
-                recordNames: releasedTaskRecordNames,
-                from: db,
-                zoneID: zoneID
-            )
-            completionIDsToDelete = Set(try await remoteCompletionIDs(for: personalIDs, from: db, zoneID: zoneID))
-            releasedTombstoneIDs = try await existingRecordIDs(
-                ofType: RecordType.personalTaskTombstone,
-                recordNames: releasedTombstoneRecordNames,
-                from: db,
-                zoneID: zoneID
+            cleanup = try await personalTaskCleanup(
+                personalIDs: personalIDs, releasedIDs: deletingPersonalTaskIDs, in: db, zoneID: zoneID
             )
         } catch {
             logger.error("☁️ Could not enumerate personal cleanup records: \(error.localizedDescription)")
             syncError = error.localizedDescription
             return false
         }
-        // A previously personal task record may still carry `isPersonal = 1`.
-        // Delete that record before saving the household-scoped replacement;
-        // omitting the field with `.changedKeys` does not clear it remotely.
-        guard await saveRecords([], deleting: Array(releasedTaskIDsToDelete), in: db) else { return false }
-        let saved = await saveRecords(
-            records,
-            deleting: Array(taskIDsToDelete)
-                + Array(completionIDsToDelete)
-                + Array(releasedTombstoneIDs),
-            in: db
-        )
+        guard await saveRecords([], deleting: cleanup.releasedTaskRecords, in: db) else { return false }
+        let saved = await saveRecords(records, deleting: cleanup.recordsToDelete, in: db)
         guard saved else { return false }
         return await purgePersonalCompletions(
             for: personalIDs,
@@ -374,7 +337,6 @@ final class CloudKitSync: ObservableObject {
         tasks: [HouseholdTask],
         profile: UserProfile,
         completions: [TaskCompletion],
-        members _: [UserProfile],
         personalTaskIDs: Set<UUID> = [],
         deletingPersonalTaskIDs: Set<UUID> = [],
         personalCompletionCleanupHouseholds: [Household] = [],
@@ -401,46 +363,18 @@ final class CloudKitSync: ObservableObject {
             // devices can authoritatively publish their profile changes.
             + [profile.toCKRecord(zoneID: zoneID, parentRecordID: rootID)]
 
-        let taskRecordNames = Set(personalIDs.map(\.uuidString))
-        let releasedTaskRecordNames = Set(deletingPersonalTaskIDs.map(\.uuidString))
-        let releasedTombstoneRecordNames = Set(deletingPersonalTaskIDs.map {
-            PersonalTaskTombstone.recordID(for: $0, zoneID: zoneID).recordName
-        })
-        let taskIDsToDelete: Set<CKRecord.ID>
-        let releasedTaskIDsToDelete: Set<CKRecord.ID>
-        let completionIDsToDelete: Set<CKRecord.ID>
-        let releasedTombstoneIDs: Set<CKRecord.ID>
+        let cleanup: PersonalTaskCleanup
         do {
-            taskIDsToDelete = try await existingRecordIDs(
-                ofType: RecordType.task,
-                recordNames: taskRecordNames,
-                from: db,
-                zoneID: zoneID
-            )
-            releasedTaskIDsToDelete = try await existingRecordIDs(
-                ofType: RecordType.task,
-                recordNames: releasedTaskRecordNames,
-                from: db,
-                zoneID: zoneID
-            )
-            completionIDsToDelete = Set(try await remoteCompletionIDs(for: personalIDs, from: db, zoneID: zoneID))
-            releasedTombstoneIDs = try await existingRecordIDs(
-                ofType: RecordType.personalTaskTombstone,
-                recordNames: releasedTombstoneRecordNames,
-                from: db,
-                zoneID: zoneID
+            cleanup = try await personalTaskCleanup(
+                personalIDs: personalIDs, releasedIDs: deletingPersonalTaskIDs, in: db, zoneID: zoneID
             )
         } catch {
             throw CloudKitSyncError.shareCreationFailed(
                 detail: "could not enumerate personal cleanup records: \(error.localizedDescription)"
             )
         }
-        // Recreate released records so a legacy `isPersonal = 1` field cannot
-        // survive a `.changedKeys` update that omits the field.
-        try await saveRequiredRecords([], deleting: Array(releasedTaskIDsToDelete), in: db)
-        let recordsToDelete = Array(taskIDsToDelete)
-            + Array(completionIDsToDelete)
-            + Array(releasedTombstoneIDs)
+        try await saveRequiredRecords([], deleting: cleanup.releasedTaskRecords, in: db)
+        let recordsToDelete = cleanup.recordsToDelete
 
         // Keep the combined save + delete count within CloudKit's operation
         // limit while retaining exact per-record validation for every batch.
@@ -471,6 +405,43 @@ final class CloudKitSync: ObservableObject {
         logger.info("☁️ Initial share snapshot uploaded: \(records.count) records")
     }
 
+    /// Remote records to remove when tasks become personal or stop being
+    /// personal.
+    private struct PersonalTaskCleanup {
+        /// Task records of tasks leaving personal mode. They may still carry
+        /// `isPersonal = 1`, which a `.changedKeys` save that omits the field
+        /// does not clear, so they are deleted before the replacement is saved.
+        var releasedTaskRecords: [CKRecord.ID]
+        /// Personal tasks' shared records and completions, and the released
+        /// tasks' tombstones.
+        var recordsToDelete: [CKRecord.ID]
+    }
+
+    private func personalTaskCleanup(
+        personalIDs: Set<UUID>,
+        releasedIDs: Set<UUID>,
+        in db: CKDatabase,
+        zoneID: CKRecordZone.ID
+    ) async throws -> PersonalTaskCleanup {
+        let personalTaskRecords = try await existingRecordIDs(
+            ofType: RecordType.task, recordNames: Set(personalIDs.map(\.uuidString)), from: db, zoneID: zoneID
+        )
+        let releasedTaskRecords = try await existingRecordIDs(
+            ofType: RecordType.task, recordNames: Set(releasedIDs.map(\.uuidString)), from: db, zoneID: zoneID
+        )
+        let personalCompletions = try await remoteCompletionIDs(for: personalIDs, from: db, zoneID: zoneID)
+        let releasedTombstones = try await existingRecordIDs(
+            ofType: RecordType.personalTaskTombstone,
+            recordNames: Set(releasedIDs.map { PersonalTaskTombstone.recordID(for: $0, zoneID: zoneID).recordName }),
+            from: db,
+            zoneID: zoneID
+        )
+        return PersonalTaskCleanup(
+            releasedTaskRecords: Array(releasedTaskRecords),
+            recordsToDelete: Array(personalTaskRecords) + personalCompletions + Array(releasedTombstones)
+        )
+    }
+
     private func saveRecords(_ records: [CKRecord], deleting recordIDs: [CKRecord.ID] = [], in db: CKDatabase) async -> Bool {
         guard !records.isEmpty || !recordIDs.isEmpty else { return true }
         let batchLimit = 200
@@ -499,7 +470,7 @@ final class CloudKitSync: ObservableObject {
                     saveResults: results.saveResults,
                     deleteResults: results.deleteResults
                 )
-                if batchFailures.contains(where: containsAtomicFailure) {
+                if batchFailures.contains(where: Self.containsAtomicFailure) {
                     failures = await retryRecordsIndividually(
                         saving: saves,
                         deleting: deletes,
@@ -510,7 +481,7 @@ final class CloudKitSync: ObservableObject {
                     failures = batchFailures
                 }
             } catch {
-                if isAtomicCloudKitFailure(error) {
+                if Self.isAtomicCloudKitFailure(error) {
                     logger.error(
                         "☁️ Atomic batch failure; retrying \(saves.count) saves and \(deletes.count) deletes individually"
                     )
@@ -565,7 +536,7 @@ final class CloudKitSync: ObservableObject {
                 saveResults: results.saveResults,
                 deleteResults: results.deleteResults
             )
-            if batchFailures.contains(where: containsAtomicFailure) {
+            if batchFailures.contains(where: Self.containsAtomicFailure) {
                 logger.error(
                     "☁️ Atomic initial-upload failure; retrying \(records.count) saves and \(recordIDs.count) deletes individually"
                 )
@@ -579,7 +550,7 @@ final class CloudKitSync: ObservableObject {
                 failures = batchFailures
             }
         } catch {
-            if isAtomicCloudKitFailure(error) {
+            if Self.isAtomicCloudKitFailure(error) {
                 logger.error(
                     "☁️ Atomic initial-upload failure; retrying \(records.count) saves and \(recordIDs.count) deletes individually"
                 )
@@ -688,7 +659,7 @@ final class CloudKitSync: ObservableObject {
     /// atomic custom-zone failure. Keep the localized-string check as a
     /// compatibility fallback for older OS releases that surface only the
     /// server's "Atomic failure" text.
-    private func isAtomicCloudKitFailure(_ error: Error) -> Bool {
+    nonisolated static func isAtomicCloudKitFailure(_ error: Error) -> Bool {
         if let cloudKitError = error as? CKError {
             if cloudKitError.code == .partialFailure || cloudKitError.code == .batchRequestFailed {
                 return true
@@ -706,7 +677,7 @@ final class CloudKitSync: ObservableObject {
         return containsAtomicFailure(error.localizedDescription)
     }
 
-    private func containsAtomicFailure(_ details: String) -> Bool {
+    private nonisolated static func containsAtomicFailure(_ details: String) -> Bool {
         details.localizedCaseInsensitiveContains("atomic failure")
             || details.localizedCaseInsensitiveContains("batch request failed")
     }
@@ -1100,7 +1071,7 @@ struct CloudKitPayload {
 
 enum CloudKitSyncError: Error, LocalizedError {
     case shareCreationFailed(underlying: Error? = nil, detail: String? = nil)
-    case householdCleanupFailed(underlying: Error? = nil, detail: String? = nil)
+    case householdCleanupFailed(underlying: Error)
     case zoneNotFound
     case iCloudUnavailable(status: String)
     case invalidShareURL
@@ -1112,10 +1083,8 @@ enum CloudKitSyncError: Error, LocalizedError {
             if let detail { return "Share creation failed: \(detail)" }
             if let underlying { return "Share creation failed: \(underlying.localizedDescription)" }
             return "Share creation failed (no detail)"
-        case .householdCleanupFailed(let underlying, let detail):
-            if let detail { return "Household cleanup failed: \(detail)" }
-            if let underlying { return "Household cleanup failed: \(underlying.localizedDescription)" }
-            return "Household cleanup failed (no detail)"
+        case .householdCleanupFailed(let underlying):
+            return "Household cleanup failed: \(underlying.localizedDescription)"
         case .zoneNotFound:
             return "CloudKit zone not found"
         case .iCloudUnavailable(let status):
@@ -1130,30 +1099,14 @@ enum CloudKitSyncError: Error, LocalizedError {
     /// The CloudKit error a share or cleanup failure wraps, if any.
     var underlyingCKError: CKError? {
         switch self {
-        case .shareCreationFailed(let underlying, _), .householdCleanupFailed(let underlying, _):
+        case .shareCreationFailed(let underlying, _):
+            underlying as? CKError
+        case .householdCleanupFailed(let underlying):
             underlying as? CKError
         default:
             nil
         }
     }
-}
-
-/// CloudKit uses `batchRequestFailed` for records that were rejected only
-/// because a different item in the same request failed. Its localized text is
-/// usually just "Atomic failure", which is not the underlying cause.
-func isCloudKitBatchRequestFailure(_ error: Error) -> Bool {
-    let nsError = error as NSError
-    return nsError.domain == CKErrorDomain
-        && nsError.code == CKError.Code.batchRequestFailed.rawValue
-}
-
-/// Preserve the readable server message while also including the numeric
-/// CloudKit code. The latter remains useful when CloudKit supplies a vague or
-/// localized description that does not name the rejected field.
-func cloudKitFailureDetails(_ error: Error) -> String {
-    let nsError = error as NSError
-    guard nsError.domain == CKErrorDomain else { return error.localizedDescription }
-    return "\(error.localizedDescription) [CKError \(nsError.code)]"
 }
 
 // MARK: - CKDatabase convenience

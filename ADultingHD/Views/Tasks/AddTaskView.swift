@@ -2,7 +2,6 @@ import SwiftUI
 
 struct AddTaskView: View {
     @Environment(DataStore.self) private var dataStore
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         TaskFormView(title: "New Task", buttonLabel: "Add") { task in
@@ -13,7 +12,6 @@ struct AddTaskView: View {
 
 struct EditTaskView: View {
     @Environment(DataStore.self) private var dataStore
-    @Environment(\.dismiss) private var dismiss
     let task: HouseholdTask
 
     var body: some View {

@@ -69,7 +69,7 @@ final class ModelTests: XCTestCase {
         )
         task.lastCompleted = Calendar.current.date(byAdding: .day, value: -10, to: Date())
         XCTAssertTrue(task.isDue)
-        XCTAssertTrue(task.isOverdue)
+        XCTAssertTrue(task.isOverdue(on: Date()))
     }
 
     func testInactiveTaskIsNeverDue() {
@@ -78,7 +78,7 @@ final class ModelTests: XCTestCase {
             frequency: .daily, estimatedMinutes: 5, difficulty: .easy, supplies: [], isActive: false
         )
         XCTAssertFalse(task.isDue)
-        XCTAssertFalse(task.isOverdue)
+        XCTAssertFalse(task.isOverdue(on: Date()))
     }
 
     // MARK: - Assignee Filter

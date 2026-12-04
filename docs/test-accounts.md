@@ -56,7 +56,6 @@ Before each test run (after initial setup, these should already be true):
 
 - [ ] Both simulators are booted and visible in Simulator.app
 - [ ] Both are signed into iCloud (Settings → account name shows iCloud is on)
-- [ ] ADultingHD has CloudKit sharing enabled (`Features.cloudKitSharing = true`)
 - [ ] Development CloudKit schema is current (run integration tests first)
 
 ## Troubleshooting

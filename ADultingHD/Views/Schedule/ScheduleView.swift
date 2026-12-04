@@ -20,34 +20,12 @@ struct ScheduleView: View {
         return (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
     }
 
-    /// Bucket each active task by day across `dates`. Today gets
-    /// carry-forward semantics (`isDue(on:)` — anything due or overdue as of
-    /// today lands there, matching the app's main due list) so a missed
-    /// task actually shows up as today's problem instead of vanishing.
-    /// Future days show only each task's exact next occurrence — a forecast
-    /// view isn't the place to repeat an already-overdue backlog item across
-    /// every remaining day of the week.
-    private func tasksByDate(for dates: [Date]) -> [Date: [HouseholdTask]] {
-        var map: [Date: [HouseholdTask]] = Dictionary(uniqueKeysWithValues: dates.map { ($0, []) })
-        let today = calendar.startOfDay(for: Date())
-        for task in dataStore.activeTasks {
-            guard let occurrence = task.nextOccurrence(calendar: calendar) else { continue }
-            for date in dates {
-                let isToday = calendar.isDate(date, inSameDayAs: today)
-                let matches = isToday
-                    ? Recurrence.isDue(occurrence: occurrence, on: date, calendar: calendar)
-                    : calendar.isDate(occurrence, inSameDayAs: date)
-                if matches { map[date, default: []].append(task) }
-            }
-        }
-        return map
-    }
-
     var body: some View {
-        let today = calendar.startOfDay(for: Date())
+        let derived = dataStore.derivedTaskState
+        let today = derived.day
         let dates = weekDates
         let allDates = dates.contains(today) ? dates : ([today] + dates)
-        let tasksByDate = tasksByDate(for: allDates)
+        let tasksByDate = derived.tasksByDate(for: allDates)
         let todayTasks = tasksByDate[today] ?? []
         let todayByRoom = HouseholdTask.groupedByRoom(todayTasks, room: \.room)
         let dueCount = dataStore.dueTasks.count
@@ -420,7 +398,7 @@ struct ScheduleView: View {
             }
 
             ForEach(listsTasks ? tasks : []) { task in
-                let status = task.dueStatus()
+                let status = dataStore.dueStatus(of: task)
                 // Daily tasks are "due" every day by design, so dragging one
                 // to another day wouldn't have a distinct effect — only
                 // weekly/monthly-ish tasks with a specific scheduled day are

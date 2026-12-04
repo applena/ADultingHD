@@ -25,9 +25,8 @@ struct TaskListView: View {
     @State private var taskToDelete: HouseholdTask?
     @State private var showDoneTasks = false
 
-    init(initialTab: TaskTab = .myTasks, initialRoom: String? = nil) {
+    init(initialTab: TaskTab = .myTasks) {
         _selectedTab = State(initialValue: initialTab)
-        _selectedRoom = State(initialValue: initialRoom)
     }
 
     private var canCreateCustomTask: Bool {
@@ -163,13 +162,14 @@ struct TaskListView: View {
     }
 
     private var myTasksList: some View {
-        List {
+        let tasks = filteredTasks
+        return List {
             roomFilter
             if dataStore.hasMultipleAssignees {
                 assigneeFilterRow
             }
 
-            if !TaskDuplicates.groups(in: dataStore.tasks).isEmpty {
+            if TaskDuplicates.hasDuplicates(in: dataStore.tasks) {
                 Section {
                     Button {
                         showDuplicateReview = true
@@ -179,7 +179,7 @@ struct TaskListView: View {
                 }
             }
 
-            if filteredTasks.isEmpty {
+            if tasks.isEmpty {
                 ContentUnavailableView {
                     Label(dataStore.tasks.isEmpty ? "No Tasks Yet" : "No Matching Tasks", systemImage: "checklist")
                 } description: {
@@ -200,7 +200,6 @@ struct TaskListView: View {
                 }
             }
 
-            let tasks = filteredTasks
             Section {
                 ForEach(tasks.filter { !$0.isDoneOneTime }) { task in
                     TaskRow(task: task)
@@ -331,6 +330,7 @@ struct TaskListView: View {
                 .buttonStyle(.plain)
             }
 
+            let existingTaskNames = existingTaskNames
             ForEach(groupedCatalog, id: \.0) { room, tasks in
                 let category = TaskCategory.legacyFallback(for: room)
                 Section {
@@ -445,7 +445,7 @@ struct TaskRow: View {
     }
 
     var body: some View {
-        let status = task.dueStatus()
+        let status = dataStore.dueStatus(of: task)
         HStack(spacing: 8) {
             if task.isDoneOneTime {
                 Image(systemName: "checkmark.circle.fill")
