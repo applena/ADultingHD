@@ -82,6 +82,9 @@ final class DataStore {
     private(set) var pendingHouseholdInvitation: PendingHouseholdInvitation?
     private(set) var isJoiningHousehold = false
     var invitationLinkError: String?
+    /// Why a shared household isn't syncing right now (iCloud signed out,
+    /// offline, or a failed push or pull). The next success clears it.
+    private(set) var cloudSyncProblem: String?
     private var queuedHouseholdInvitations: [PendingHouseholdInvitation] = []
     private var acceptedInvitationInfo: [String: HouseholdShareInfo] = [:]
     private let invitationClient: HouseholdInvitationClient
@@ -1318,6 +1321,7 @@ final class DataStore {
             if !synced {
                 for task in push.tasks { cloudMirrors[householdID]?.tasks[task.id] = nil }
                 cloudMirrors[householdID]?.personalTaskIDs = nil
+                cloudSyncProblem = Self.unsentChangesProblem
             } else if !push.releasedTaskIDs.isEmpty,
                       let position = householdIndex.households.firstIndex(where: { $0.id == householdID }) {
                 householdIndex.households[position].pendingPersonalTaskReleases.subtract(push.releasedTaskIDs)
@@ -1328,10 +1332,32 @@ final class DataStore {
         if !push.completions.isEmpty,
            !(await ckSync.pushCompletions(push.completions, household: push.target)) {
             cloudMirrors[householdID]?.completionIDs.subtract(push.completions.map(\.id))
+            cloudSyncProblem = Self.unsentChangesProblem
         }
         if let profile = push.profile,
            !(await ckSync.pushProfile(profile, household: push.target)) {
             cloudMirrors[householdID]?.profileData = nil
+            cloudSyncProblem = Self.unsentChangesProblem
+        }
+    }
+
+    private static let iCloudUnavailableProblem = "iCloud isn’t available, so shared homes aren’t syncing. Check that you’re signed in to iCloud."
+    private static let unsentChangesProblem = "Some changes haven’t reached your household yet. They’ll retry automatically."
+
+    /// After the invite sheet closes. A home whose share was stopped, or
+    /// never sent to anyone, goes back to being private: no "Shared" badge,
+    /// no syncing, and it can be deleted offline. An unsent share stays in
+    /// iCloud and the next invite reuses it.
+    func reconcileShareAfterInvite() async {
+        let target = activeHousehold
+        guard target.ownerIsCurrentUser, target.shareRecordName != nil,
+              let state = try? await ckSync.ownedShareState(for: target),
+              state != .shared else { return }
+        await mutateActiveWorkspace(expectedHouseholdID: target.id) {
+            guard let position = householdIndex.households.firstIndex(where: { $0.id == target.id }) else { return }
+            householdIndex.households[position].shareRecordName = nil
+            cloudMirrors[target.id] = nil
+            await store.saveHouseholdIndex(householdIndex)
         }
     }
 
@@ -1764,7 +1790,11 @@ final class DataStore {
               target.isCloudBacked,
               ckSync.isAvailable else { return true }
         await waitForCloudPushes()
-        guard let payload = await ckSync.pullAll(for: target) else { return false }
+        guard let payload = await ckSync.pullAll(for: target) else {
+            cloudSyncProblem = "Couldn’t reach iCloud. Shared changes will sync when you’re back online."
+            return false
+        }
+        cloudSyncProblem = nil
         await applyCloudKitPayloadWhileSerialized(payload, for: target)
         return true
     }
@@ -1777,7 +1807,12 @@ final class DataStore {
         // report a sync that hasn't happened yet; wait it out first.
         while isReloading { try? await Task.sleep(for: .milliseconds(100)) }
         await load()
-        guard isHouseholdSharingEnabled, activeHousehold.isCloudBacked else { return true }
+        guard Features.cloudKitSharing, isHouseholdSharingEnabled, activeHousehold.isCloudBacked else { return true }
+        await ckSync.setup()
+        guard ckSync.isAvailable else {
+            cloudSyncProblem = Self.iCloudUnavailableProblem
+            return false
+        }
         return await pullFromCloudKit()
     }
 
@@ -2036,16 +2071,25 @@ final class DataStore {
         let releasedPersonalTaskIDs = householdIndex.households
             .first(where: { $0.id == sharedTarget.id })?
             .pendingPersonalTaskReleases ?? []
+        let shareableCompletions = Self.completionsForSharing(completions, householdID: target.id, privateTaskIDs: privateTaskIDs)
         try await ckSync.uploadInitialShareSnapshot(
             tasks: tasks,
             profile: profile,
-            completions: Self.completionsForSharing(completions, householdID: target.id, privateTaskIDs: privateTaskIDs),
+            completions: shareableCompletions,
             members: householdProfiles,
             personalTaskIDs: personalTaskIDs,
             deletingPersonalTaskIDs: releasedPersonalTaskIDs,
             personalCompletionCleanupHouseholds: householdIndex.households,
             household: sharedTarget
         )
+        // The snapshot holds everything, so later saves send only changes.
+        var mirror = CloudMirror()
+        _ = mirror.takeChanges(
+            tasks: tasks, shareableCompletions: shareableCompletions,
+            profileData: try? CloudMirror.encoder.encode(profile),
+            personalTaskIDs: personalTaskIDs, hasPendingReleases: false
+        )
+        cloudMirrors[sharedTarget.id] = mirror
         if !releasedPersonalTaskIDs.isEmpty,
            let householdIndex = householdIndex.households.firstIndex(where: { $0.id == sharedTarget.id }) {
             self.householdIndex.households[householdIndex].pendingPersonalTaskReleases.subtract(releasedPersonalTaskIDs)
@@ -2153,7 +2197,10 @@ final class DataStore {
         guard isLoaded, Features.cloudKitSharing,
               householdIndex.households.contains(where: \.isCloudBacked) else { return }
         await ckSync.setup()
-        guard ckSync.isAvailable else { return }
+        guard ckSync.isAvailable else {
+            cloudSyncProblem = Self.iCloudUnavailableProblem
+            return
+        }
         UserDefaults.standard.set(true, forKey: PrefKey.householdSharingEnabled)
         AppDelegate.registerForRemoteNotifications()
         for household in householdIndex.households where household.isCloudBacked {

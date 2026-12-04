@@ -238,6 +238,9 @@ struct SettingsView: View {
             }
 
             Section("iCloud Sync") {
+                if dataStore.activeHousehold.isCloudBacked {
+                    CloudSyncProblemRow()
+                }
                 HStack(spacing: 10) {
                     Image(systemName: ICloudMonitor.shared.isICloud ? "icloud.fill" : "icloud.slash")
                         .foregroundStyle(ICloudMonitor.shared.isICloud ? Color.accentColor : .secondary)

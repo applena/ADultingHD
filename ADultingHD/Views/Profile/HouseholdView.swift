@@ -56,7 +56,9 @@ struct HouseholdView: View {
                 }
             }
         }
-        .sheet(item: sharePresentation.payloadBinding) { payload in
+        .sheet(item: sharePresentation.payloadBinding, onDismiss: {
+            Task { await dataStore.reconcileShareAfterInvite() }
+        }) { payload in
             CloudShareSheet(
                 share: payload.share,
                 container: payload.container,
@@ -76,6 +78,9 @@ struct HouseholdView: View {
             members: dataStore.householdProfiles, completions: contributions, referenceDate: date
         )
         return List {
+            if dataStore.activeHousehold.isCloudBacked, dataStore.cloudSyncProblem != nil {
+                Section { CloudSyncProblemRow() }
+            }
             Section {
                 Picker("Time period", selection: $period) {
                     ForEach(ContributionPeriod.allCases) { Text($0.rawValue).tag($0) }
