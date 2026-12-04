@@ -194,14 +194,25 @@ struct TaskDetailView: View {
                 DetailItem(
                     label: "Schedule",
                     value: frequencyDisplay(for: task),
-                    icon: task.frequency.icon
+                    icon: task.frequency.icon,
+                    isEditable: true
                 )
             }
             .buttonStyle(.plain)
 
-            DetailItem(label: "Difficulty", value: task.difficulty.label, icon: task.difficulty.icon)
-            DetailItem(label: "Room", value: task.roomDisplayName, icon: task.category.icon)
-            DetailItem(label: "Est. Time", value: "\(task.estimatedMinutes) min", icon: "clock")
+            // These open the full editor; every tappable cell shows a chevron.
+            Group {
+                Button { showEditSheet = true } label: {
+                    DetailItem(label: "Difficulty", value: task.difficulty.label, icon: task.difficulty.icon, isEditable: true)
+                }
+                Button { showEditSheet = true } label: {
+                    DetailItem(label: "Room", value: task.roomDisplayName, icon: task.category.icon, isEditable: true)
+                }
+                Button { showEditSheet = true } label: {
+                    DetailItem(label: "Est. Time", value: "\(task.estimatedMinutes) min", icon: "clock", isEditable: true)
+                }
+            }
+            .buttonStyle(.plain)
             Menu {
                 Button {
                     updateScope(isPersonal: false)
@@ -217,7 +228,8 @@ struct TaskDetailView: View {
                 DetailItem(
                     label: "Scope",
                     value: task.isPersonal ? "Personal" : "Household",
-                    icon: task.isPersonal ? "person.fill" : "person.3"
+                    icon: task.isPersonal ? "person.fill" : "person.3",
+                    isEditable: true
                 )
             }
             .disabled(isUpdatingScope)
@@ -374,51 +386,17 @@ struct FrequencyPickerSheet: View {
     @Environment(DataStore.self) private var dataStore
     @Environment(\.dismiss) private var dismiss
     let task: HouseholdTask
-    @State private var selected: TaskFrequency
-    @State private var weekdays: Set<Int>
-    @State private var dayOfMonth: Int
-    @State private var month: Int
-    @State private var hasOneTimeDueDate: Bool
-    @State private var oneTimeDueDate: Date
+    @State private var selection: ScheduleSelection
 
     init(task: HouseholdTask) {
         self.task = task
-        self._selected = State(initialValue: task.frequency)
-        let initialWeekdays = task.scheduledWeekdays.isEmpty ? task.frequency.defaultWeekdays : task.scheduledWeekdays
-        self._weekdays = State(initialValue: Set(initialWeekdays))
-        self._dayOfMonth = State(initialValue: task.scheduledDayOfMonth ?? 1)
-        self._month = State(initialValue: task.scheduledMonth ?? 1)
-        self._hasOneTimeDueDate = State(initialValue: task.frequency == .unscheduled && task.scheduledOverrideDate != nil)
-        self._oneTimeDueDate = State(initialValue: task.scheduledOverrideDate ?? Date())
+        self._selection = State(initialValue: ScheduleSelection(task: task))
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Schedule") {
-                    Picker("Schedule", selection: $selected) {
-                        ForEach(TaskFrequency.allCases) { freq in
-                            Label(freq.rawValue, systemImage: freq.icon).tag(freq)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                    .onChange(of: selected) { _, new in applyDefaults(for: new) }
-
-                    if selected == .unscheduled {
-                        Toggle("Set a one-time due date", isOn: $hasOneTimeDueDate)
-                        if hasOneTimeDueDate {
-                            DatePicker("Due", selection: $oneTimeDueDate, displayedComponents: .date)
-                        }
-                    }
-                }
-
-                SchedulePickerSection(
-                    frequency: selected,
-                    weekdays: $weekdays,
-                    dayOfMonth: $dayOfMonth,
-                    month: $month
-                )
+                ScheduleEditorSection(selection: $selection, showsFrequencyIcons: true)
             }
             .navigationTitle("Schedule")
             #if os(iOS)
@@ -430,67 +408,30 @@ struct FrequencyPickerSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { saveAndDismiss() }
-                        .disabled(!isValid || isUnchanged)
+                        .disabled(!selection.isValid || isUnchanged)
                 }
             }
         }
     }
 
-    private var isValid: Bool {
-        TaskScheduleValidation.isValid(
-            frequency: selected,
-            weekdays: weekdays,
-            dayOfMonth: dayOfMonth,
-            month: month
-        )
-    }
-
     private var isUnchanged: Bool {
-        let oneTimeDateIsUnchanged = selected != .unscheduled || (
-            hasOneTimeDueDate == (task.scheduledOverrideDate != nil)
-                && (!hasOneTimeDueDate || Calendar.current.isDate(
-                    oneTimeDueDate,
-                    inSameDayAs: task.scheduledOverrideDate ?? .distantPast
-                ))
-        )
-        return selected == task.frequency
-            && Array(weekdays).sorted() == task.scheduledWeekdays.sorted()
-            && (!selected.usesDayOfMonth || dayOfMonth == (task.scheduledDayOfMonth ?? -1))
-            && (selected != .yearly || month == (task.scheduledMonth ?? -1))
-            && oneTimeDateIsUnchanged
-    }
-
-    private func applyDefaults(for freq: TaskFrequency) {
-        if freq != .unscheduled {
-            hasOneTimeDueDate = false
+        let updated = task.applyingSchedule(selection)
+        let sameDay: Bool
+        switch (updated.scheduledOverrideDate, task.scheduledOverrideDate) {
+        case (nil, nil): sameDay = true
+        case let (a?, b?): sameDay = Calendar.current.isDate(a, inSameDayAs: b)
+        default: sameDay = false
         }
-        if freq.weekdayCount > 0 && weekdays.count != freq.weekdayCount {
-            weekdays = Set(freq.defaultWeekdays)
-        }
+        return updated.frequency == task.frequency
+            && updated.scheduledWeekdays == task.scheduledWeekdays.sorted()
+            && updated.scheduledDayOfMonth == task.scheduledDayOfMonth
+            && updated.scheduledMonth == task.scheduledMonth
+            && sameDay
     }
 
     private func saveAndDismiss() {
-        guard isValid else { return }
-        var updated = task
-        updated.frequency = selected
-        if selected.weekdayCount > 0 {
-            updated.scheduledWeekdays = weekdays.sorted()
-            updated.scheduledDayOfMonth = nil
-            updated.scheduledMonth = nil
-        } else if selected.usesDayOfMonth {
-            updated.scheduledWeekdays = []
-            updated.scheduledDayOfMonth = dayOfMonth
-            updated.scheduledMonth = selected == .yearly ? month : nil
-        } else {
-            updated.scheduledWeekdays = []
-            updated.scheduledDayOfMonth = nil
-            updated.scheduledMonth = nil
-        }
-        if selected == .unscheduled {
-            updated.scheduledOverrideDate = hasOneTimeDueDate
-                ? Calendar.current.startOfDay(for: oneTimeDueDate)
-                : nil
-        }
+        guard selection.isValid else { return }
+        let updated = task.applyingSchedule(selection)
         Task { await dataStore.updateTask(updated) }
         dismiss()
     }
@@ -555,6 +496,8 @@ struct DetailItem: View {
     let label: String
     let value: String
     let icon: String
+    /// Tappable cells show a chevron so they read differently from static ones.
+    var isEditable = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -569,6 +512,12 @@ struct DetailItem: View {
                     .font(.subheadline.weight(.medium))
             }
             Spacer()
+            if isEditable {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
         }
     }
 }

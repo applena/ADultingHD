@@ -53,3 +53,60 @@ final class TaskScheduleValidationTests: XCTestCase {
         )
     }
 }
+
+final class ScheduleSelectionTests: XCTestCase {
+    private var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar
+    }
+
+    // Wednesday, 2026-12-02, noon UTC.
+    private var wednesday: Date { utc.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 12))! }
+
+    func testNewWeeklyScheduleDefaultsToToday() {
+        var selection = ScheduleSelection(task: nil, now: wednesday, calendar: utc)
+        selection.frequency = .weekly
+        selection.applyDefaults(now: wednesday, calendar: utc)
+        XCTAssertEqual(selection.weekdays, [Weekday.wednesday.rawValue])
+
+        selection.frequency = .twiceWeekly
+        selection.applyDefaults(now: wednesday, calendar: utc)
+        XCTAssertEqual(selection.weekdays, [Weekday.wednesday.rawValue, Weekday.saturday.rawValue])
+
+        selection.frequency = .monthly
+        selection.applyDefaults(now: wednesday, calendar: utc)
+        XCTAssertEqual(selection.dayOfMonth, 2)
+    }
+
+    func testApplyingScheduleClearsFieldsTheFrequencyDoesNotUse() {
+        var task = HouseholdTask(
+            id: UUID(), name: "Mop", description: "", category: .general, frequency: .weekly,
+            estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
+        )
+        task.scheduledWeekdays = [2]
+        var selection = ScheduleSelection(task: task, now: wednesday, calendar: utc)
+        selection.frequency = .yearly
+        selection.applyDefaults(now: wednesday, calendar: utc)
+
+        let updated = task.applyingSchedule(selection, calendar: utc)
+
+        XCTAssertEqual(updated.frequency, .yearly)
+        XCTAssertEqual(updated.scheduledWeekdays, [])
+        XCTAssertEqual(updated.scheduledDayOfMonth, 2)
+        XCTAssertEqual(updated.scheduledMonth, 12)
+    }
+
+    func testOneTimeDueDateOnlyAppliesToNoScheduleTasks() {
+        let task = HouseholdTask(
+            id: UUID(), name: "Call", description: "", category: .general, frequency: .unscheduled,
+            estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
+        )
+        var selection = ScheduleSelection(task: task, now: wednesday, calendar: utc)
+        XCTAssertEqual(selection, ScheduleSelection(task: task, now: wednesday, calendar: utc))
+        selection.hasOneTimeDueDate = true
+        selection.oneTimeDueDate = wednesday
+
+        XCTAssertEqual(task.applyingSchedule(selection, calendar: utc).scheduledOverrideDate, utc.startOfDay(for: wednesday))
+    }
+}
