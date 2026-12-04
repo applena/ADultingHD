@@ -7,21 +7,21 @@ final class ModelTests: XCTestCase {
 
     func testXPRewardCalculation() {
         let easyDaily = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .kitchen,
+            id: UUID(), name: "Test", description: "", room: "Kitchen",
             frequency: .daily, estimatedMinutes: 5, difficulty: .easy, supplies: [], isActive: true
         )
         // easy=1*10=10, daily=max(1,1/7)=1*5=5, time=5/10=0*2=0 → 15
         XCTAssertEqual(easyDaily.xpReward, 15)
 
         let hardWeekly = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .bathroom,
+            id: UUID(), name: "Test", description: "", room: "Bathroom",
             frequency: .weekly, estimatedMinutes: 30, difficulty: .hard, supplies: [], isActive: true
         )
         // hard=3*10=30, weekly=max(1,7/7)=1*5=5, time=30/10=3*2=6 → 41
         XCTAssertEqual(hardWeekly.xpReward, 41)
 
         let epicMonthly = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .general,
+            id: UUID(), name: "Test", description: "", room: nil,
             frequency: .monthly, estimatedMinutes: 60, difficulty: .epic, supplies: [], isActive: true
         )
         // epic=4*10=40, monthly=max(1,30/7)=4*5=20, time=60/10=6*2=12 → 72
@@ -37,7 +37,7 @@ final class ModelTests: XCTestCase {
 
     func testCatalogWeeklyTaskIsAnchoredToItsDefaultDay() {
         let catalogTask = CatalogTask(
-            name: "Clean the oven", description: "", category: .kitchen,
+            name: "Clean the oven", description: "", suggestedRoom: "Kitchen",
             suggestedFrequency: .weekly, estimatedMinutes: 20,
             difficulty: .medium, supplies: []
         )
@@ -47,7 +47,7 @@ final class ModelTests: XCTestCase {
 
     func testIsDueWhenNeverCompleted() {
         let task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .kitchen,
+            id: UUID(), name: "Test", description: "", room: "Kitchen",
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         XCTAssertTrue(task.isDue)
@@ -55,7 +55,7 @@ final class ModelTests: XCTestCase {
 
     func testIsDueWhenRecentlyCompleted() {
         var task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .kitchen,
+            id: UUID(), name: "Test", description: "", room: "Kitchen",
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         task.lastCompleted = Date()
@@ -64,7 +64,7 @@ final class ModelTests: XCTestCase {
 
     func testIsDueWhenOverdue() {
         var task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .kitchen,
+            id: UUID(), name: "Test", description: "", room: "Kitchen",
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         task.lastCompleted = Calendar.current.date(byAdding: .day, value: -10, to: Date())
@@ -74,7 +74,7 @@ final class ModelTests: XCTestCase {
 
     func testInactiveTaskIsNeverDue() {
         let task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .kitchen,
+            id: UUID(), name: "Test", description: "", room: "Kitchen",
             frequency: .daily, estimatedMinutes: 5, difficulty: .easy, supplies: [], isActive: false
         )
         XCTAssertFalse(task.isDue)
@@ -86,7 +86,7 @@ final class ModelTests: XCTestCase {
     func testAssigneeFilterAllAlwaysMatches() {
         let me = UUID()
         var task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .kitchen,
+            id: UUID(), name: "Test", description: "", room: "Kitchen",
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         XCTAssertTrue(task.matches(.all, currentProfileId: me))
@@ -97,7 +97,7 @@ final class ModelTests: XCTestCase {
     func testAssigneeFilterMineMatchesOnlyOwnAssignment() {
         let me = UUID()
         var task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .kitchen,
+            id: UUID(), name: "Test", description: "", room: "Kitchen",
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         XCTAssertFalse(task.matches(.mine, currentProfileId: me), "unassigned task should not match Mine")
@@ -112,7 +112,7 @@ final class ModelTests: XCTestCase {
     func testAssigneeFilterUnassignedMatchesOnlyNilAssignment() {
         let me = UUID()
         var task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .kitchen,
+            id: UUID(), name: "Test", description: "", room: "Kitchen",
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         XCTAssertTrue(task.matches(.unassigned, currentProfileId: me))
@@ -128,7 +128,7 @@ final class ModelTests: XCTestCase {
         let me = UUID()
         let other = UUID()
         var task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .kitchen,
+            id: UUID(), name: "Test", description: "", room: "Kitchen",
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         XCTAssertFalse(task.matches(.member(other), currentProfileId: me))
@@ -147,7 +147,7 @@ final class ModelTests: XCTestCase {
     func testPersonalTaskIsMineAndNeverUnassigned() {
         let me = UUID()
         var task = HouseholdTask(
-            id: UUID(), name: "Take a shower", description: "", category: .bathroom,
+            id: UUID(), name: "Take a shower", description: "", room: "Bathroom",
             frequency: .daily, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         task.isPersonal = true
@@ -205,7 +205,7 @@ final class ModelTests: XCTestCase {
     func testFreeformRoomAndUnscheduledStateRoundTripWithLegacyFallbacks() throws {
         var task = HouseholdTask(
             id: UUID(), name: "Sort the costume closet", description: "",
-            category: .general, frequency: .unscheduled, estimatedMinutes: 15,
+            room: nil, frequency: .unscheduled, estimatedMinutes: 15,
             difficulty: .medium, supplies: [], isActive: true
         )
         task.room = "Costume Closet"

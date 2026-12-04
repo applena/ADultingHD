@@ -23,7 +23,7 @@ final class DataStoreTests: XCTestCase {
 
     private func makeTask(frequency: TaskFrequency = .weekly, scheduledWeekdays: [Int] = [Weekday.monday.rawValue], createdAt: Date = Date()) -> HouseholdTask {
         var task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .kitchen,
+            id: UUID(), name: "Test", description: "", room: "Kitchen",
             frequency: frequency, estimatedMinutes: 10, difficulty: .easy,
             supplies: [], isActive: true
         )

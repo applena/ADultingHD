@@ -215,7 +215,7 @@ private struct TaskFormView: View {
         let supplies = HouseholdTask.parseSupplies(from: suppliesText)
 
         var task = existingTask ?? HouseholdTask(
-            id: UUID(), name: "", description: "", category: .general,
+            id: UUID(), name: "", description: "", room: nil,
             frequency: .unscheduled, estimatedMinutes: 15, difficulty: .medium,
             supplies: [], isActive: true
         )

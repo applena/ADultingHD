@@ -76,7 +76,7 @@ final class HouseholdInvitationTests: XCTestCase {
     }
 
     private func task(_ name: String, id: UUID = UUID(), supplies: [String] = []) -> HouseholdTask {
-        HouseholdTask(id: id, name: name, description: "", category: .general, frequency: .unscheduled,
+        HouseholdTask(id: id, name: name, description: "", room: nil, frequency: .unscheduled,
                       estimatedMinutes: 15, difficulty: .medium, supplies: supplies, isActive: true)
     }
 

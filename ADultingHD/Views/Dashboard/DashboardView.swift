@@ -227,7 +227,7 @@ struct DashboardView: View {
                 HStack(spacing: 8) {
                     roomFilterChip("All", room: nil, icon: "square.grid.2x2.fill")
                     ForEach(rooms, id: \.self) { room in
-                        roomFilterChip(room, room: room, icon: TaskCategory.legacyFallback(for: room).icon)
+                        roomFilterChip(room, room: room, icon: Theme.roomIcon(room))
                     }
                 }
             }
@@ -436,7 +436,7 @@ struct DashboardView: View {
 
                     ForEach(seasonalSuggestions) { suggestion in
                         HStack(spacing: 10) {
-                            Image(systemName: suggestion.category.icon)
+                            Image(systemName: Theme.roomIcon(suggestion.suggestedRoom))
                                 .foregroundStyle(Theme.roomColor(suggestion.suggestedRoom))
                                 .frame(width: 24)
 
@@ -493,7 +493,7 @@ private struct HomeQuestRow: View {
             // Only the leading content opens the task, so taps on the
             // checkmark and menu never also navigate.
             HStack(spacing: 12) {
-                Image(systemName: task.category.icon)
+                Image(systemName: Theme.roomIcon(task.room))
                     .font(.body.weight(.semibold))
                     .foregroundStyle(color)
                     .frame(width: 34, height: 34)
@@ -622,7 +622,7 @@ struct CompleteTaskSheet: View {
             Form {
                 Section {
                     HStack {
-                        Image(systemName: task.category.icon)
+                        Image(systemName: Theme.roomIcon(task.room))
                             .foregroundStyle(Theme.roomColor(task.room))
                         Text(task.name)
                             .font(.headline)

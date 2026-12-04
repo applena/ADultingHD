@@ -307,19 +307,11 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
     /// a housemate's tasks arrive without it.
     var createdBy: UUID? = nil
 
-    /// Compatibility projection for older UI/data code and the CloudKit
-    /// fallback field. New code should display/group by `room`; a custom or
-    /// missing room intentionally projects to legacy `General`.
-    var category: TaskCategory {
-        get { TaskCategory.legacyFallback(for: room) }
-        set { room = newValue.roomValue }
-    }
-
     init(
         id: UUID,
         name: String,
         description: String,
-        category: TaskCategory,
+        room: String? = nil,
         frequency: TaskFrequency,
         estimatedMinutes: Int,
         difficulty: Difficulty,
@@ -338,7 +330,7 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
         self.id = id
         self.name = name
         self.description = description
-        self.room = category.roomValue
+        self.room = Self.normalizedRoom(room)
         self.frequency = frequency
         self.estimatedMinutes = estimatedMinutes
         self.difficulty = difficulty

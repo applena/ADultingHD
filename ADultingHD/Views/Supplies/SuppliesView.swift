@@ -206,14 +206,13 @@ struct SuppliesView: View {
     @ViewBuilder
     private var roomGroupedContent: some View {
         ForEach(suppliesByRoom, id: \.0) { room, supplies in
-            let category = TaskCategory.legacyFallback(for: room)
             Section {
                 ForEach(supplies, id: \.name) { entry in
                     SupplyRow(supply: entry.name, tasks: entry.tasks, stock: entry.stock)
                 }
             } header: {
                 HStack {
-                    Label(room, systemImage: category.icon)
+                    Label(room, systemImage: Theme.roomIcon(room))
                         .foregroundStyle(Theme.roomColor(room))
                     Spacer()
                     Text("\(supplies.count)")
@@ -237,7 +236,7 @@ struct SupplyRow: View {
         DisclosureGroup {
             ForEach(tasks) { task in
                 HStack(spacing: 8) {
-                    Image(systemName: task.category.icon)
+                    Image(systemName: Theme.roomIcon(task.room))
                         .foregroundStyle(Theme.roomColor(task.room))
                         .frame(width: 20)
                     Text(task.name)

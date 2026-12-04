@@ -8,7 +8,7 @@ final class ProTierTests: XCTestCase {
 
     private func task(_ name: String, createdBy: UUID? = nil, templateID: String? = nil) -> HouseholdTask {
         var task = HouseholdTask(
-            id: UUID(), name: name, description: "", category: .general, frequency: .weekly,
+            id: UUID(), name: name, description: "", room: nil, frequency: .weekly,
             estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         task.createdBy = createdBy

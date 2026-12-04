@@ -95,7 +95,7 @@ struct TaskDetailView: View {
         let status = dataStore.dueStatus(of: task)
         return VStack(spacing: 12) {
             HStack(alignment: .top) {
-                Image(systemName: task.category.icon)
+                Image(systemName: Theme.roomIcon(task.room))
                     .font(.largeTitle)
                     .foregroundStyle(Theme.roomColor(task.room))
 
@@ -195,7 +195,7 @@ struct TaskDetailView: View {
             // These open the full editor; every tappable cell shows a chevron.
             ForEach([
                 ("Difficulty", task.difficulty.label, task.difficulty.icon),
-                ("Room", task.roomDisplayName, task.category.icon),
+                ("Room", task.roomDisplayName, Theme.roomIcon(task.room)),
                 ("Est. Time", "\(task.estimatedMinutes) min", "clock"),
             ], id: \.0) { label, value, icon in
                 Button { showEditSheet = true } label: {

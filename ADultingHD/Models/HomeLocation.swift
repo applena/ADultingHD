@@ -37,16 +37,10 @@ enum HomeLocation: String, CaseIterable, Hashable, Identifiable {
     /// continues to use "Outdoor" for compatibility.
     var taskRoom: String {
         switch self {
-        case .laundryRoom: TaskCategory.laundry.rawValue
-        case .outsideArea: TaskCategory.outdoor.rawValue
+        case .laundryRoom: "Laundry"
+        case .outsideArea: "Outdoor"
         default: rawValue
         }
-    }
-
-    /// Legacy category projection used only for colors and catalog grouping.
-    /// It does not make a category a parent of a task.
-    var taskCategory: TaskCategory {
-        TaskCategory.legacyFallback(for: taskRoom)
     }
 
     var icon: String {

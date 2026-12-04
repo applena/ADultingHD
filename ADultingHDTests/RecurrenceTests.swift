@@ -32,7 +32,7 @@ final class RecurrenceTests: XCTestCase {
         createdAt: Date
     ) -> HouseholdTask {
         var task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", category: .kitchen,
+            id: UUID(), name: "Test", description: "", room: "Kitchen",
             frequency: frequency, estimatedMinutes: 10, difficulty: .easy,
             supplies: [], isActive: true, lastCompleted: lastCompleted
         )

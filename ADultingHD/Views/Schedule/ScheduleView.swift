@@ -255,7 +255,6 @@ struct ScheduleView: View {
 
     private func batchSection(room: String, tasks: [HouseholdTask]) -> some View {
         let isExpanded = expandedRooms.contains(room)
-        let category = TaskCategory.legacyFallback(for: room)
         let catColor = Theme.roomColor(room)
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -274,7 +273,7 @@ struct ScheduleView: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 12)
 
-                    Image(systemName: category.icon)
+                    Image(systemName: Theme.roomIcon(room))
                         .foregroundStyle(catColor)
 
                     Text(room)
@@ -405,7 +404,7 @@ struct ScheduleView: View {
                 // worth the drag-to-reschedule affordance (issue #25).
                 let isReschedulable = task.frequency != .daily
                 let row = HStack(spacing: 8) {
-                    Image(systemName: task.category.icon)
+                    Image(systemName: Theme.roomIcon(task.room))
                         .foregroundStyle(Theme.roomColor(task.room))
                         .frame(width: 20)
                     Text(task.name)
@@ -562,7 +561,7 @@ struct PowerHourView: View {
 
     @ViewBuilder
     private func taskCard(_ task: HouseholdTask) -> some View {
-        Image(systemName: task.category.icon)
+        Image(systemName: Theme.roomIcon(task.room))
             .font(.system(size: 50))
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .foregroundStyle(Theme.roomColor(task.room))

@@ -24,7 +24,7 @@ final class RewardEngineTests: XCTestCase {
         lastCompleted: Date? = nil
     ) -> HouseholdTask {
         var task = HouseholdTask(
-            id: UUID(), name: "Task", description: "", category: .general, frequency: frequency,
+            id: UUID(), name: "Task", description: "", room: nil, frequency: frequency,
             estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
         )
         task.scheduledWeekdays = weekdays
