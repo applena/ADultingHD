@@ -70,11 +70,7 @@ struct DashboardView: View {
             Theme.onboardingTwilightBackground
                 .ignoresSafeArea()
             ScrollView {
-                #if os(macOS)
-                macOSLayout
-                #else
-                iOSLayout
-                #endif
+                homeContent
             }
             .rootTabScrollClearance()
         }
@@ -98,42 +94,38 @@ struct DashboardView: View {
         }
     }
 
-    // MARK: - Layouts
+    // MARK: - Layout
 
-    #if os(iOS)
-    private var iOSLayout: some View {
+    private var homeContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             homeHeader
             householdMembersIndicator
             progressCard
-            questFilterRow
-            homeQuestList
+            questSection
             addTaskButton
             completedTasksSection
             tipBanner
             if seasonalSectionVisible { seasonalSection }
         }
-        .padding()
-    }
-    #endif
-
-    #if os(macOS)
-    private var macOSLayout: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            homeHeader
-            householdMembersIndicator
-            progressCard
-            questFilterRow
-            homeQuestList
-            addTaskButton
-            completedTasksSection
-            tipBanner
-            if seasonalSectionVisible { seasonalSection }
-        }
+        #if os(macOS)
         .frame(maxWidth: 680)
         .padding(20)
+        #else
+        .padding()
+        #endif
     }
-    #endif
+
+    /// Reads the due and anytime lists once per render; both are derived
+    /// from every task's next occurrence.
+    @ViewBuilder
+    private var questSection: some View {
+        let due = dataStore.dueTasks
+        let anytime = dataStore.anytimeTasks
+        // Chips come from the tasks Home actually lists, so every chip
+        // leads to at least one task.
+        questFilterRow(rooms: HouseholdTask.distinctRooms((due + anytime).map(\.room)))
+        homeQuestList(due: applyingHomeFilters(due), anytime: applyingHomeFilters(anytime))
+    }
 
     private var homeHeader: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -190,13 +182,8 @@ struct DashboardView: View {
         .background(Theme.twilightSurface, in: RoundedRectangle(cornerRadius: 16))
     }
 
-    /// Chips come from the tasks Home actually lists, so every chip leads
-    /// to at least one task.
-    private var availableRooms: [String] {
-        HouseholdTask.distinctRooms((dataStore.dueTasks + dataStore.anytimeTasks).map(\.room))
-    }
-
-    private func inSelectedRoom(_ tasks: [HouseholdTask]) -> [HouseholdTask] {
+    /// The Mine/Everyone and room filters.
+    private func applyingHomeFilters(_ tasks: [HouseholdTask]) -> [HouseholdTask] {
         var tasks = tasks
         if showOnlyMine && dataStore.hasMultipleAssignees {
             // "Mine" includes unassigned chores anyone can pick up.
@@ -207,10 +194,7 @@ struct DashboardView: View {
         return tasks.filter { HouseholdTask.roomIdentity($0.room) == HouseholdTask.roomIdentity(selectedRoom) }
     }
 
-    private var filteredDueTasks: [HouseholdTask] { inSelectedRoom(dataStore.dueTasks) }
-    private var filteredAnytimeTasks: [HouseholdTask] { inSelectedRoom(dataStore.anytimeTasks) }
-
-    private var questFilterRow: some View {
+    private func questFilterRow(rooms: [String]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Today’s quests").font(.title3.weight(.bold))
@@ -227,7 +211,7 @@ struct DashboardView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     roomFilterChip("All", room: nil, icon: "square.grid.2x2.fill")
-                    ForEach(availableRooms, id: \.self) { room in
+                    ForEach(rooms, id: \.self) { room in
                         roomFilterChip(room, room: room, icon: TaskCategory.legacyFallback(for: room).icon)
                     }
                 }
@@ -252,9 +236,7 @@ struct DashboardView: View {
     }
 
     @ViewBuilder
-    private var homeQuestList: some View {
-        let due = filteredDueTasks
-        let anytime = filteredAnytimeTasks
+    private func homeQuestList(due: [HouseholdTask], anytime: [HouseholdTask]) -> some View {
         if dataStore.tasks.isEmpty {
             emptyTasksContent
                 .twilightPanel()
@@ -579,9 +561,8 @@ private struct HomeQuestRow: View {
     @State private var taskToDelete: HouseholdTask?
 
     private var assigneeName: String? {
-        guard dataStore.hasMultipleAssignees, let id = task.defaultAssigneeId else { return nil }
-        if id == dataStore.profile.id { return "You" }
-        return dataStore.householdProfiles.first { $0.id == id }?.name
+        guard dataStore.hasMultipleAssignees else { return nil }
+        return dataStore.member(id: task.defaultAssigneeId).map(dataStore.displayName(of:))
     }
 
     var body: some View {

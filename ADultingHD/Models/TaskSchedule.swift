@@ -29,13 +29,11 @@ struct ScheduleSelection: Equatable {
         let frequency = task?.frequency ?? .unscheduled
         self.frequency = frequency
         self.weekdays = Set(task?.scheduledWeekdays ?? [])
-        self.dayOfMonth = task?.scheduledDayOfMonth ?? Self.todayDayOfMonth(now, calendar)
-        self.month = task?.scheduledMonth ?? calendar.component(.month, from: now)
+        self.dayOfMonth = task?.scheduledDayOfMonth ?? 0
+        self.month = task?.scheduledMonth ?? 0
         self.hasOneTimeDueDate = frequency == .unscheduled && task?.scheduledOverrideDate != nil
         self.oneTimeDueDate = task?.scheduledOverrideDate ?? now
-        if weekdays.count != frequency.weekdayCount {
-            weekdays = Self.defaultWeekdays(for: frequency, now: now, calendar: calendar)
-        }
+        applyDefaults(now: now, calendar: calendar)
     }
 
     var isValid: Bool {
@@ -46,13 +44,15 @@ struct ScheduleSelection: Equatable {
     /// from today rather than a fixed Monday.
     mutating func applyDefaults(now: Date = Date(), calendar: Calendar = .current) {
         if frequency != .unscheduled { hasOneTimeDueDate = false }
-        if frequency.weekdayCount > 0, weekdays.count != frequency.weekdayCount {
+        if weekdays.count != frequency.weekdayCount {
             weekdays = Self.defaultWeekdays(for: frequency, now: now, calendar: calendar)
         }
-        if frequency.usesDayOfMonth, !(1...28).contains(dayOfMonth) {
-            dayOfMonth = Self.todayDayOfMonth(now, calendar)
+        // Day and month stay filled in even when unused, so switching
+        // frequency starts from today.
+        if !(1...28).contains(dayOfMonth) {
+            dayOfMonth = min(calendar.component(.day, from: now), 28)
         }
-        if frequency == .yearly, !(1...12).contains(month) {
+        if !(1...12).contains(month) {
             month = calendar.component(.month, from: now)
         }
     }
@@ -65,10 +65,6 @@ struct ScheduleSelection: Equatable {
         case 2: return [today, (today + 2) % 7 + 1]
         default: return []
         }
-    }
-
-    private static func todayDayOfMonth(_ now: Date, _ calendar: Calendar) -> Int {
-        min(calendar.component(.day, from: now), 28)
     }
 }
 

@@ -118,8 +118,9 @@ enum TaskFrequency: String, Codable, CaseIterable, Identifiable {
     /// Safe first-run choices for schedules that need a concrete weekday.
     /// A weekly task without a weekday falls back to interval semantics and
     /// appears immediately, which makes the Home screen look as if it ignores
-    /// the user's schedule. The task form uses these defaults until the user
-    /// picks a different day.
+    /// the user's schedule. Used for catalog and imported tasks; the task
+    /// form instead starts from today (`ScheduleSelection.defaultWeekdays`)
+    /// because a person adding a task usually means "starting now".
     var defaultWeekdays: [Int] {
         switch self {
         case .twiceWeekly: [2, 5] // Monday and Thursday
@@ -737,6 +738,11 @@ enum AssigneeFilter: Hashable {
 // MARK: - Task Completion
 
 struct TaskCompletion: Codable, Identifiable {
+    /// Legacy completions without a profile belong to the device user.
+    func isBy(_ profileID: UUID) -> Bool {
+        profileId == nil || profileId == profileID
+    }
+
     let id: UUID
     let taskId: UUID
     let taskName: String
@@ -801,16 +807,6 @@ struct HouseholdActivity: Identifiable {
             return "\(profileName) unlocked \(name)"
         case .passedYou(let rank):
             return "\(profileName) passed you (you're now #\(rank))"
-        }
-    }
-
-    var systemImage: String {
-        switch event {
-        case .joinedHousehold: "person.crop.circle.badge.checkmark"
-        case .completedTask: "checkmark.circle.fill"
-        case .leveledUp: "arrow.up.circle.fill"
-        case .achievementUnlocked: "star.fill"
-        case .passedYou: "arrow.up.right.circle.fill"
         }
     }
 

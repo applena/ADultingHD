@@ -58,15 +58,6 @@ final class DataStore {
         celebrationQueue.removeAll { $0.id == id }
     }
 
-    /// A celebration can be on screen twice (root and an open sheet); only
-    /// the first to appear speaks it to VoiceOver.
-    @ObservationIgnored private var announcedCelebrationID: Celebration.ID?
-
-    func claimCelebrationAnnouncement(_ id: Celebration.ID) -> Bool {
-        guard announcedCelebrationID != id else { return false }
-        announcedCelebrationID = id
-        return true
-    }
     var householdActivityFeed: [HouseholdActivity] = []
 
     /// Set after joining a shared household when the current profile's display
@@ -238,11 +229,11 @@ final class DataStore {
     }
 
     private var personalCompletions: [TaskCompletion] {
-        completions.filter { $0.profileId == nil || $0.profileId == profile.id }
+        completions.filter { $0.isBy(profile.id) }
     }
 
     func canUndoCompletion(_ completion: TaskCompletion) -> Bool {
-        (completion.profileId == nil || completion.profileId == profile.id)
+        completion.isBy(profile.id)
             && (completion.householdId == nil || completion.householdId == activeHouseholdId)
             && Calendar.current.isDateInToday(completion.completedAt)
     }
@@ -295,8 +286,18 @@ final class DataStore {
     /// Who recorded a completion. Legacy completions without a profile are
     /// the device user's own.
     func completer(of completion: TaskCompletion) -> UserProfile? {
-        guard let id = completion.profileId, id != profile.id else { return profile }
-        return householdProfiles.first { $0.id == id }
+        member(id: completion.profileId ?? profile.id)
+    }
+
+    /// The device user or a household member with this id.
+    func member(id: UUID?) -> UserProfile? {
+        guard let id else { return nil }
+        return id == profile.id ? profile : householdProfiles.first { $0.id == id }
+    }
+
+    /// "You" for the device user, otherwise the member's name.
+    func displayName(of member: UserProfile) -> String {
+        member.id == profile.id ? "You" : member.name
     }
 
     var leaderboard: [UserProfile] {
@@ -602,7 +603,7 @@ final class DataStore {
     ) -> Bool {
         completions.contains {
             $0.taskId == taskID
-                && ($0.profileId == nil || $0.profileId == profileID)
+                && $0.isBy(profileID)
                 && abs(date.timeIntervalSince($0.completedAt)) < duplicateCompletionWindow
         }
     }

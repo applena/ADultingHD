@@ -8,15 +8,15 @@ struct CompletedByLabel: View {
 
     var body: some View {
         if dataStore.hasMultipleAssignees, let member = dataStore.completer(of: completion) {
-            let isMe = member.id == dataStore.profile.id
+            let name = dataStore.displayName(of: member)
             HStack(spacing: 4) {
-                CompactAvatarView(avatarState: member.avatarState, size: 16, isCurrentUser: isMe)
-                Text(isMe ? "You" : member.name)
+                CompactAvatarView(avatarState: member.avatarState, size: 16, isCurrentUser: member.id == dataStore.profile.id)
+                Text(name)
                     .font(.caption2)
                     .lineLimit(1)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Done by \(isMe ? "you" : member.name)")
+            .accessibilityLabel("Done by \(name)")
         }
     }
 }

@@ -84,16 +84,24 @@ private struct ConfirmDeleteTask: ViewModifier {
     }
 }
 
-private struct TaskRowActions: ViewModifier {
+/// Pause or resume a task; used by row swipe actions, context menus, and
+/// the detail menu.
+struct PauseTaskButton: View {
     @Environment(DataStore.self) private var dataStore
     let task: HouseholdTask
-    let onDelete: () -> Void
 
-    private var pauseLabel: some View {
-        task.isActive
-            ? Label("Pause", systemImage: "pause.circle")
-            : Label("Resume", systemImage: "play.circle")
+    var body: some View {
+        Button { Task { await dataStore.toggleTask(task) } } label: {
+            task.isActive
+                ? Label("Pause", systemImage: "pause.circle")
+                : Label("Resume", systemImage: "play.circle")
+        }
     }
+}
+
+private struct TaskRowActions: ViewModifier {
+    let task: HouseholdTask
+    let onDelete: () -> Void
 
     func body(content: Content) -> some View {
         content
@@ -101,11 +109,11 @@ private struct TaskRowActions: ViewModifier {
                 Button(role: .destructive, action: onDelete) {
                     Label("Delete", systemImage: "trash")
                 }
-                Button { Task { await dataStore.toggleTask(task) } } label: { pauseLabel }
+                PauseTaskButton(task: task)
                     .tint(.gray)
             }
             .contextMenu {
-                Button { Task { await dataStore.toggleTask(task) } } label: { pauseLabel }
+                PauseTaskButton(task: task)
                 Button(role: .destructive, action: onDelete) {
                     Label("Delete", systemImage: "trash")
                 }
@@ -147,13 +155,20 @@ struct RescheduleMenuItems: View {
 
     var body: some View {
         ForEach(RescheduleChoice.allCases, id: \.self) { choice in
-            if let date = choice.date() {
+            if choice.date() != nil {
                 Button("Move to \(choice.title)") {
-                    Task { await dataStore.rescheduleTask(task, to: date) }
+                    Task { await dataStore.rescheduleTask(task, to: choice) }
                 }
             }
         }
         Button("Move to a Date…", action: onPickDate)
+    }
+}
+
+extension DataStore {
+    func rescheduleTask(_ task: HouseholdTask, to choice: RescheduleChoice) async {
+        guard let date = choice.date() else { return }
+        await rescheduleTask(task, to: date)
     }
 }
 
@@ -162,12 +177,18 @@ struct RescheduleDateSheet: View {
     @Environment(\.dismiss) private var dismiss
     let task: HouseholdTask
     @State private var date = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+    @State private var wasRefused = false
 
     var body: some View {
         NavigationStack {
             Form {
                 DatePicker("Move \(task.name) to", selection: $date, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: .date)
                     .datePickerStyle(.graphical)
+                if wasRefused {
+                    Text("This task couldn't be moved there. Pick today or a later day.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.warningRed)
+                }
             }
             .navigationTitle("Reschedule")
             .toolbar {
@@ -175,8 +196,11 @@ struct RescheduleDateSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Move") {
                         Task {
-                            await dataStore.rescheduleTask(task, to: date)
-                            dismiss()
+                            if await dataStore.rescheduleTask(task, to: date) {
+                                dismiss()
+                            } else {
+                                wasRefused = true
+                            }
                         }
                     }
                 }
