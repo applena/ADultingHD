@@ -67,7 +67,7 @@ private struct ConfirmDeleteTask: ViewModifier {
     func body(content: Content) -> some View {
         content.confirmationDialog(
             "Delete Task?",
-            isPresented: Binding(get: { task != nil }, set: { if !$0 { task = nil } }),
+            isPresented: Binding(isPresent: $task),
             presenting: task
         ) { task in
             Button("Delete \(task.name)", role: .destructive) {
