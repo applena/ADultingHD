@@ -138,7 +138,17 @@ struct StatsView: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                    weeklyLeaderboardRow(entry: entry, rank: index + 1, isSuperstar: entry.id == superstar?.id)
+                    let isSuperstar = entry.id == superstar?.id
+                    LeaderboardRow(
+                        rank: index + 1,
+                        member: entry.profile,
+                        isLeader: isSuperstar,
+                        crown: isSuperstar ? "Superstar" : nil
+                    ) {
+                        Text("+\(entry.weeklyXP) XP")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Theme.xpGold)
+                    }
                 }
             }
             .card()
@@ -155,41 +165,6 @@ struct StatsView: View {
             return "No XP earned yet this week — first to complete a task takes the crown."
         }
         return "It's a tie! Complete one more task to take the lead."
-    }
-
-    private func weeklyLeaderboardRow(entry: WeeklyXPEntry, rank: Int, isSuperstar: Bool) -> some View {
-        HStack(spacing: 12) {
-            Text("\(rank)")
-                .font(.headline)
-                .foregroundStyle(isSuperstar ? Theme.xpGold : .secondary)
-                .frame(minWidth: 20)
-
-            CompactAvatarView(
-                avatarState: entry.profile.avatarState,
-                size: 36,
-                isCurrentUser: entry.profile.id == dataStore.profile.id
-            )
-
-            HStack(spacing: 4) {
-                Text(entry.profile.name)
-                    .font(.subheadline.weight(.medium))
-                if entry.profile.id == dataStore.profile.id {
-                    CapsuleBadge("YOU", color: Theme.levelPurple)
-                }
-                if isSuperstar {
-                    Image(systemName: "crown.fill")
-                        .font(.caption)
-                        .foregroundStyle(Theme.xpGold)
-                }
-            }
-
-            Spacer()
-
-            Text("+\(entry.weeklyXP) XP")
-                .font(.subheadline.bold())
-                .foregroundStyle(Theme.xpGold)
-        }
-        .padding(.vertical, 4)
     }
 
     // MARK: - XP Per Day (last 14 days)

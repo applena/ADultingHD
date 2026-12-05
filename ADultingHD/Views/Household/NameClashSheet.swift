@@ -75,11 +75,7 @@ struct NameClashSheet: View {
                         }
                     } label: {
                         Text("Save")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 12))
-                            .foregroundStyle(.white)
+                            .adventurePrimaryAction()
                             .opacity(canSave ? 1.0 : 0.5)
                     }
                     .buttonStyle(.plain)

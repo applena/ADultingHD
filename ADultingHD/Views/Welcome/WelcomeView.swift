@@ -44,13 +44,8 @@ struct WelcomeActionBar: View {
                         }
                     }
                 }
-                .font(.headline)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: Theme.controlHeight)
-                .padding(.horizontal, 16)
-                .background(Theme.adventureBlue, in: RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
-                .foregroundStyle(.white)
-                .contentShape(RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
+                .adventurePrimaryAction()
             }
             .buttonStyle(.plain)
             .disabled(isDisabled)

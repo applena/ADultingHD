@@ -223,11 +223,7 @@ struct ScheduleView: View {
                     showPowerHour = true
                 } label: {
                     Label("Start Power Hour", systemImage: "bolt.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(Theme.xpFill, in: RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
-                        .foregroundStyle(.white)
+                        .adventurePrimaryAction(fill: Theme.xpFill)
                 }
                 .buttonStyle(.plain)
             }
