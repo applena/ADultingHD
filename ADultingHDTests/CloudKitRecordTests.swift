@@ -9,6 +9,29 @@ final class CloudKitRecordTests: XCTestCase {
 
     private let zone = CKRecordZone(zoneName: "TestZone")
 
+    func testCompletionCarriesItsConsistencyBonuses() throws {
+        var completion = TestFixtures.completion()
+        completion.periodBonuses = ["daily": 25, "weekly": 50]
+        let decoded = try XCTUnwrap(TaskCompletion(from: completion.toCKRecord(zoneID: zone.zoneID)))
+        XCTAssertEqual(decoded.periodBonuses, ["daily": 25, "weekly": 50])
+
+        let none = try XCTUnwrap(TaskCompletion(from: TestFixtures.completion().toCKRecord(zoneID: zone.zoneID)))
+        XCTAssertNil(none.periodBonuses, "A record without the field decodes as before")
+    }
+
+    func testSupplyStockRecordRoundTripsAndNamesAreStable() throws {
+        let record = SupplyStockRecord.record(supply: "Dish soap 🧼", stock: .low, zoneID: zone.zoneID)
+        let decoded = try XCTUnwrap(SupplyStockRecord.decode(record))
+        XCTAssertEqual(decoded.supply, "Dish soap 🧼")
+        XCTAssertEqual(decoded.stock, .low)
+        XCTAssertEqual(record.recordID, SupplyStockRecord.recordID(for: "Dish soap 🧼", zoneID: zone.zoneID))
+        XCTAssertNotEqual(record.recordID, SupplyStockRecord.recordID(for: "Sponges", zoneID: zone.zoneID))
+        XCTAssertTrue(record.recordID.recordName.allSatisfy { $0.isASCII })
+
+        record["stock"] = "Plenty" as CKRecordValue
+        XCTAssertNil(SupplyStockRecord.decode(record), "An unknown level is ignored")
+    }
+
     func testHouseholdShareDiagnosticNamesRejectedSchemaField() {
         let error = CloudKitSyncError.shareCreationFailed(
             detail: "Cannot create or modify field 'room' in production schema | recordName=private-id"
