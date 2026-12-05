@@ -37,6 +37,40 @@ enum ZoneName {
     }
 }
 
+// MARK: - Record database seam
+
+/// The record reads and writes household sync makes. `CKDatabase` provides
+/// them; tests substitute a fake to check exactly what each mutation sends.
+protocol CloudKitRecordDatabase: Sendable {
+    func modifyRecords(
+        saving recordsToSave: [CKRecord],
+        deleting recordIDsToDelete: [CKRecord.ID],
+        savePolicy: CKModifyRecordsOperation.RecordSavePolicy,
+        atomically: Bool
+    ) async throws -> (
+        saveResults: [CKRecord.ID: Result<CKRecord, any Error>],
+        deleteResults: [CKRecord.ID: Result<Void, any Error>]
+    )
+
+    /// One page of `query` in `zoneID`, or the page after `cursor`.
+    func recordsPage(
+        matching query: CKQuery, in zoneID: CKRecordZone.ID, continuingFrom cursor: CKQueryOperation.Cursor?
+    ) async throws -> (records: [CKRecord], cursor: CKQueryOperation.Cursor?)
+}
+
+extension CKDatabase: CloudKitRecordDatabase {
+    func recordsPage(
+        matching query: CKQuery, in zoneID: CKRecordZone.ID, continuingFrom cursor: CKQueryOperation.Cursor?
+    ) async throws -> (records: [CKRecord], cursor: CKQueryOperation.Cursor?) {
+        let page = if let cursor {
+            try await records(continuingMatchFrom: cursor, resultsLimit: CKQueryOperation.maximumResults)
+        } else {
+            try await records(matching: query, inZoneWith: zoneID, resultsLimit: CKQueryOperation.maximumResults)
+        }
+        return (try page.matchResults.map { try $0.1.get() }, page.queryCursor)
+    }
+}
+
 // MARK: - CloudKitSync
 
 /// Manages CloudKit sharing for households. Each `Household` maps to a single
@@ -73,7 +107,20 @@ final class CloudKitSync {
     /// CloudKit subscription persists server-side.
     private var configuredSubscriptionZones: Set<String> = []
 
-    private init() {}
+    /// Test substitutes for the private and shared databases' record I/O.
+    private let recordDatabases: (owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase)?
+
+    private init() {
+        recordDatabases = nil
+    }
+
+    /// A sync client whose record I/O goes to `owned` (households this user
+    /// owns) and `joined` (households shared with them), marked available.
+    /// Sharing, subscriptions, and `setup()` still use the real container.
+    init(owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase) {
+        recordDatabases = (owned, joined)
+        isAvailable = true
+    }
 
     // MARK: - Setup
 
@@ -277,7 +324,7 @@ final class CloudKitSync {
         guard isAvailable else { return false }
         let zoneID = zoneID(for: household)
         let rootID = rootRecordID(for: household)
-        let db = database(for: household)
+        let db = recordDatabase(for: household)
         let personalIDs = personalTaskIDs.union(tasks.filter(\.isPersonal).map(\.id))
         let sharedTasks = tasks.filter { !$0.isPersonal && !personalIDs.contains($0.id) }
         let records = sharedTasks.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
@@ -307,7 +354,7 @@ final class CloudKitSync {
     func pushProfile(_ profile: UserProfile, household: Household) async -> Bool {
         guard isAvailable else { return false }
         let record = profile.toCKRecord(zoneID: zoneID(for: household), parentRecordID: rootRecordID(for: household))
-        return await saveRecords([record], in: database(for: household))
+        return await saveRecords([record], in: recordDatabase(for: household))
     }
 
     /// Delete task and completion records (by id) in one request.
@@ -315,7 +362,7 @@ final class CloudKitSync {
         guard isAvailable else { return false }
         let zoneID = zoneID(for: household)
         return await saveRecords([], deleting: ids.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) },
-                                 in: database(for: household))
+                                 in: recordDatabase(for: household))
     }
 
     /// New completions in one batched request.
@@ -324,7 +371,7 @@ final class CloudKitSync {
         let zoneID = zoneID(for: household)
         let rootID = rootRecordID(for: household)
         let records = completions.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
-        return await saveRecords(records, in: database(for: household))
+        return await saveRecords(records, in: recordDatabase(for: household))
     }
 
     /// Upload every record a newly invited participant needs before the share
@@ -346,7 +393,7 @@ final class CloudKitSync {
 
         let zoneID = zoneID(for: household)
         let rootID = rootRecordID(for: household)
-        let db = database(for: household)
+        let db = recordDatabase(for: household)
         // Personal tasks stay in the owner's local workspace and are not part
         // of the household snapshot presented to a new participant.
         let personalIDs = personalTaskIDs.union(tasks.filter(\.isPersonal).map(\.id))
@@ -418,7 +465,7 @@ final class CloudKitSync {
     private func personalTaskCleanup(
         personalIDs: Set<UUID>,
         releasedIDs: Set<UUID>,
-        in db: CKDatabase,
+        in db: any CloudKitRecordDatabase,
         zoneID: CKRecordZone.ID
     ) async throws -> PersonalTaskCleanup {
         let personalTaskRecords = try await existingRecordIDs(
@@ -447,7 +494,7 @@ final class CloudKitSync {
         saving saves: [CKRecord],
         deleting deletes: [CKRecord.ID],
         savePolicy: CKModifyRecordsOperation.RecordSavePolicy,
-        in db: CKDatabase
+        in db: any CloudKitRecordDatabase
     ) async throws -> [String] {
         do {
             let results = try await db.modifyRecords(
@@ -457,7 +504,8 @@ final class CloudKitSync {
                 saving: saves, deleting: deletes,
                 saveResults: results.saveResults, deleteResults: results.deleteResults
             )
-            guard failures.contains(where: Self.containsAtomicFailure) else { return failures }
+            guard results.saveResults.values.contains(where: Self.isAtomicFailure)
+                    || results.deleteResults.values.contains(where: Self.isAtomicFailure) else { return failures }
         } catch where Self.isAtomicCloudKitFailure(error) {}
         logger.error("☁️ Atomic batch failure; retrying \(saves.count) saves and \(deletes.count) deletes individually")
         return await retryRecordsIndividually(saving: saves, deleting: deletes, savePolicy: savePolicy, in: db)
@@ -465,7 +513,7 @@ final class CloudKitSync {
 
     /// Saves and deletes in batches of 200, keeping existing server fields a
     /// record omits. Records the failure in `syncError` and returns false.
-    private func saveRecords(_ records: [CKRecord], deleting recordIDs: [CKRecord.ID] = [], in db: CKDatabase) async -> Bool {
+    private func saveRecords(_ records: [CKRecord], deleting recordIDs: [CKRecord.ID] = [], in db: any CloudKitRecordDatabase) async -> Bool {
         guard !records.isEmpty || !recordIDs.isEmpty else { return true }
         let batchLimit = 200
         var saveOffset = 0
@@ -508,7 +556,7 @@ final class CloudKitSync {
     private func saveRequiredRecords(
         _ records: [CKRecord],
         deleting recordIDs: [CKRecord.ID] = [],
-        in db: CKDatabase
+        in db: any CloudKitRecordDatabase
     ) async throws {
         guard !records.isEmpty || !recordIDs.isEmpty else { return }
         let failures: [String]
@@ -535,7 +583,7 @@ final class CloudKitSync {
         saving records: [CKRecord],
         deleting recordIDs: [CKRecord.ID],
         savePolicy: CKModifyRecordsOperation.RecordSavePolicy,
-        in db: CKDatabase
+        in db: any CloudKitRecordDatabase
     ) async -> [String] {
         var failures: [String] = []
         for record in records {
@@ -628,6 +676,10 @@ final class CloudKitSync {
         return containsAtomicFailure(error.localizedDescription)
     }
 
+    private nonisolated static func isAtomicFailure<T>(_ result: Result<T, any Error>) -> Bool {
+        if case .failure(let error) = result { isAtomicCloudKitFailure(error) } else { false }
+    }
+
     private nonisolated static func containsAtomicFailure(_ details: String) -> Bool {
         details.localizedCaseInsensitiveContains("atomic failure")
             || details.localizedCaseInsensitiveContains("batch request failed")
@@ -661,7 +713,7 @@ final class CloudKitSync {
         guard isAvailable else {
             throw CloudKitSyncError.iCloudUnavailable(status: syncError ?? "unknown")
         }
-        let db = database(for: household)
+        let db = recordDatabase(for: household)
         let zoneID = zoneID(for: household)
         do {
             async let tasks       = fetchRecords(ofType: RecordType.task,       from: db, zoneID: zoneID)
@@ -699,19 +751,15 @@ final class CloudKitSync {
         }
     }
 
-    private func fetchRecords(ofType type: String, from db: CKDatabase, zoneID: CKRecordZone.ID) async throws -> [CKRecord] {
+    private func fetchRecords(ofType type: String, from db: any CloudKitRecordDatabase, zoneID: CKRecordZone.ID) async throws -> [CKRecord] {
         let query = CKQuery(recordType: type, predicate: NSPredicate(value: true))
         var results: [CKRecord] = []
         var cursor: CKQueryOperation.Cursor? = nil
 
         repeat {
-            let page = if let cursor {
-                try await db.records(continuingMatchFrom: cursor, resultsLimit: CKQueryOperation.maximumResults)
-            } else {
-                try await db.records(matching: query, inZoneWith: zoneID, resultsLimit: CKQueryOperation.maximumResults)
-            }
-            results += try page.matchResults.map { try $0.1.get() }
-            cursor = page.queryCursor
+            let page = try await db.recordsPage(matching: query, in: zoneID, continuingFrom: cursor)
+            results += page.records
+            cursor = page.cursor
         } while cursor != nil
 
         return results
@@ -739,7 +787,7 @@ final class CloudKitSync {
             let key = zoneKey(for: household)
             guard key != excludedZoneKey, seenZoneKeys.insert(key).inserted else { continue }
 
-            let db = database(for: household)
+            let db = recordDatabase(for: household)
             let zoneID = zoneID(for: household)
             do {
                 let completionIDs = try await remoteCompletionIDs(
@@ -763,7 +811,7 @@ final class CloudKitSync {
 
     private func remoteCompletionIDs(
         for personalTaskIDs: Set<UUID>,
-        from db: CKDatabase,
+        from db: any CloudKitRecordDatabase,
         zoneID: CKRecordZone.ID
     ) async throws -> [CKRecord.ID] {
         guard !personalTaskIDs.isEmpty else { return [] }
@@ -778,7 +826,7 @@ final class CloudKitSync {
     private func existingRecordIDs(
         ofType type: String,
         recordNames: Set<String>,
-        from db: CKDatabase,
+        from db: any CloudKitRecordDatabase,
         zoneID: CKRecordZone.ID
     ) async throws -> Set<CKRecord.ID> {
         guard !recordNames.isEmpty else { return [] }
@@ -950,6 +998,15 @@ final class CloudKitSync {
         switch household.ownership {
         case .owned: privateDB
         case .joined: sharedDB
+        }
+    }
+
+    /// Where `household`'s records are read and written.
+    private func recordDatabase(for household: Household) -> any CloudKitRecordDatabase {
+        guard let recordDatabases else { return database(for: household) }
+        return switch household.ownership {
+        case .owned: recordDatabases.owned
+        case .joined: recordDatabases.joined
         }
     }
 

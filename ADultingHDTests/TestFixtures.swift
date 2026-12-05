@@ -48,8 +48,12 @@ extension DataStore {
     @MainActor
     static func isolated(
         store: TaskStore = TaskStore(),
-        invitationClient: HouseholdInvitationClient = .live
+        invitationClient: HouseholdInvitationClient = .live,
+        ckSync: CloudKitSync = .shared
     ) -> DataStore {
-        DataStore(store: store, invitationClient: invitationClient, defaults: TestFixtures.defaults, widgetDefaults: nil)
+        DataStore(
+            store: store, invitationClient: invitationClient,
+            defaults: TestFixtures.defaults, widgetDefaults: nil, ckSync: ckSync
+        )
     }
 }

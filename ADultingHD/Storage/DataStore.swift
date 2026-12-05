@@ -119,7 +119,7 @@ final class DataStore {
 
     private let store: TaskStore
     private let householdWorkspaceStore: HouseholdWorkspaceStore
-    private let ckSync = CloudKitSync.shared
+    private let ckSync: CloudKitSync
 
     /// The app's preferences. Tests pass a scratch suite so they never read
     /// or change the developer's real settings.
@@ -131,9 +131,11 @@ final class DataStore {
         store: TaskStore = TaskStore(),
         invitationClient: HouseholdInvitationClient = .live,
         defaults: UserDefaults = .standard,
-        widgetDefaults: UserDefaults? = SharedDefaults.appGroup
+        widgetDefaults: UserDefaults? = SharedDefaults.appGroup,
+        ckSync: CloudKitSync = .shared
     ) {
         self.store = store
+        self.ckSync = ckSync
         self.invitationClient = invitationClient
         self.defaults = defaults
         self.widgetDefaults = widgetDefaults
@@ -1380,7 +1382,7 @@ final class DataStore {
     }
 
     /// Lets queued pushes land before a pull or cloud cleanup reads the zone.
-    private func waitForCloudPushes() async {
+    func waitForCloudPushes() async {
         await cloudPushTail?.value
     }
 
