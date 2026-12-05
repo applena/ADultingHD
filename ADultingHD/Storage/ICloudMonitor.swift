@@ -78,13 +78,6 @@ final class ICloudMonitor {
         logger.info("☁️ iCloud monitor started")
     }
 
-    func stop() {
-        query?.stop()
-        query = nil
-        debounceTask?.cancel()
-        NotificationCenter.default.removeObserver(self)
-    }
-
     func markLocalWrite() {
         lastWriteDate = Date()
     }
