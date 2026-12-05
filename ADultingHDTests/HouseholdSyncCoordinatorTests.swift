@@ -1,0 +1,95 @@
+import XCTest
+@testable import ADultingHD
+
+/// The push queue on its own, without a `DataStore`.
+@MainActor
+final class HouseholdSyncCoordinatorTests: XCTestCase {
+    private var database: FakeRecordDatabase!
+    private var coordinator: HouseholdSyncCoordinator!
+    private var household: Household!
+    private var results: [Bool] = []
+
+    override func setUp() async throws {
+        try await super.setUp()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        database = FakeRecordDatabase()
+        coordinator = HouseholdSyncCoordinator(
+            ckSync: CloudKitSync(owned: database, joined: FakeRecordDatabase()),
+            store: TaskStore(directory: root)
+        )
+        coordinator.onPushFinished = { [weak self] failed in self?.results.append(failed) }
+        household = Household.newLocal(name: "Shared", members: [])
+        household.shareRecordName = "cloudkit.share"
+    }
+
+    private func task(_ name: String) -> HouseholdTask {
+        HouseholdTask(
+            id: UUID(), name: name, description: "", room: "Kitchen",
+            frequency: .daily, estimatedMinutes: 10, difficulty: .easy,
+            supplies: [], isActive: true
+        )
+    }
+
+    private func snapshot(
+        tasks: [HouseholdTask] = [], completions: [TaskCompletion] = [], profile: UserProfile
+    ) -> HouseholdSyncCoordinator.Snapshot {
+        .init(
+            target: household, tasks: tasks, completions: completions, privateTaskIDs: { [] },
+            profile: profile, personalTaskIDs: [], releasedTaskIDs: [], supplyStock: [:],
+            cleanupHouseholds: [household]
+        )
+    }
+
+    func testOnlyWhatChangedSinceTheLastPushIsSent() async {
+        let profile = UserProfile()
+        let dishes = task("Dishes")
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        await coordinator.waitForPushes()
+        database.reset()
+
+        var renamed = dishes
+        renamed.name = "Wash dishes"
+        let laundry = task("Laundry")
+        coordinator.enqueue(snapshot(tasks: [renamed, laundry], profile: profile))
+        coordinator.enqueue(snapshot(tasks: [renamed, laundry], profile: profile))
+        await coordinator.waitForPushes()
+
+        let savedTasks = database.savedRecords.filter { $0.recordType == RecordType.task }
+        XCTAssertEqual(Set(savedTasks.map(\.recordID.recordName)), [dishes.id.uuidString, laundry.id.uuidString])
+        XCTAssertEqual(savedTasks.count, 2, "The repeated save sends nothing")
+        XCTAssertEqual(results, [false, false])
+    }
+
+    func testAFailedPushIsReportedAndRetriedOnTheNextSave() async {
+        let profile = UserProfile()
+        var completion = TestFixtures.completion()
+        completion.householdId = household.id
+        database.rejectedRecordNames = [completion.id.uuidString]
+
+        coordinator.enqueue(snapshot(completions: [completion], profile: profile))
+        await coordinator.waitForPushes()
+        XCTAssertEqual(results, [true])
+
+        database.rejectedRecordNames = []
+        database.reset()
+        coordinator.enqueue(snapshot(completions: [completion], profile: profile))
+        await coordinator.waitForPushes()
+        XCTAssertEqual(database.savedRecords.map(\.recordID.recordName), [completion.id.uuidString])
+        XCTAssertEqual(results, [true, false])
+    }
+
+    func testQueuedDeletionsAreSentOnceAndForgotten() async {
+        let profile = UserProfile()
+        let gone = UUID()
+        await coordinator.queueDeletion(of: gone, in: household.id)
+
+        coordinator.enqueue(snapshot(profile: profile))
+        coordinator.enqueue(snapshot(profile: profile))
+        await coordinator.waitForPushes()
+
+        XCTAssertEqual(database.requests.flatMap(\.deleted), [gone.uuidString])
+        let state = await coordinator.syncState(for: household.id)
+        XCTAssertTrue(state.pendingDeletions.isEmpty)
+    }
+}

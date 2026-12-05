@@ -342,7 +342,7 @@ final class DataStoreTests: XCTestCase {
     }
 
     func testCloudMirrorSendsOnlyWhatChanged() {
-        var mirror = DataStore.CloudMirror()
+        var mirror = CloudMirror()
         var tasks = (0..<3).map { _ in makeTask() }
         let history = tasks.map { completion(of: $0, at: Date()) }
         let profile = Data("profile".utf8)
