@@ -10,12 +10,9 @@ struct NameClashSheet: View {
         newName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var takenLowercased: Set<String> {
-        Set(clash.existingNames.map { $0.lowercased() })
-    }
-
     private var isDuplicate: Bool {
-        !trimmed.isEmpty && takenLowercased.contains(trimmed.lowercased())
+        let key = trimmed.nameKey
+        return !key.isEmpty && clash.existingNames.contains { $0.nameKey == key }
     }
 
     private var canSave: Bool {

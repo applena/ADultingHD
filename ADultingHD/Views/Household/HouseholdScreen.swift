@@ -155,8 +155,8 @@ struct HouseholdScreen: View {
                 HStack(spacing: 6) {
                     Text(household.name)
                         .font(.subheadline.weight(.semibold))
-                    if isActive { badge("ACTIVE", color: Theme.accentFill) }
-                    if !household.ownerIsCurrentUser { badge("SHARED", color: Theme.levelPurple) }
+                    if isActive { CapsuleBadge("ACTIVE", color: Theme.accentFill) }
+                    if !household.ownerIsCurrentUser { CapsuleBadge("SHARED", color: Theme.levelPurple) }
                 }
                 Text("\(household.members.count) \(household.members.count == 1 ? "member" : "members")")
                     .font(.caption)
@@ -196,15 +196,6 @@ struct HouseholdScreen: View {
             .accessibilityLabel("Options for \(household.name)")
         }
         .padding(.vertical, 4)
-    }
-
-    private func badge(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.caption2.bold())
-            .foregroundStyle(.white)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(color, in: Capsule())
     }
 }
 

@@ -174,12 +174,7 @@ struct StatsView: View {
                 Text(entry.profile.name)
                     .font(.subheadline.weight(.medium))
                 if entry.profile.id == dataStore.profile.id {
-                    Text("YOU")
-                        .font(.caption2.bold())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Theme.levelPurple, in: Capsule())
+                    CapsuleBadge("YOU", color: Theme.levelPurple)
                 }
                 if isSuperstar {
                     Image(systemName: "crown.fill")

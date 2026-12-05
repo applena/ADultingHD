@@ -124,12 +124,7 @@ struct LeaderboardView: View {
                                         .accessibilityLabel("Weekly Champion")
                                 }
                                 if member.id == dataStore.profile.id {
-                                    Text("YOU")
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 4)
-                                        .padding(.vertical, 1)
-                                        .background(Theme.levelPurple, in: Capsule())
+                                    CapsuleBadge("YOU", color: Theme.levelPurple)
                                 }
                             }
                             Text("Level \(member.level) · \(member.levelTitle)")

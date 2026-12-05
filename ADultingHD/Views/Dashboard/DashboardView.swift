@@ -494,9 +494,7 @@ private struct HomeQuestRow: View {
                     Text(task.name).font(.subheadline.weight(.semibold))
                     HStack(spacing: 6) {
                         if status.isOverdue {
-                            Text("\(status.daysOverdue)d overdue")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Theme.coral)
+                            OverdueLabel(days: status.daysOverdue, color: Theme.coral)
                         }
                         Text(task.roomDisplayName)
                         Text("+\(task.xpReward) XP")
