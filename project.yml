@@ -62,6 +62,11 @@ targets:
     sources:
       - ADultingHD
       - path: Shared/SharedDefaults.swift
+    dependencies:
+      # The widget is iOS-only; the filter keeps it out of the macOS app.
+      - target: ADultingHDWidget
+        embed: true
+        platformFilter: iOS
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.shadowpuppet.ADultingHD

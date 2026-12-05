@@ -355,12 +355,15 @@ cat > "$BUILD_DIR/exportOptions.plist" <<EOF
 </plist>
 EOF
 
-# build_platform <label> <scheme> <sdk-platform> <entitlements-plist>
+# build_platform <label> <scheme> <sdk-platform> <entitlements-plist> [extension-entitlements-plist]
 #
 # Archives, seeds, exports, and verifies one platform. Sets EXPORTED_FILE to
-# the .ipa/.pkg that upload_build should send.
+# the .ipa/.pkg that upload_build should send. When the app embeds
+# extensions (the iOS widget), each is seeded and verified with the
+# extension entitlements. An app with an extension but no extension plist,
+# or the reverse, aborts.
 build_platform() {
-    local label="$1" scheme="$2" sdk="$3" entitlements="$4"
+    local label="$1" scheme="$2" sdk="$3" entitlements="$4" extension_entitlements="${5:-}"
     local archive="$BUILD_DIR/$scheme.xcarchive"
     local export_dir="$BUILD_DIR/export_$sdk"
     local verify_dir="$BUILD_DIR/verify_$sdk"
@@ -390,8 +393,28 @@ build_platform() {
     fi
     echo "✅ $label archive contains build $archived_build from source $SOURCE_SHA"
 
+    local extensions
+    extensions=$(embedded_extensions "$app")
+    if [ -n "$extensions" ] && [ -z "$extension_entitlements" ]; then
+        echo "❌ $label app embeds extensions but no extension entitlements were given"
+        exit 1
+    fi
+    if [ -z "$extensions" ] && [ -n "$extension_entitlements" ]; then
+        echo "❌ $label app is missing its embedded extension (expected PlugIns/*.appex)"
+        exit 1
+    fi
+
     # This must happen BEFORE -exportArchive: an archive that never had these
-    # entitlements embedded gets exported with only the minimal dict.
+    # entitlements embedded gets exported with only the minimal dict. Inner
+    # bundles are signed first; re-signing the app then seals them.
+    local ext
+    for ext in $extensions; do
+        echo "🔏 Seeding ${ext##*/} with production entitlements"
+        codesign --force --sign "$SEED_IDENTITY" \
+            --entitlements "$extension_entitlements" \
+            --preserve-metadata=identifier,flags,runtime \
+            "$ext"
+    done
     echo "🔏 Seeding $label archive with production entitlements"
     codesign --force --sign "$SEED_IDENTITY" \
         --entitlements "$entitlements" \
@@ -425,7 +448,19 @@ build_platform() {
     local exported_app
     exported_app=$(find_app "$verify_dir")
     verify_signed_app "$label" "$exported_app" "$entitlements"
+    for ext in $(embedded_extensions "$exported_app"); do
+        local ext_label="$label ${ext##*/}"
+        verify_signature "$ext_label" "$ext"
+        verify_entitlements "$ext_label" "$ext" "$extension_entitlements"
+        echo "✅ $ext_label verified"
+    done
     rm -rf "$verify_dir"
+}
+
+# Embedded app extensions (iOS PlugIns), one path per line. Our paths have
+# no spaces.
+embedded_extensions() {
+    find "$1" -path "*/PlugIns/*.appex" -type d -prune
 }
 
 find_app() {
@@ -455,26 +490,38 @@ app_info_plist() {
 verify_signed_app() {
     local label="$1" app="$2" seed="$3"
     echo "🔍 Verifying exported $label signature and entitlements..."
-
-    local codesign_info
-    codesign_info=$(codesign -dvvv "$app" 2>&1)
-    if ! echo "$codesign_info" | grep -q "Authority=Apple Distribution: "; then
-        echo "❌ Exported $label app is not signed by an Apple Distribution authority — aborting"
-        exit 1
-    fi
-    if ! echo "$codesign_info" | grep -q "TeamIdentifier=$TEAM_ID"; then
-        echo "❌ Exported $label app TeamIdentifier does not match expected $TEAM_ID — aborting"
-        exit 1
-    fi
+    verify_signature "$label app" "$app"
     if [ "$(/usr/libexec/PlistBuddy -c 'Print :CloudKitSigningExpected' "$(app_info_plist "$app")")" != "YES" ]; then
         echo "❌ Exported $label app disables CloudKit at runtime — aborting"
         exit 1
     fi
+    verify_entitlements "$label app" "$app" "$seed"
+    echo "✅ $label verified: Apple Distribution authority, team $TEAM_ID, full production entitlements"
+}
 
-    # Every seeded key must survive export with its seeded value. The keychain
-    # access group wildcard is the one key export legitimately rewrites, so it
-    # only has to be present.
-    if ! codesign -d --entitlements :- "$app" 2>/dev/null | SEED="$seed" /usr/bin/python3 -c '
+# verify_signature <label> <bundle>: Apple Distribution authority, our team.
+verify_signature() {
+    local label="$1" bundle="$2"
+    local codesign_info
+    codesign_info=$(codesign -dvvv "$bundle" 2>&1)
+    if ! echo "$codesign_info" | grep -q "Authority=Apple Distribution: "; then
+        echo "❌ Exported $label is not signed by an Apple Distribution authority — aborting"
+        exit 1
+    fi
+    if ! echo "$codesign_info" | grep -q "TeamIdentifier=$TEAM_ID"; then
+        echo "❌ Exported $label TeamIdentifier does not match expected $TEAM_ID — aborting"
+        exit 1
+    fi
+}
+
+# verify_entitlements <label> <bundle> <seed-entitlements-plist>
+#
+# Every seeded key must survive export with its seeded value. The keychain
+# access group wildcard is the one key export legitimately rewrites, so it
+# only has to be present.
+verify_entitlements() {
+    local label="$1" bundle="$2" seed="$3"
+    if ! codesign -d --entitlements :- "$bundle" 2>/dev/null | SEED="$seed" /usr/bin/python3 -c '
 import os, plistlib, sys
 exported = plistlib.loads(sys.stdin.buffer.read())
 with open(os.environ["SEED"], "rb") as f:
@@ -489,10 +536,9 @@ for problem in problems:
     print("   " + problem)
 sys.exit(1 if problems else 0)
 '; then
-        echo "❌ Exported $label app does not carry the seeded production entitlements — aborting"
+        echo "❌ Exported $label does not carry the seeded production entitlements — aborting"
         exit 1
     fi
-    echo "✅ $label verified: Apple Distribution authority, team $TEAM_ID, full production entitlements"
 }
 
 # upload_build <label> <altool-type> <file>
@@ -603,6 +649,18 @@ cat > "$IOS_ENTITLEMENTS" <<EOF
 </plist>
 EOF
 
+# The iOS widget extension's seed is its checked-in entitlements (the App
+# Group the app writes) plus the production signing keys, so a capability
+# added to the widget target reaches release builds.
+WIDGET_ENTITLEMENTS="$BUILD_DIR/entitlements_widget_production.plist"
+cp ADultingHDWidget/ADultingHDWidget.entitlements "$WIDGET_ENTITLEMENTS"
+/usr/libexec/PlistBuddy \
+    -c "Add :application-identifier string $TEAM_ID.$BUNDLE_ID.widget" \
+    -c "Add :com.apple.developer.team-identifier string $TEAM_ID" \
+    -c "Add :beta-reports-active bool true" \
+    -c "Add :get-task-allow bool false" \
+    "$WIDGET_ENTITLEMENTS"
+
 # Production macOS entitlements start from the target's checked-in
 # entitlements (sandbox, file access, App Group, iCloud services), so a
 # capability added there reaches release builds. macOS then needs the
@@ -623,7 +681,7 @@ cp ADultingHD/App/ADultingHD.entitlements "$MACOS_ENTITLEMENTS"
     "$MACOS_ENTITLEMENTS"
 
 if $BUILD_IOS; then
-    build_platform "iOS" "ADultingHD_iOS" "ios" "$IOS_ENTITLEMENTS"
+    build_platform "iOS" "ADultingHD_iOS" "ios" "$IOS_ENTITLEMENTS" "$WIDGET_ENTITLEMENTS"
     IOS_FILE="$EXPORTED_FILE"
 fi
 if $BUILD_MACOS; then
