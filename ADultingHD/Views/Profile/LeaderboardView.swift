@@ -102,38 +102,12 @@ struct LeaderboardView: View {
                 ForEach(entries) { entry in
                     let member = entry.profile
                     let rank = WeeklyLeaderboard.rank(of: entry, among: entries, metric: metric)
-                    HStack(spacing: 12) {
-                        Text("\(rank)")
-                            .font(.headline)
-                            .foregroundStyle(rank == 1 ? Theme.xpGold : .secondary)
-                            .frame(minWidth: 24)
-
-                        CompactAvatarView(
-                            avatarState: member.avatarState,
-                            size: 40,
-                            isCurrentUser: member.id == dataStore.profile.id
-                        )
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(member.name)
-                                    .font(.subheadline.weight(.medium))
-                                if champions.contains(where: { $0.id == member.id }) {
-                                    Image(systemName: "crown.fill")
-                                        .foregroundStyle(Theme.xpGold)
-                                        .accessibilityLabel("Weekly Champion")
-                                }
-                                if member.id == dataStore.profile.id {
-                                    CapsuleBadge("YOU", color: Theme.levelPurple)
-                                }
-                            }
-                            Text("Level \(member.level) · \(member.levelTitle)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
+                    LeaderboardRow(
+                        rank: rank,
+                        member: member,
+                        crown: champions.contains(where: { $0.id == member.id }) ? "Weekly Champion" : nil,
+                        subtitle: "Level \(member.level) · \(member.levelTitle)"
+                    ) {
                         VStack(alignment: .trailing) {
                             Text(metric == .tasks ? "\(entry.taskCount) tasks" : "\(entry.weeklyXP) XP")
                                 .font(.subheadline.bold())
@@ -143,7 +117,6 @@ struct LeaderboardView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.vertical, 4)
                 }
             }
 

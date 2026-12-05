@@ -149,16 +149,11 @@ struct ProUpgradeView: View {
                         .tint(.white)
                 } else if let product = storeManager.proProduct {
                     Text("Unlock Pro \u{2014} \(product.displayPrice)")
-                        .font(.headline)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .padding(.horizontal, 12)
-            .background(Theme.levelPurple, in: RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
-            .foregroundStyle(.white)
+            .adventurePrimaryAction(fill: Theme.levelPurple)
         }
         .buttonStyle(.plain)
         .disabled(storeManager.proProduct == nil || storeManager.isPurchasing)

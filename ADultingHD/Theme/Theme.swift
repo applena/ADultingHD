@@ -229,13 +229,14 @@ extension View {
     /// Shared primary action treatment for onboarding and prominent screen
     /// actions. The label remains native SwiftUI content, so Dynamic Type and
     /// accessibility labels continue to work normally.
-    func adventurePrimaryAction() -> some View {
+    func adventurePrimaryAction(fill: Color = Theme.adventureBlue) -> some View {
         self
             .font(.headline)
             .frame(maxWidth: .infinity, minHeight: Theme.controlHeight)
             .padding(.horizontal, 16)
-            .background(Theme.adventureBlue, in: RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
+            .background(fill, in: RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
             .foregroundStyle(.white)
+            .contentShape(RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
     }
 
     /// Constrains ScrollView content to a readable max width on macOS; no-op on iOS.
