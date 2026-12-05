@@ -414,9 +414,10 @@ final class DataStore {
         }
 
         let activeId = loadedIndex.activeHouseholdId
-        async let loadedTasks = store.loadTasks(for: activeId, mirror: loadedIndex.taskMirror(for: activeId))
+        let mirrors = loadedIndex.taskMirrors
+        async let loadedTasks = store.loadTasks(for: activeId, mirror: mirrors[activeId] ?? .all)
         async let loadedProfile = store.loadProfile()
-        async let loadedCompletions = store.loadCompletions()
+        async let loadedCompletions = store.loadCompletions(mirrors: mirrors)
         async let loadedStock = store.loadSupplyStock(for: activeId)
 
         let loadedWorkspace = await (loadedTasks, loadedProfile, loadedCompletions, loadedStock)
@@ -433,7 +434,7 @@ final class DataStore {
             // launch and reload (TaskStore would then skip the write itself).
             if !attributed.elementsEqual(scopedCompletions, by: { $0.householdId == $1.householdId }) {
                 scopedCompletions = attributed
-                await store.saveCompletions(scopedCompletions)
+                await store.saveCompletions(scopedCompletions, mirrors: mirrors)
             }
         }
         var finalIndex = loadedIndex
@@ -1116,7 +1117,7 @@ final class DataStore {
     private func saveCurrentWorkspaceWhileSerialized(savesProfile: Bool = true) async {
         let householdID = activeHouseholdId
         if savesProfile { await store.saveProfile(profile) }
-        await store.saveCompletions(completions)
+        await store.saveCompletions(completions, mirrors: householdIndex.taskMirrors)
         guard let household = householdIndex.households.first(where: { $0.id == householdID }) else { return }
 
         await store.saveTasks(tasks, for: householdID, mirror: household.taskMirror)
@@ -2242,7 +2243,7 @@ final class DataStore {
 
     func exportData() async -> Data? {
         await householdWorkspaceStore.withSerializedAccess {
-            await store.exportBackup(householdId: activeHouseholdId, mirror: householdIndex.taskMirror(for: activeHouseholdId))
+            await store.exportBackup(householdId: activeHouseholdId, mirrors: householdIndex.taskMirrors)
         }
     }
 
@@ -2253,7 +2254,7 @@ final class DataStore {
     func importData(_ backup: TaskStore.AppBackup) async {
         let householdID = activeHouseholdId
         await householdWorkspaceStore.withSerializedAccess {
-            await store.importBackup(backup, householdId: householdID, mirror: householdIndex.taskMirror(for: householdID))
+            await store.importBackup(backup, householdId: householdID, mirrors: householdIndex.taskMirrors)
         }
         await load()
     }

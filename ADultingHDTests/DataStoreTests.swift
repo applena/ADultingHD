@@ -588,7 +588,7 @@ final class DataStoreTests: XCTestCase {
             id: UUID(), taskId: UUID(), taskName: "Gone", completedAt: Date(),
             xpEarned: 10, streakBonus: 0, notes: nil, profileId: nil
         )
-        await storage.saveCompletions([orphan])
+        await storage.saveCompletions([orphan], mirrors: [:])
         try await storage.saveHouseholdIndexReliably(HouseholdIndex(
             households: [home], activeHouseholdId: home.id,
             schemaVersion: HouseholdIndex.currentSchemaVersion
