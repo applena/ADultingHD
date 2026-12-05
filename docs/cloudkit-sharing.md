@@ -230,7 +230,10 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   Shared tasks load from the local copy alone; private ones from whichever of
   the local copy and the private iCloud copy is newer. The partial copy has its
   own name so a device that still treats the household as unshared never loads
-  it as the whole list. Completions, supply stock and the profile are still
+  it as the whole list. Completion history follows the same rule: each
+  household keeps its own `households/<id>/completions.json`, and a
+  cloud-backed one mirrors only its private tasks' completions
+  (`private_completions.json`). Supply stock and the profile are still
   mirrored whole.
 - **Members.** The zone cache keeps the household's `CKShare`. A member
   whose `MemberProfile` was written by someone no longer accepted in the share

@@ -112,8 +112,8 @@ final class StorageTests: XCTestCase {
             )
         ]
 
-        await store.saveCompletions(completions)
-        let loaded = await store.loadCompletions()
+        await store.saveCompletions(completions, mirrors: [:])
+        let loaded = await store.loadCompletions(mirrors: [:])
 
         XCTAssertEqual(loaded.count, 1)
         XCTAssertEqual(loaded.first?.taskName, "Test")
@@ -138,14 +138,14 @@ final class StorageTests: XCTestCase {
         await store.saveTasks(tasks, for: householdId, mirror: .all)
         await store.saveProfile(profile)
 
-        guard let backupData = await store.exportBackup(householdId: householdId, mirror: .all) else {
+        guard let backupData = await store.exportBackup(householdId: householdId, mirrors: [:]) else {
             XCTFail("Export returned nil")
             return
         }
 
         // Reset and reimport
         await store.resetAllData()
-        let success = await store.importBackup(from: backupData, householdId: householdId, mirror: .all)
+        let success = await store.importBackup(from: backupData, householdId: householdId, mirrors: [:])
 
         XCTAssertTrue(success)
         let loadedTasks = await store.loadTasks(for: householdId, mirror: .all)
@@ -177,7 +177,7 @@ final class StorageTests: XCTestCase {
         let imported = await store.importBackup(
             from: try encoder.encode(backup),
             householdId: householdId,
-            mirror: .all
+            mirrors: [:]
         )
 
         XCTAssertFalse(imported)
@@ -198,7 +198,7 @@ final class StorageTests: XCTestCase {
         let importedDuplicateCompletions = await store.importBackup(
             from: try encoder.encode(duplicateCompletionBackup),
             householdId: householdId,
-            mirror: .all
+            mirrors: [:]
         )
 
         XCTAssertFalse(importedDuplicateCompletions)

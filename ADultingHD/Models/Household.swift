@@ -298,6 +298,11 @@ struct HouseholdIndex: Codable {
     func taskMirror(for householdID: UUID) -> TaskMirror {
         households.first { $0.id == householdID }?.taskMirror ?? .all
     }
+
+    /// What each listed household mirrors to iCloud.
+    var taskMirrors: [UUID: TaskMirror] {
+        Dictionary(households.map { ($0.id, $0.taskMirror) }, uniquingKeysWith: { first, _ in first })
+    }
 }
 
 /// Which of a household's tasks its iCloud Documents copy carries. A
@@ -313,6 +318,14 @@ enum TaskMirror: Sendable, Equatable {
         switch self {
         case .all: true
         case .privateOnly(let ids): task.isPersonal || ids.contains(task.id)
+        }
+    }
+
+    /// A completion of a private task, which CloudKit never uploads.
+    func carries(_ completion: TaskCompletion) -> Bool {
+        switch self {
+        case .all: true
+        case .privateOnly(let ids): ids.contains(completion.taskId)
         }
     }
 }

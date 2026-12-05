@@ -182,7 +182,7 @@ final class StorageRecoveryTests: XCTestCase {
 
         let loadedTasks = await store.loadTasks(for: household.id, mirror: .all)
         let loadedProfile = await store.loadProfile()
-        let loadedCompletions = await store.loadCompletions()
+        let loadedCompletions = await store.loadCompletions(mirrors: [:])
         let loadedIndex = await store.loadHouseholdIndex()
         let loadedStock = await store.loadSupplyStock(for: household.id)
         XCTAssertEqual(loadedTasks.map(\.id), [task.id])

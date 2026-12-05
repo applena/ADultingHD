@@ -22,12 +22,15 @@ enum TestFixtures {
         at date: Date = Date(),
         xp: Int = 20,
         streakBonus: Int = 0,
-        profileId: UUID? = nil
+        profileId: UUID? = nil,
+        householdId: UUID? = nil
     ) -> TaskCompletion {
-        TaskCompletion(
+        var completion = TaskCompletion(
             id: UUID(), taskId: taskId, taskName: taskName, completedAt: date,
             xpEarned: xp, streakBonus: streakBonus, notes: nil, profileId: profileId
         )
+        completion.householdId = householdId
+        return completion
     }
 
     /// A scratch preferences suite standing in for `.standard`, so tests
