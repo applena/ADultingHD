@@ -39,6 +39,8 @@ struct TaskCompletion: Codable, Identifiable {
     /// attributed to a single task) — the canonical sum wherever a single
     /// completion's XP is displayed or totaled.
     var totalXP: Int { xpEarned + streakBonus }
+    /// The consistency bonuses this completion earned.
+    var periodBonusTotal: Int { periodBonuses?.values.reduce(0, +) ?? 0 }
 }
 
 // MARK: - Tolerant decoding

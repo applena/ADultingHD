@@ -614,84 +614,39 @@ final class DataStore {
 
     private func completeTaskWhileSerialized(_ task: HouseholdTask, notes: String?) async {
         refreshStreakState()
-        let now = Date()
-        let calendar = Calendar.current
         let previousLevel = profile.level
         let previousStreak = profile.currentStreak
-        let earlierOwnCompletions = personalCompletions
-        let timing = RewardEngine.timing(of: task, at: now, calendar: calendar)
-        let completedTaskWasScheduled = task.nextOccurrence(calendar: calendar) != nil
-        let (xpEarned, streakBonus) = RewardEngine.completionXP(for: task, timing: timing, streak: profile.currentStreak)
 
-        var completion = TaskCompletion(
-            id: UUID(),
-            taskId: task.id,
-            taskName: task.name,
-            completedAt: now,
-            xpEarned: xpEarned,
-            streakBonus: streakBonus,
+        // 1. The reward rules decide what this completion changes.
+        let result = RewardEngine.complete(
+            task,
             notes: notes,
-            // Attribution always follows whoever actually completed the task
-            // on this device, not `task.defaultAssigneeId` — a housemate
-            // finishing someone else's assigned chore is credited to
-            // themselves. This naturally equals `defaultAssigneeId` in the
-            // common case where the assignee is the one completing it.
-            profileId: profile.id,
-            householdId: activeHouseholdId,
-            // Any one-time date or reschedule this completion clears, so undo
-            // can put the task back where it was.
-            oneTimeDueDate: task.scheduledOverrideDate
-        )
-
-        if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
-            tasks[idx].lastCompleted = now
-            // A completion resolves any manual reschedule — the next
-            // occurrence goes back to being computed from the recurring
-            // schedule, anchored to this completion, like any other task.
-            tasks[idx].scheduledOverrideDate = nil
-            notificationManager?.scheduleTaskReminder(for: tasks[idx])
-        }
-
-        // Recorded on the completion itself (not just added to
-        // `profile.totalXP`) so undo reverses exactly this bonus, and so the
-        // same period is never paid twice — see `RewardEngine.alreadyAwarded`.
-        let periodBonuses = RewardEngine.periodBonuses(
-            timing: timing,
-            completedTaskWasScheduled: completedTaskWasScheduled,
-            tasks: tasks,
-            householdCompletions: activeHouseholdCompletions + [completion],
-            ownCompletions: earlierOwnCompletions,
-            now: now,
-            calendar: calendar
-        )
-        let periodBonusTotal = periodBonuses.values.reduce(0, +)
-        if periodBonusTotal > 0 {
-            completion.periodBonuses = periodBonuses
-            logger.info("Applied consistency bonus: +\(periodBonusTotal)XP")
-        }
-
-        completions.insert(completion, at: 0)
-        profile.totalXP += xpEarned + streakBonus + periodBonusTotal
-        profile.coins += xpEarned + streakBonus
-        profile.totalTasksCompleted += 1
-
-        refreshStreakState()
-        let newAchievements = RewardEngine.newAchievements(
             profile: profile,
-            ownCompletions: earlierOwnCompletions + [completion],
-            completedTask: task,
-            timing: timing,
+            householdID: activeHouseholdId,
             tasks: tasks,
-            now: now,
-            calendar: calendar
+            householdCompletions: activeHouseholdCompletions,
+            ownCompletions: personalCompletions,
+            now: Date(),
+            calendar: .current
         )
-        profile.unlockedAchievements.append(contentsOf: newAchievements)
+        let completion = result.record
 
-        // Celebrate: the XP toast first, then any bigger moment it caused.
-        let newAchievementName = newAchievements.first
+        // 2. Apply it.
+        if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
+            tasks[idx] = result.task
+            notificationManager?.scheduleTaskReminder(for: result.task)
+        }
+        completions.insert(completion, at: 0)
+        profile = result.profile
+
+        // 3. Effects: streak reminder, celebration, haptics. Before the save,
+        // so tap feedback never waits on disk.
+        notificationManager?.syncStreakReminder(streak: profile.currentStreak, lastActiveDate: profile.lastActiveDate)
+        // The XP toast first, then any bigger moment it caused.
+        let newAchievementName = result.newAchievements.first
             .map { id in allAchievements.first { $0.id == id }?.name ?? "Achievement" }
         let types = CelebrationType.sequence(
-            xpGained: xpEarned + streakBonus,
+            xpGained: completion.totalXP,
             previousLevel: previousLevel,
             newLevel: profile.level,
             newAchievementName: newAchievementName,
@@ -706,8 +661,12 @@ final class DataStore {
         default: FeedbackManager.taskCompleted()
         }
 
+        // 4. Persist.
         await saveCurrentWorkspaceWhileSerialized()
-        logger.info("Completed '\(task.name)' +\(xpEarned)XP +\(streakBonus) streak bonus")
+        if completion.periodBonusTotal > 0 {
+            logger.info("Applied consistency bonus: +\(completion.periodBonusTotal)XP")
+        }
+        logger.info("Completed '\(task.name)' +\(completion.xpEarned)XP +\(completion.streakBonus) streak bonus")
     }
 
     /// Reverses a same-day task completion — the paired action to
@@ -736,7 +695,7 @@ final class DataStore {
         completions.remove(at: idx)
         await queueCloudDeletion(of: completion.id, in: completion.householdId ?? activeHouseholdId)
 
-        let periodBonusTotal = completion.periodBonuses?.values.reduce(0, +) ?? 0
+        let periodBonusTotal = completion.periodBonusTotal
         profile.totalXP = max(0, profile.totalXP - completion.totalXP - periodBonusTotal)
         // Period bonuses are never added to coins in `completeTask` — only
         // the completion's own XP is, so only that (not the period bonus)
