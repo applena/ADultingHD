@@ -1230,7 +1230,7 @@ final class DataStore {
         await mutateActiveWorkspace(expectedHouseholdID: target.id) {
             guard let position = householdIndex.households.firstIndex(where: { $0.id == target.id }) else { return }
             householdIndex.households[position].shareRecordName = nil
-            cloudSync.mirrors[target.id] = nil
+            cloudSync.forgetMirror(of: target.id)
             await store.saveHouseholdIndex(householdIndex)
         }
     }
@@ -1643,15 +1643,14 @@ final class DataStore {
             }
         }
 
-        // Seed the mirror with what the zone holds, so only real local
-        // changes are pushed later.
-        var mirror = cloudSync.mirrors[target.id] ?? CloudMirror()
-        for id in merge.remotelyDeleted { mirror.tasks[id] = nil }
-        mirror.completionIDs.subtract(merge.remotelyDeleted)
-        mirror.seed(tasks: tasks.filter { merge.cloudTaskIDs.contains($0.id) }, completionIDs: payload.completions.map(\.id))
-        if mirror.personalTaskIDs == nil { mirror.personalTaskIDs = merge.cloudPersonalTaskIDs }
-        mirror.supplyStock.merge(payload.supplyStock) { _, remote in remote }
-        cloudSync.mirrors[target.id] = mirror
+        cloudSync.recordPull(
+            into: target.id,
+            remotelyDeleted: merge.remotelyDeleted,
+            tasks: tasks.filter { merge.cloudTaskIDs.contains($0.id) },
+            completionIDs: payload.completions.map(\.id),
+            personalTaskIDs: merge.cloudPersonalTaskIDs,
+            supplyStock: payload.supplyStock
+        )
         if let fetched = payload.recordIDs {
             await cloudSync.updateSyncState(for: target.id) { $0.seenRecordIDs = fetched.subtracting(pendingDeletions) }
         }
@@ -1739,13 +1738,14 @@ final class DataStore {
             personalCompletionCleanupHouseholds: householdIndex.households,
             household: sharedTarget
         )
-        // The snapshot holds everything, so later saves send only changes.
-        var mirror = CloudMirror()
-        mirror.seed(tasks: tasks.filter { !personalTaskIDs.contains($0.id) }, completionIDs: shareableCompletions.map(\.id))
-        mirror.profileData = try? CloudMirror.encoder.encode(profile)
-        mirror.supplyStock = supplyStock
-        mirror.personalTaskIDs = personalTaskIDs
-        cloudSync.mirrors[sharedTarget.id] = mirror
+        cloudSync.recordShareSnapshot(
+            of: sharedTarget.id,
+            tasks: tasks.filter { !personalTaskIDs.contains($0.id) },
+            completionIDs: shareableCompletions.map(\.id),
+            profile: profile,
+            personalTaskIDs: personalTaskIDs,
+            supplyStock: supplyStock
+        )
         if !releasedPersonalTaskIDs.isEmpty {
             await personalTaskReleasesSynced(releasedPersonalTaskIDs, in: sharedTarget.id)
         }

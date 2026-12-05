@@ -107,7 +107,7 @@ final class HouseholdSyncCoordinator {
     private let store: TaskStore
 
     /// What each household's zone is known to hold.
-    var mirrors: [UUID: CloudMirror] = [:]
+    private var mirrors: [UUID: CloudMirror] = [:]
     /// Pushes run one at a time, in order, so the next tap never waits on
     /// the network.
     private var pushTail: Task<Void, Never>?
@@ -214,6 +214,48 @@ final class HouseholdSyncCoordinator {
             failed = true
         }
         onPushFinished?(failed)
+    }
+
+    /// A pull read the zone: drop what someone else deleted and record what
+    /// it holds, so only real local changes are pushed later.
+    func recordPull(
+        into householdID: UUID,
+        remotelyDeleted: Set<UUID>,
+        tasks: [HouseholdTask],
+        completionIDs: [UUID],
+        personalTaskIDs: Set<UUID>,
+        supplyStock: [String: SupplyStock]
+    ) {
+        var mirror = mirrors[householdID] ?? CloudMirror()
+        for id in remotelyDeleted { mirror.tasks[id] = nil }
+        mirror.completionIDs.subtract(remotelyDeleted)
+        mirror.seed(tasks: tasks, completionIDs: completionIDs)
+        if mirror.personalTaskIDs == nil { mirror.personalTaskIDs = personalTaskIDs }
+        mirror.supplyStock.merge(supplyStock) { _, remote in remote }
+        mirrors[householdID] = mirror
+    }
+
+    /// The first share upload sent everything, so later saves send only
+    /// changes.
+    func recordShareSnapshot(
+        of householdID: UUID,
+        tasks: [HouseholdTask],
+        completionIDs: [UUID],
+        profile: UserProfile,
+        personalTaskIDs: Set<UUID>,
+        supplyStock: [String: SupplyStock]
+    ) {
+        var mirror = CloudMirror()
+        mirror.seed(tasks: tasks, completionIDs: completionIDs)
+        mirror.profileData = try? CloudMirror.encoder.encode(profile)
+        mirror.supplyStock = supplyStock
+        mirror.personalTaskIDs = personalTaskIDs
+        mirrors[householdID] = mirror
+    }
+
+    /// The household stopped sharing; a later share starts fresh.
+    func forgetMirror(of householdID: UUID) {
+        mirrors[householdID] = nil
     }
 
     /// Lets queued pushes land before a pull or cloud cleanup reads the zone.

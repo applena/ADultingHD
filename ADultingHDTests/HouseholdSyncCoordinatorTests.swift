@@ -32,11 +32,12 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
     }
 
     private func snapshot(
-        tasks: [HouseholdTask] = [], completions: [TaskCompletion] = [], profile: UserProfile
+        tasks: [HouseholdTask] = [], completions: [TaskCompletion] = [], profile: UserProfile,
+        supplyStock: [String: SupplyStock] = [:]
     ) -> HouseholdSyncCoordinator.Snapshot {
         .init(
             target: household, tasks: tasks, completions: completions, privateTaskIDs: { [] },
-            profile: profile, personalTaskIDs: [], releasedTaskIDs: [], supplyStock: [:],
+            profile: profile, personalTaskIDs: [], releasedTaskIDs: [], supplyStock: supplyStock,
             cleanupHouseholds: [household]
         )
     }
@@ -91,5 +92,28 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(database.requests.flatMap(\.deleted), [gone.uuidString])
         let state = await coordinator.syncState(for: household.id)
         XCTAssertTrue(state.pendingDeletions.isEmpty)
+    }
+
+    func testPulledAndSharedRecordsAreNotSentBack() async {
+        let profile = UserProfile()
+        let pulled = task("Dishes")
+        let gone = task("Laundry")
+        coordinator.recordShareSnapshot(
+            of: household.id, tasks: [gone], completionIDs: [], profile: profile,
+            personalTaskIDs: [], supplyStock: ["Soap": .low]
+        )
+        coordinator.recordPull(
+            into: household.id, remotelyDeleted: [gone.id], tasks: [pulled], completionIDs: [],
+            personalTaskIDs: [], supplyStock: ["Soap": .out]
+        )
+
+        coordinator.enqueue(snapshot(tasks: [pulled], profile: profile, supplyStock: ["Soap": .out]))
+        await coordinator.waitForPushes()
+        XCTAssertTrue(database.requests.isEmpty, "Nothing differs from what the zone holds")
+
+        coordinator.forgetMirror(of: household.id)
+        coordinator.enqueue(snapshot(tasks: [pulled], profile: profile))
+        await coordinator.waitForPushes()
+        XCTAssertFalse(database.requests.isEmpty, "A forgotten mirror sends everything again")
     }
 }
