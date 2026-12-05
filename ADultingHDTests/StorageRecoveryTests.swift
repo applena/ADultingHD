@@ -5,13 +5,6 @@ final class StorageRecoveryTests: XCTestCase {
     private let older = Date(timeIntervalSince1970: 1_700_000_000)
     private let newer = Date(timeIntervalSince1970: 1_700_001_000)
 
-    private func temporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
-        return url
-    }
-
     private func encode<Value: Encodable>(_ value: Value) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -64,12 +57,6 @@ final class StorageRecoveryTests: XCTestCase {
         XCTAssertNotEqual(first.profile.id, second.profile.id)
     }
 
-    private func makeIndex(named name: String) -> HouseholdIndex {
-        let household = Household.newLocal(name: name, members: [UserProfile()])
-        return HouseholdIndex(households: [household], activeHouseholdId: household.id,
-                              schemaVersion: HouseholdIndex.currentSchemaVersion)
-    }
-
     func testActiveHouseholdIsPerDevice() async throws {
         let root = try temporaryDirectory()
         let cloud = root.appendingPathComponent("cloud")
@@ -113,7 +100,7 @@ final class StorageRecoveryTests: XCTestCase {
 
         let pending = await store.cloudMayHoldUndownloadedIndex()
         XCTAssertTrue(pending)
-        await store.saveBootstrapHouseholdIndex(makeIndex(named: "Bootstrap"))
+        await store.saveBootstrapHouseholdIndex(TestFixtures.householdIndex(named: "Bootstrap"))
         await store.saveProfile(UserProfile())
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: cloud.appendingPathComponent("households.json").path))
@@ -129,13 +116,13 @@ final class StorageRecoveryTests: XCTestCase {
         let local = root.appendingPathComponent("local")
         let cloud = root.appendingPathComponent("cloud")
         let store = TaskStore(directory: local, cloudDirectory: cloud)
-        let remote = makeIndex(named: "Maple House")
+        let remote = TestFixtures.householdIndex(named: "Maple House")
         var remoteProfile = UserProfile()
         remoteProfile.totalXP = 900
         try write(try encode(remote), at: cloud.appendingPathComponent("households.json"), modified: older)
         try write(try encode(remoteProfile), at: cloud.appendingPathComponent("profile.json"), modified: older)
 
-        await store.saveBootstrapHouseholdIndex(makeIndex(named: "Bootstrap"))
+        await store.saveBootstrapHouseholdIndex(TestFixtures.householdIndex(named: "Bootstrap"))
         await store.saveProfile(UserProfile()) // newer than the remote copy
 
         let loaded = await store.loadHouseholdIndex()
@@ -155,7 +142,7 @@ final class StorageRecoveryTests: XCTestCase {
 
         let pending = await store.cloudMayHoldUndownloadedIndex()
         XCTAssertFalse(pending)
-        await store.saveBootstrapHouseholdIndex(makeIndex(named: "New Home"))
+        await store.saveBootstrapHouseholdIndex(TestFixtures.householdIndex(named: "New Home"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: cloud.appendingPathComponent("households.json").path))
 
         await store.finishCloudReconciliationIfRemoteEmpty()
@@ -349,7 +336,7 @@ final class StorageRecoveryTests: XCTestCase {
         let local = root.appendingPathComponent("local")
         let cloud = root.appendingPathComponent("cloud")
         let store = TaskStore(directory: local, cloudDirectory: cloud)
-        let index = makeIndex(named: "Home")
+        let index = TestFixtures.householdIndex(named: "Home")
         await store.saveHouseholdIndex(index)
 
         let files = [local, cloud].map { $0.appendingPathComponent("households.json") }

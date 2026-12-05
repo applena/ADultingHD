@@ -40,12 +40,13 @@ actor TaskStore {
     private let directory: URL
     private let cloudDirectory: URL?
     private let usesSystemICloud: Bool
+    private let cloudProbe: CloudPathProbe?
     private var unreadableFiles: Set<URL> = []
 
     /// Unit tests, including DataStore's internal TaskStore, must never reach
     /// application Documents or iCloud. Explicit roots also make recovery tests
     /// independent of the host's account and filesystem state.
-    init(directory: URL? = nil, cloudDirectory: URL? = nil) {
+    init(directory: URL? = nil, cloudDirectory: URL? = nil, cloudProbe: CloudPathProbe? = nil) {
         let isTesting = ProcessInfo.processInfo.isRunningUnitTests
         if let directory {
             self.directory = directory
@@ -60,15 +61,38 @@ actor TaskStore {
         }
         self.cloudDirectory = cloudDirectory
         usesSystemICloud = directory == nil && cloudDirectory == nil && !isTesting
+        self.cloudProbe = cloudProbe ?? (usesSystemICloud ? CloudPathProbe {
+            Task { @MainActor in NotificationCenter.default.post(name: .dataDidSync, object: nil) }
+        } : nil)
     }
 
     private var documentsURL: URL { directory }
 
-    private var iCloudURL: URL? {
+    /// The container lookup can itself be slow, so a found root is kept;
+    /// a missing one is asked again in case iCloud signs in later.
+    private var systemICloudURL: URL?
+
+    /// The iCloud root whenever iCloud is set up, even while iCloud Drive is
+    /// not answering. Decides whether a fresh install must wait to reconcile.
+    private var configuredICloudURL: URL? {
         if let cloudDirectory { return cloudDirectory }
-        guard usesSystemICloud,
-              let base = fileManager.url(forUbiquityContainerIdentifier: CloudConfig.containerID) else { return nil }
-        return base.appendingPathComponent("Documents/ADultingHD", isDirectory: true)
+        guard usesSystemICloud else { return nil }
+        if systemICloudURL == nil {
+            systemICloudURL = fileManager.url(forUbiquityContainerIdentifier: CloudConfig.containerID)?
+                .appendingPathComponent("Documents/ADultingHD", isDirectory: true)
+        }
+        return systemICloudURL
+    }
+
+    /// The iCloud root, or nil while iCloud Drive is not answering.
+    private var iCloudURL: URL? {
+        guard let root = configuredICloudURL, answering(root.appendingPathComponent(Self.indexFilename)) else { return nil }
+        return root
+    }
+
+    /// False while `url`'s iCloud folder is stalled (see `CloudPathProbe`).
+    private func answering(_ url: URL) -> Bool {
+        cloudProbe?.isReady(url) ?? true
     }
 
     private var tasksURL: URL { documentsURL.appendingPathComponent("tasks.json") }
@@ -92,7 +116,9 @@ actor TaskStore {
     }
 
     private func scopedCloud(_ filename: String, householdId: UUID) -> URL? {
-        iCloudURL.map { Self.householdDir(householdId, in: $0).appendingPathComponent(filename) }
+        guard let root = iCloudURL else { return nil }
+        let url = Self.householdDir(householdId, in: root).appendingPathComponent(filename)
+        return answering(url) ? url : nil
     }
 
     /// A newer iCloud placeholder or corrupt JSON file must not hide a usable
@@ -213,7 +239,7 @@ actor TaskStore {
     private lazy var reconciliationMarkerExists = fileManager.fileExists(atPath: reconciliationMarkerURL.path)
 
     var isAwaitingCloudReconciliation: Bool {
-        reconciliationMarkerExists && iCloudURL != nil
+        reconciliationMarkerExists && configuredICloudURL != nil
     }
 
     /// Whether iCloud holds `name`, either downloaded or as a `.name.icloud` placeholder.
@@ -251,7 +277,9 @@ actor TaskStore {
     /// only once iCloud is known to hold no index of its own
     /// (`finishCloudReconciliationIfRemoteEmpty`).
     func saveBootstrapHouseholdIndex(_ index: HouseholdIndex) {
-        if iCloudURL != nil {
+        // A stalled iCloud Drive may still hold the user's index, so the
+        // bootstrap waits to reconcile whenever iCloud is set up at all.
+        if configuredICloudURL != nil {
             try? fileManager.createDirectory(at: documentsURL, withIntermediateDirectories: true)
             fileManager.createFile(atPath: reconciliationMarkerURL.path, contents: Data())
             reconciliationMarkerExists = true
