@@ -57,3 +57,22 @@ extension DataStore {
         )
     }
 }
+
+extension TestFixtures {
+    /// One local household, active, with a single member.
+    static func householdIndex(named name: String) -> HouseholdIndex {
+        let household = Household.newLocal(name: name, members: [UserProfile()])
+        return HouseholdIndex(households: [household], activeHouseholdId: household.id,
+                              schemaVersion: HouseholdIndex.currentSchemaVersion)
+    }
+}
+
+extension XCTestCase {
+    /// An empty directory removed when the test ends.
+    func temporaryDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+}
