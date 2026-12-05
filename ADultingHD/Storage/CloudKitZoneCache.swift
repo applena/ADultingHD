@@ -1,0 +1,133 @@
+import CloudKit
+import Foundation
+import os
+
+private let logger = Logger(subsystem: "net.shadowpuppet.ADultingHD", category: "CloudKitZoneCache")
+
+/// One page of a zone-change fetch.
+struct CloudKitZoneChanges {
+    var changed: [CKRecord]
+    var deleted: [CKRecord.ID]
+    /// Where the next fetch continues, archived.
+    var token: Data
+    var moreComing: Bool
+}
+
+/// What this device last fetched of each household zone, with the change
+/// token to fetch from next. Pulls fetch only what changed since that token
+/// and apply it here, so a pull with no remote changes transfers no records,
+/// and the cache always holds the whole zone: a record missing from it was
+/// deleted. Only the app's own record types are kept (not the root record or
+/// the share). Losing the cache only costs one full fetch.
+@MainActor
+final class CloudKitZoneCache {
+    struct Zone {
+        var token: Data?
+        fileprivate(set) var records: [String: CKRecord] = [:]
+        /// Each record's archived bytes; missing for records changed since
+        /// the last save, so a save archives only those.
+        fileprivate var archived: [String: Data] = [:]
+        /// `remove` calls seen when this copy was read; a save after a newer
+        /// removal is dropped so it can't bring a deleted zone back.
+        fileprivate var generation = 0
+
+        /// Empties the copy for a full fetch, keeping its generation.
+        mutating func reset() {
+            self = Zone(generation: generation)
+        }
+
+        mutating func apply(_ page: CloudKitZoneChanges) {
+            for record in page.changed where CloudKitZoneCache.cachedTypes.contains(record.recordType) {
+                records[record.recordID.recordName] = record
+                archived.removeValue(forKey: record.recordID.recordName)
+            }
+            for id in page.deleted {
+                records.removeValue(forKey: id.recordName)
+                archived.removeValue(forKey: id.recordName)
+            }
+            token = page.token
+        }
+    }
+
+    private struct Stored: Codable {
+        var token: Data
+        var records: [Data]
+    }
+
+    nonisolated static let cachedTypes: Set<String> = [
+        RecordType.task, RecordType.personalTaskTombstone, RecordType.completion,
+        RecordType.profile, RecordType.supplyStock,
+    ]
+
+    /// Nil keeps the cache in memory only (tests).
+    private let directory: URL?
+    private var zones: [String: Zone] = [:]
+    private var removals: [String: Int] = [:]
+
+    init(directory: URL?) {
+        self.directory = directory
+    }
+
+    /// The default on-device location: Application Support, never iCloud.
+    static var defaultDirectory: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("ADultingHD/CloudKitZones", isDirectory: true)
+    }
+
+    func zone(_ key: String) -> Zone {
+        var zone = zones[key] ?? load(key) ?? Zone()
+        zone.generation = removals[key, default: 0]
+        zones[key] = zone
+        return zone
+    }
+
+    func store(_ zone: Zone, for key: String) {
+        guard zone.generation == removals[key, default: 0] else { return }
+        var zone = zone
+        guard let directory, let token = zone.token else { zones[key] = zone; return }
+        do {
+            for (name, record) in zone.records where zone.archived[name] == nil {
+                zone.archived[name] = try NSKeyedArchiver.archivedData(withRootObject: record, requiringSecureCoding: true)
+            }
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try encoder.encode(Stored(token: token, records: Array(zone.archived.values)))
+                .write(to: fileURL(key, in: directory), options: .atomic)
+        } catch {
+            // The in-memory copy still serves this launch; the next launch
+            // fetches the zone in full.
+            logger.error("☁️ Could not save zone cache: \(error.localizedDescription)")
+        }
+        zones[key] = zone
+    }
+
+    func remove(_ key: String) {
+        zones.removeValue(forKey: key)
+        removals[key, default: 0] += 1
+        guard let directory else { return }
+        try? FileManager.default.removeItem(at: fileURL(key, in: directory))
+    }
+
+    private func load(_ key: String) -> Zone? {
+        guard let directory,
+              let data = try? Data(contentsOf: fileURL(key, in: directory)),
+              let stored = try? PropertyListDecoder().decode(Stored.self, from: data) else { return nil }
+        var zone = Zone(token: stored.token)
+        for archived in stored.records {
+            // One unreadable record makes the cache untrustworthy as a
+            // picture of the whole zone: start over with a full fetch.
+            guard let record = try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKRecord.self, from: archived) else {
+                return nil
+            }
+            zone.records[record.recordID.recordName] = record
+            zone.archived[record.recordID.recordName] = archived
+        }
+        return zone
+    }
+
+    private func fileURL(_ key: String, in directory: URL) -> URL {
+        let name = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? key
+        return directory.appendingPathComponent("\(name).plist")
+    }
+}
