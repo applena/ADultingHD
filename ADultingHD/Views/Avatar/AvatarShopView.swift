@@ -184,12 +184,7 @@ private struct ShopItemCard: View {
                     }
 
                     if item.tier == .hero {
-                        Text("Hero")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(Theme.levelPurple, in: Capsule())
+                        CapsuleBadge("Hero", color: Theme.levelPurple)
                             .offset(x: 4, y: -4)
                     }
                 }

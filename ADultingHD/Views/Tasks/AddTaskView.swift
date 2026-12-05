@@ -204,7 +204,7 @@ private struct TaskFormView: View {
 
     private var roomNameIsReserved: Bool {
         room.trimmingCharacters(in: .whitespacesAndNewlines)
-            .caseInsensitiveCompare("No Room") == .orderedSame
+            .caseInsensitiveCompare(HouseholdTask.noRoomLabel) == .orderedSame
     }
 
 

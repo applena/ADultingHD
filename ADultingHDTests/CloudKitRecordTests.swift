@@ -97,7 +97,7 @@ final class CloudKitRecordTests: XCTestCase {
             room: "Kitchen", frequency: .daily, estimatedMinutes: 20,
             difficulty: .easy, supplies: [], isActive: true
         )
-        let record = task.toCKRecord(zone: zone)
+        let record = task.toCKRecord(zoneID: zone.zoneID)
         guard let decoded = HouseholdTask(from: record) else {
             XCTFail("decode returned nil"); return
         }
@@ -133,7 +133,7 @@ final class CloudKitRecordTests: XCTestCase {
         task.scheduledWeekdays = [2, 6]
         task.checklist = checklist
 
-        let record = task.toCKRecord(zone: zone)
+        let record = task.toCKRecord(zoneID: zone.zoneID)
         guard let decoded = HouseholdTask(from: record) else {
             XCTFail("decode returned nil"); return
         }
@@ -156,7 +156,7 @@ final class CloudKitRecordTests: XCTestCase {
         )
         task.room = "Costume Closet"
 
-        let record = task.toCKRecord(zone: zone)
+        let record = task.toCKRecord(zoneID: zone.zoneID)
         let decoded = try XCTUnwrap(HouseholdTask(from: record))
 
         XCTAssertEqual(record["room"] as? String, "Costume Closet")
@@ -190,7 +190,7 @@ final class CloudKitRecordTests: XCTestCase {
             difficulty: .medium, supplies: [], isActive: true
         )
         task.room = "Art Studio"
-        let record = task.toCKRecord(zone: zone)
+        let record = task.toCKRecord(zoneID: zone.zoneID)
 
         // Simulate a legacy client's `.changedKeys` save. It knows only these
         // fields, so the additive values and their snapshots remain untouched.
@@ -211,7 +211,7 @@ final class CloudKitRecordTests: XCTestCase {
         )
         task.room = "Costume Closet"
 
-        let decoded = try XCTUnwrap(HouseholdTask(from: task.toCKRecord(zone: zone)))
+        let decoded = try XCTUnwrap(HouseholdTask(from: task.toCKRecord(zoneID: zone.zoneID)))
 
         XCTAssertEqual(decoded.room, "Costume Closet")
         XCTAssertEqual(decoded.frequency, .unscheduled)
@@ -224,7 +224,7 @@ final class CloudKitRecordTests: XCTestCase {
             difficulty: .easy, supplies: [], isActive: true
         )
         task.scheduledDayOfMonth = 15
-        let decoded = HouseholdTask(from: task.toCKRecord(zone: zone))
+        let decoded = HouseholdTask(from: task.toCKRecord(zoneID: zone.zoneID))
         XCTAssertEqual(decoded?.scheduledDayOfMonth, 15)
         XCTAssertNil(decoded?.scheduledMonth)
     }
@@ -237,7 +237,7 @@ final class CloudKitRecordTests: XCTestCase {
         )
         task.scheduledDayOfMonth = 1
         task.scheduledMonth = 4
-        let decoded = HouseholdTask(from: task.toCKRecord(zone: zone))
+        let decoded = HouseholdTask(from: task.toCKRecord(zoneID: zone.zoneID))
         XCTAssertEqual(decoded?.scheduledDayOfMonth, 1)
         XCTAssertEqual(decoded?.scheduledMonth, 4)
     }
@@ -257,7 +257,7 @@ final class CloudKitRecordTests: XCTestCase {
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy,
             supplies: [], isActive: true
         )
-        XCTAssertEqual(task.toCKRecord(zone: zone).recordID.recordName, id.uuidString)
+        XCTAssertEqual(task.toCKRecord(zoneID: zone.zoneID).recordID.recordName, id.uuidString)
     }
 
     func testPersonalTaskTombstoneRoundTrip() {
@@ -280,7 +280,7 @@ final class CloudKitRecordTests: XCTestCase {
         task.createdAt = Date(timeIntervalSince1970: 1_700_000_000)
         task.scheduledOverrideDate = Date(timeIntervalSince1970: 1_700_500_000)
 
-        let record = task.toCKRecord(zone: zone)
+        let record = task.toCKRecord(zoneID: zone.zoneID)
         let decoded = HouseholdTask(from: record)
 
         XCTAssertNil(record["createdAt"])
@@ -294,7 +294,7 @@ final class CloudKitRecordTests: XCTestCase {
             frequency: .weekly, estimatedMinutes: 10, difficulty: .easy,
             supplies: [], isActive: true
         )
-        let record = task.toCKRecord(zone: zone)
+        let record = task.toCKRecord(zoneID: zone.zoneID)
         let checklist = [ChecklistItem(text: "Step 1")]
         record["checklist"] = try JSONEncoder().encode(checklist) as CKRecordValue
 
@@ -315,7 +315,7 @@ final class CloudKitRecordTests: XCTestCase {
             profileId: profileId,
             oneTimeDueDate: oneTimeDueDate
         )
-        let record = completion.toCKRecord(zone: zone)
+        let record = completion.toCKRecord(zoneID: zone.zoneID)
         guard let decoded = TaskCompletion(from: record) else {
             XCTFail("decode returned nil"); return
         }
@@ -336,7 +336,7 @@ final class CloudKitRecordTests: XCTestCase {
             completedAt: Date(), xpEarned: 10, streakBonus: 0,
             notes: nil, profileId: nil
         )
-        let decoded = TaskCompletion(from: completion.toCKRecord(zone: zone))
+        let decoded = TaskCompletion(from: completion.toCKRecord(zoneID: zone.zoneID))
         XCTAssertNotNil(decoded)
         XCTAssertNil(decoded?.notes)
         XCTAssertNil(decoded?.profileId)
@@ -348,7 +348,7 @@ final class CloudKitRecordTests: XCTestCase {
             id: id, taskId: UUID(), taskName: "Test", completedAt: Date(),
             xpEarned: 10, streakBonus: 0, notes: nil, profileId: nil
         )
-        XCTAssertEqual(completion.toCKRecord(zone: zone).recordID.recordName, id.uuidString)
+        XCTAssertEqual(completion.toCKRecord(zoneID: zone.zoneID).recordID.recordName, id.uuidString)
     }
 
     // MARK: - UserProfile
@@ -367,7 +367,7 @@ final class CloudKitRecordTests: XCTestCase {
         profile.lastActiveDate = Date(timeIntervalSince1970: 1_700_000_000)
         profile.unlockedAchievements = ["first_task", "streak_7", "level_5"]
 
-        guard let decoded = UserProfile(from: profile.toCKRecord(zone: zone)) else {
+        guard let decoded = UserProfile(from: profile.toCKRecord(zoneID: zone.zoneID)) else {
             XCTFail("decode returned nil"); return
         }
         XCTAssertEqual(decoded.id, profile.id)
@@ -387,7 +387,7 @@ final class CloudKitRecordTests: XCTestCase {
         profile.id = UUID()
         profile.name = "Bob"
         profile.lastActiveDate = nil
-        let decoded = UserProfile(from: profile.toCKRecord(zone: zone))
+        let decoded = UserProfile(from: profile.toCKRecord(zoneID: zone.zoneID))
         XCTAssertNotNil(decoded)
         XCTAssertNil(decoded?.lastActiveDate)
     }

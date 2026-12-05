@@ -95,18 +95,7 @@ struct TaskListView: View {
         #else
         .toolbar {
             ToolbarItem(placement: .principal) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField(searchPrompt, text: $searchText)
-                        .textFieldStyle(.plain)
-                        .accessibilityLabel(searchPrompt)
-                        .accessibilityIdentifier("tasks-search-field")
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(maxWidth: 280)
-                .background(Color.primary.opacity(0.06), in: Capsule())
+                ToolbarSearchField(prompt: searchPrompt, text: $searchText, accessibilityIdentifier: "tasks-search-field")
             }
         }
         #endif
@@ -149,7 +138,7 @@ struct TaskListView: View {
         if let selectedRoom {
             result = result.filter { task in
                 if selectedRoom.isEmpty { return HouseholdTask.normalizedRoom(task.room) == nil }
-                return HouseholdTask.roomIdentity(task.room) == HouseholdTask.roomIdentity(selectedRoom)
+                return HouseholdTask.isSameRoom(task.room, selectedRoom)
             }
         }
         result = result.filter { $0.matches(assigneeFilter, currentProfileId: dataStore.profile.id) }
@@ -234,7 +223,7 @@ struct TaskListView: View {
                             HStack {
                                 VStack(alignment: .leading) {
                                     Text(task.name)
-                                    Text("\(task.room ?? "Around the house") · \(task.frequency.displayName)")
+                                    Text("\(task.roomDisplayName) · \(task.frequency.displayName)")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -261,7 +250,7 @@ struct TaskListView: View {
     // MARK: - All Tasks Catalog
 
     private var existingTaskNames: Set<String> {
-        Set(dataStore.tasks.map { $0.name.lowercased() })
+        Set(dataStore.tasks.map(\.name.nameKey))
     }
 
     private var filteredCatalog: [CatalogTask] {
@@ -269,7 +258,7 @@ struct TaskListView: View {
         if let selectedRoom {
             result = result.filter { task in
                 if selectedRoom.isEmpty { return task.suggestedRoom == nil }
-                return HouseholdTask.roomIdentity(task.suggestedRoom) == HouseholdTask.roomIdentity(selectedRoom)
+                return HouseholdTask.isSameRoom(task.suggestedRoom, selectedRoom)
             }
         }
         if !searchText.isEmpty {
@@ -335,7 +324,7 @@ struct TaskListView: View {
                     ForEach(tasks) { catalogTask in
                         CatalogRow(
                             catalogTask: catalogTask,
-                            alreadyAdded: existingTaskNames.contains(catalogTask.name.lowercased())
+                            alreadyAdded: existingTaskNames.contains(catalogTask.name.nameKey)
                         )
                     }
                 } header: {
@@ -377,7 +366,7 @@ struct TaskListView: View {
                 }
                 if hasTasksWithoutRoom {
                     FilterChip(
-                        label: "No Room",
+                        label: HouseholdTask.noRoomLabel,
                         icon: "square.dashed",
                         isSelected: selectedRoom == ""
                     ) {
@@ -388,9 +377,9 @@ struct TaskListView: View {
                     FilterChip(
                         label: room,
                         icon: Theme.roomIcon(room),
-                        isSelected: HouseholdTask.roomIdentity(selectedRoom) == HouseholdTask.roomIdentity(room)
+                        isSelected: HouseholdTask.isSameRoom(selectedRoom, room)
                     ) {
-                        selectedRoom = HouseholdTask.roomIdentity(selectedRoom) == HouseholdTask.roomIdentity(room) ? nil : room
+                        selectedRoom = HouseholdTask.isSameRoom(selectedRoom, room) ? nil : room
                     }
                 }
             }
@@ -501,9 +490,7 @@ struct TaskRow: View {
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                             if task.isActive, status.isOverdue {
-                                Text("\(status.daysOverdue)d overdue")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Theme.overdueRed)
+                                OverdueLabel(days: status.daysOverdue)
                             }
                         }
                         if dataStore.hasMultipleAssignees {
@@ -598,29 +585,5 @@ struct TaskMetadataRow: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-    }
-}
-
-
-// MARK: - Filter Chip
-
-struct FilterChip: View {
-    let label: String
-    var icon: String?
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                if let icon { Image(systemName: icon).font(.caption) }
-                Text(label).font(.caption)
-            }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 44)
-            .background(isSelected ? Theme.accentFill : Color.secondary.opacity(0.12), in: Capsule())
-            .foregroundStyle(isSelected ? .white : .primary)
-        }
-        .buttonStyle(.plain)
     }
 }

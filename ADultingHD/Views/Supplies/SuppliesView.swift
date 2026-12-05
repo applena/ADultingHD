@@ -140,17 +140,7 @@ struct SuppliesView: View {
         .background { ScreenBackground() }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField("Search supplies...", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .accessibilityLabel("Search supplies")
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(maxWidth: 280)
-                .background(Color.primary.opacity(0.06), in: Capsule())
+                ToolbarSearchField(prompt: "Search supplies...", text: $searchText, accessibilityLabel: "Search supplies")
             }
         }
         #endif

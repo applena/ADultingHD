@@ -45,10 +45,6 @@ struct PersonalTaskTombstone {
 }
 
 extension HouseholdTask {
-    func toCKRecord(zone: CKRecordZone) -> CKRecord {
-        toCKRecord(zoneID: zone.zoneID)
-    }
-
     func toCKRecord(zoneID: CKRecordZone.ID, parentRecordID: CKRecord.ID? = nil) -> CKRecord {
         let recordID = CKRecord.ID(recordName: id.uuidString, zoneID: zoneID)
         let r = CKRecord(recordType: RecordType.task, recordID: recordID)
@@ -146,10 +142,6 @@ extension HouseholdTask {
 }
 
 extension TaskCompletion {
-    func toCKRecord(zone: CKRecordZone) -> CKRecord {
-        toCKRecord(zoneID: zone.zoneID)
-    }
-
     func toCKRecord(zoneID: CKRecordZone.ID, parentRecordID: CKRecord.ID? = nil) -> CKRecord {
         let recordID = CKRecord.ID(recordName: id.uuidString, zoneID: zoneID)
         let r = CKRecord(recordType: RecordType.completion, recordID: recordID)
@@ -192,10 +184,6 @@ extension TaskCompletion {
 }
 
 extension UserProfile {
-    func toCKRecord(zone: CKRecordZone) -> CKRecord {
-        toCKRecord(zoneID: zone.zoneID)
-    }
-
     func toCKRecord(zoneID: CKRecordZone.ID, parentRecordID: CKRecord.ID? = nil) -> CKRecord {
         let recordID = CKRecord.ID(recordName: id.uuidString, zoneID: zoneID)
         let r = CKRecord(recordType: RecordType.profile, recordID: recordID)

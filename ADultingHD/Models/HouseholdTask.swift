@@ -152,7 +152,7 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
     static func normalizedRoom(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty,
-              trimmed.caseInsensitiveCompare("No Room") != .orderedSame
+              trimmed.caseInsensitiveCompare(noRoomLabel) != .orderedSame
         else { return nil }
         return trimmed
     }
@@ -171,10 +171,12 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
     /// preserved for display and persistence, while grouping and filtering
     /// treat case/diacritic variants as the same room.
     static func roomIdentity(_ value: String?) -> String? {
-        normalizedRoom(value)?.folding(
-            options: [.caseInsensitive, .diacriticInsensitive],
-            locale: nil
-        )
+        normalizedRoom(value)?.nameKey
+    }
+
+    /// Whether two freeform room names name the same room.
+    static func isSameRoom(_ a: String?, _ b: String?) -> Bool {
+        roomIdentity(a) == roomIdentity(b)
     }
 
     /// Deduplicates room names for filter chips while preserving the first
@@ -190,8 +192,11 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
         }
     }
 
+    /// Label for a task with no room, wherever rooms are listed.
+    static let noRoomLabel = "No Room"
+
     /// Groups values using the same room identity as filters. Missing rooms
-    /// receive the stable "No Room" label.
+    /// receive `noRoomLabel`.
     static func groupedByRoom<Value>(
         _ values: [Value],
         room roomForValue: (Value) -> String?
@@ -200,7 +205,7 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
         for value in values {
             let room = normalizedRoom(roomForValue(value))
             let identity = roomIdentity(room).map { "room:\($0)" } ?? "missing-room"
-            let displayName = room ?? "No Room"
+            let displayName = room ?? noRoomLabel
             if groups[identity] == nil { groups[identity] = (displayName, []) }
             groups[identity]?.values.append(value)
         }
@@ -209,8 +214,7 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
             .sorted { $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
     }
 
-    var roomDisplayName: String { Self.normalizedRoom(room) ?? "No Room" }
-
+    var roomDisplayName: String { Self.normalizedRoom(room) ?? Self.noRoomLabel }
 
     /// The fixed day this task's occurrence falls on — see
     /// `Recurrence.nextOccurrence` for the full model, including how
