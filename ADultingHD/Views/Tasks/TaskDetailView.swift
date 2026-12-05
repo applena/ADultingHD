@@ -127,19 +127,9 @@ struct TaskDetailView: View {
                         .font(.title3.bold())
                         .foregroundStyle(Theme.xpGold)
                     if status.isOverdue {
-                        Text("\(status.daysOverdue)D OVERDUE")
-                            .font(.caption.bold())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Theme.overdueRed, in: Capsule())
+                        CapsuleBadge("\(status.daysOverdue)D OVERDUE", color: Theme.overdueRed, font: .caption.bold())
                     } else if status.isDue {
-                        Text("DUE")
-                            .font(.caption.bold())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Theme.xpFill, in: Capsule())
+                        CapsuleBadge("DUE", color: Theme.xpFill, font: .caption.bold())
                     }
                 }
             }

@@ -171,10 +171,7 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
     /// preserved for display and persistence, while grouping and filtering
     /// treat case/diacritic variants as the same room.
     static func roomIdentity(_ value: String?) -> String? {
-        normalizedRoom(value)?.folding(
-            options: [.caseInsensitive, .diacriticInsensitive],
-            locale: nil
-        )
+        normalizedRoom(value)?.nameKey
     }
 
     /// Whether two freeform room names name the same room.
