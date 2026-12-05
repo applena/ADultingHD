@@ -81,23 +81,18 @@ actor TaskStore {
     /// household this device has open.
     private var deviceStateURL: URL { documentsURL.appendingPathComponent("device_state.json") }
 
-    private func householdDir(_ householdId: UUID) -> URL {
-        let dir = documentsURL
-            .appendingPathComponent("households", isDirectory: true)
+    /// `<root>/households/<id>/`, under Documents or the iCloud container.
+    private static func householdDir(_ householdId: UUID, in root: URL) -> URL {
+        root.appendingPathComponent("households", isDirectory: true)
             .appendingPathComponent(householdId.uuidString, isDirectory: true)
-        return dir
     }
 
     private func scopedLocal(_ filename: String, householdId: UUID) -> URL {
-        householdDir(householdId).appendingPathComponent(filename)
+        Self.householdDir(householdId, in: documentsURL).appendingPathComponent(filename)
     }
 
     private func scopedCloud(_ filename: String, householdId: UUID) -> URL? {
-        guard let iCloudURL else { return nil }
-        let dir = iCloudURL
-            .appendingPathComponent("households", isDirectory: true)
-            .appendingPathComponent(householdId.uuidString, isDirectory: true)
-        return dir.appendingPathComponent(filename)
+        iCloudURL.map { Self.householdDir(householdId, in: $0).appendingPathComponent(filename) }
     }
 
     /// A newer iCloud placeholder or corrupt JSON file must not hide a usable
@@ -568,15 +563,9 @@ actor TaskStore {
     }
 
     func deleteHouseholdDirectory(_ householdId: UUID) {
-        let localDir = documentsURL
-            .appendingPathComponent("households", isDirectory: true)
-            .appendingPathComponent(householdId.uuidString, isDirectory: true)
-        try? fileManager.removeItem(at: localDir)
+        try? fileManager.removeItem(at: Self.householdDir(householdId, in: documentsURL))
         if let iCloudURL {
-            let cloudDir = iCloudURL
-                .appendingPathComponent("households", isDirectory: true)
-                .appendingPathComponent(householdId.uuidString, isDirectory: true)
-            try? fileManager.removeItem(at: cloudDir)
+            try? fileManager.removeItem(at: Self.householdDir(householdId, in: iCloudURL))
         }
         logger.info("Deleted household directory \(householdId.uuidString, privacy: .public)")
     }

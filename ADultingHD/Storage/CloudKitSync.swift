@@ -46,13 +46,13 @@ enum ZoneName {
 /// single device with multiple households (some owned, some joined) routes
 /// each operation to the correct zone + database.
 @MainActor
-final class CloudKitSync: ObservableObject {
+final class CloudKitSync {
 
     static let shared = CloudKitSync()
     nonisolated static let containerIdentifier = CloudConfig.containerID
 
-    @Published var isAvailable = false
-    @Published var syncError: String?
+    var isAvailable = false
+    var syncError: String?
 
     // Lazy so the CKContainer is only constructed when CloudKit is actually used.
     // CKContainer(identifier:) traps when the iCloud entitlement is missing
@@ -158,7 +158,7 @@ final class CloudKitSync: ObservableObject {
         do {
             let db = database(for: household)
             let zoneID = zoneID(for: household)
-            let existing = try await db.fetchAllSubscriptions()
+            let existing = try await db.allSubscriptions()
             if !existing.contains(where: { $0.subscriptionID == subscriptionID }) {
                 let sub: CKSubscription = household.ownerIsCurrentUser
                     ? CKRecordZoneSubscription(zoneID: zoneID, subscriptionID: subscriptionID)
@@ -166,7 +166,7 @@ final class CloudKitSync: ObservableObject {
                 let info = CKSubscription.NotificationInfo()
                 info.shouldSendContentAvailable = true
                 sub.notificationInfo = info
-                _ = try await db.saveSubscription(sub)
+                _ = try await db.save(sub)
                 logger.info("☁️ CloudKit change subscription registered")
             }
             configuredSubscriptionZones.insert(subscriptionID)
@@ -190,7 +190,7 @@ final class CloudKitSync: ObservableObject {
                 let exists = zones.contains { $0.zoneID.zoneName == household.zoneName }
                 if exists {
                     do {
-                        try await privateDB.deleteZone(withID: zoneID(for: household))
+                        _ = try await privateDB.deleteRecordZone(withID: zoneID(for: household))
                         logger.info("☁️ Deleted household zone \(household.zoneName, privacy: .private) and revoked participants")
                     } catch {
                         // A second device may have completed the deletion
@@ -204,7 +204,7 @@ final class CloudKitSync: ObservableObject {
                 do {
                     let root = try await sharedDB.record(for: rootID)
                     if let shareReference = root.share {
-                        _ = try await sharedDB.modifyRecords(saving: [], deleting: [shareReference.recordID])
+                        _ = try await sharedDB.deleteRecord(withID: shareReference.recordID)
                         logger.info("☁️ Left shared household zone \(household.zoneName, privacy: .private)")
                     }
                 } catch {
@@ -440,6 +440,31 @@ final class CloudKitSync: ObservableObject {
         )
     }
 
+    /// One `modifyRecords` call. When CloudKit fails the batch atomically,
+    /// retries each record alone so the real rejection surfaces. Returns the
+    /// per-record failures; throws only a request-level error.
+    private func modify(
+        saving saves: [CKRecord],
+        deleting deletes: [CKRecord.ID],
+        savePolicy: CKModifyRecordsOperation.RecordSavePolicy,
+        in db: CKDatabase
+    ) async throws -> [String] {
+        do {
+            let results = try await db.modifyRecords(
+                saving: saves, deleting: deletes, savePolicy: savePolicy, atomically: false
+            )
+            let failures = recordFailureDetails(
+                saving: saves, deleting: deletes,
+                saveResults: results.saveResults, deleteResults: results.deleteResults
+            )
+            guard failures.contains(where: Self.containsAtomicFailure) else { return failures }
+        } catch where Self.isAtomicCloudKitFailure(error) {}
+        logger.error("☁️ Atomic batch failure; retrying \(saves.count) saves and \(deletes.count) deletes individually")
+        return await retryRecordsIndividually(saving: saves, deleting: deletes, savePolicy: savePolicy, in: db)
+    }
+
+    /// Saves and deletes in batches of 200, keeping existing server fields a
+    /// record omits. Records the failure in `syncError` and returns false.
     private func saveRecords(_ records: [CKRecord], deleting recordIDs: [CKRecord.ID] = [], in db: CKDatabase) async -> Bool {
         guard !records.isEmpty || !recordIDs.isEmpty else { return true }
         let batchLimit = 200
@@ -448,53 +473,17 @@ final class CloudKitSync: ObservableObject {
 
         while saveOffset < records.count || deleteOffset < recordIDs.count {
             let deletesInBatch = min(batchLimit, recordIDs.count - deleteOffset)
-            let savesInBatch = min(
-                batchLimit - deletesInBatch,
-                records.count - saveOffset
-            )
+            let savesInBatch = min(batchLimit - deletesInBatch, records.count - saveOffset)
             let saves = Array(records[saveOffset..<(saveOffset + savesInBatch)])
             let deletes = Array(recordIDs[deleteOffset..<(deleteOffset + deletesInBatch)])
-            var failures: [String] = []
+            let failures: [String]
             do {
-                let results = try await db.modifyRecords(
-                    saving: saves,
-                    deleting: deletes,
-                    savePolicy: .changedKeys,
-                    atomically: false
-                )
-                let batchFailures = recordFailureDetails(
-                    saving: saves,
-                    deleting: deletes,
-                    saveResults: results.saveResults,
-                    deleteResults: results.deleteResults
-                )
-                if batchFailures.contains(where: Self.containsAtomicFailure) {
-                    failures = await retryRecordsIndividually(
-                        saving: saves,
-                        deleting: deletes,
-                        savePolicy: .changedKeys,
-                        in: db
-                    )
-                } else {
-                    failures = batchFailures
-                }
+                failures = try await modify(saving: saves, deleting: deletes, savePolicy: .changedKeys, in: db)
             } catch {
-                if Self.isAtomicCloudKitFailure(error) {
-                    logger.error(
-                        "☁️ Atomic batch failure; retrying \(saves.count) saves and \(deletes.count) deletes individually"
-                    )
-                    failures = await retryRecordsIndividually(
-                        saving: saves,
-                        deleting: deletes,
-                        savePolicy: .changedKeys,
-                        in: db
-                    )
-                } else {
-                    let details = cloudKitErrorDetails(error)
-                    logger.error("☁️ Push failed: \(details)")
-                    syncError = details
-                    return false
-                }
+                let details = cloudKitErrorDetails(error)
+                logger.error("☁️ Push failed: \(details)")
+                syncError = details
+                return false
             }
             guard failures.isEmpty else {
                 let detail = "CloudKit task sync failed: \(failures.joined(separator: " | "))"
@@ -514,57 +503,21 @@ final class CloudKitSync: ObservableObject {
         return true
     }
 
+    /// One batch that must land in full (the initial share upload), saved
+    /// with every key. Throws `shareCreationFailed` on any failure.
     private func saveRequiredRecords(
         _ records: [CKRecord],
         deleting recordIDs: [CKRecord.ID] = [],
         in db: CKDatabase
     ) async throws {
         guard !records.isEmpty || !recordIDs.isEmpty else { return }
-        var failures: [String] = []
+        let failures: [String]
         do {
-            let results = try await db.modifyRecords(
-                saving: records,
-                deleting: recordIDs,
-                savePolicy: .allKeys,
-                atomically: false
-            )
-            let batchFailures = recordFailureDetails(
-                saving: records,
-                deleting: recordIDs,
-                saveResults: results.saveResults,
-                deleteResults: results.deleteResults
-            )
-            if batchFailures.contains(where: Self.containsAtomicFailure) {
-                logger.error(
-                    "☁️ Atomic initial-upload failure; retrying \(records.count) saves and \(recordIDs.count) deletes individually"
-                )
-                failures = await retryRecordsIndividually(
-                    saving: records,
-                    deleting: recordIDs,
-                    savePolicy: .allKeys,
-                    in: db
-                )
-            } else {
-                failures = batchFailures
-            }
+            failures = try await modify(saving: records, deleting: recordIDs, savePolicy: .allKeys, in: db)
         } catch {
-            if Self.isAtomicCloudKitFailure(error) {
-                logger.error(
-                    "☁️ Atomic initial-upload failure; retrying \(records.count) saves and \(recordIDs.count) deletes individually"
-                )
-                failures = await retryRecordsIndividually(
-                    saving: records,
-                    deleting: recordIDs,
-                    savePolicy: .allKeys,
-                    in: db
-                )
-            } else {
-                let details = cloudKitErrorDetails(error)
-                syncError = details
-                throw CloudKitSyncError.shareCreationFailed(
-                    detail: "initial household upload failed: \(details)"
-                )
-            }
+            let details = cloudKitErrorDetails(error)
+            syncError = details
+            throw CloudKitSyncError.shareCreationFailed(detail: "initial household upload failed: \(details)")
         }
         guard failures.isEmpty else {
             let detail = "initial household upload failed: \(failures.joined(separator: " | "))"
@@ -752,30 +705,13 @@ final class CloudKitSync: ObservableObject {
         var cursor: CKQueryOperation.Cursor? = nil
 
         repeat {
-            let op: CKQueryOperation = cursor.map(CKQueryOperation.init) ?? CKQueryOperation(query: query)
-            op.zoneID = zoneID
-            op.resultsLimit = CKQueryOperation.maximumResults
-            let (records, nextCursor) = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<([CKRecord], CKQueryOperation.Cursor?), Error>) in
-                var batch: [CKRecord] = []
-                var recordFailure: Error?
-                op.recordMatchedBlock = { _, result in
-                    switch result {
-                    case .success(let record): batch.append(record)
-                    case .failure(let error): recordFailure = recordFailure ?? error
-                    }
-                }
-                op.queryResultBlock = { result in
-                    switch result {
-                    case .success(let c):
-                        if let recordFailure { cont.resume(throwing: recordFailure) }
-                        else { cont.resume(returning: (batch, c)) }
-                    case .failure(let e): cont.resume(throwing: e)
-                    }
-                }
-                db.add(op)
+            let page = if let cursor {
+                try await db.records(continuingMatchFrom: cursor, resultsLimit: CKQueryOperation.maximumResults)
+            } else {
+                try await db.records(matching: query, inZoneWith: zoneID, resultsLimit: CKQueryOperation.maximumResults)
             }
-            results.append(contentsOf: records)
-            cursor = nextCursor
+            results += try page.matchResults.map { try $0.1.get() }
+            cursor = page.queryCursor
         } while cursor != nil
 
         return results
@@ -1070,7 +1006,6 @@ struct CloudKitPayload {
 enum CloudKitSyncError: Error, LocalizedError {
     case shareCreationFailed(underlying: Error? = nil, detail: String? = nil)
     case householdCleanupFailed(underlying: Error)
-    case zoneNotFound
     case iCloudUnavailable(status: String)
     case invalidShareURL
     case invalidShareContainer
@@ -1083,8 +1018,6 @@ enum CloudKitSyncError: Error, LocalizedError {
             return "Share creation failed (no detail)"
         case .householdCleanupFailed(let underlying):
             return "Household cleanup failed: \(underlying.localizedDescription)"
-        case .zoneNotFound:
-            return "CloudKit zone not found"
         case .iCloudUnavailable(let status):
             return "iCloud not available (status: \(status))"
         case .invalidShareURL:
@@ -1103,104 +1036,6 @@ enum CloudKitSyncError: Error, LocalizedError {
             underlying as? CKError
         default:
             nil
-        }
-    }
-}
-
-// MARK: - CKDatabase convenience
-
-private extension CKDatabase {
-    func allRecordZones() async throws -> [CKRecordZone] {
-        try await withCheckedThrowingContinuation { cont in
-            let op = CKFetchRecordZonesOperation.fetchAllRecordZonesOperation()
-            var zones: [CKRecordZone] = []
-            op.perRecordZoneResultBlock = { _, result in
-                if case .success(let z) = result { zones.append(z) }
-            }
-            op.fetchRecordZonesResultBlock = { result in
-                switch result {
-                case .success: cont.resume(returning: zones)
-                case .failure(let e): cont.resume(throwing: e)
-                }
-            }
-            self.add(op)
-        }
-    }
-
-    func save(_ zone: CKRecordZone) async throws -> CKRecordZone {
-        try await withCheckedThrowingContinuation { cont in
-            let op = CKModifyRecordZonesOperation(recordZonesToSave: [zone], recordZoneIDsToDelete: nil)
-            op.modifyRecordZonesResultBlock = { result in
-                switch result {
-                case .success: cont.resume(returning: zone)
-                case .failure(let e): cont.resume(throwing: e)
-                }
-            }
-            self.add(op)
-        }
-    }
-
-    func deleteZone(withID zoneID: CKRecordZone.ID) async throws {
-        try await withCheckedThrowingContinuation { cont in
-            let op = CKModifyRecordZonesOperation(recordZonesToSave: nil, recordZoneIDsToDelete: [zoneID])
-            op.modifyRecordZonesResultBlock = { result in
-                switch result {
-                case .success:
-                    cont.resume(returning: ())
-                case .failure(let error):
-                    cont.resume(throwing: error)
-                }
-            }
-            self.add(op)
-        }
-    }
-
-    func record(for id: CKRecord.ID) async throws -> CKRecord {
-        try await withCheckedThrowingContinuation { cont in
-            self.fetch(withRecordID: id) { record, error in
-                if let record { cont.resume(returning: record) }
-                else { cont.resume(throwing: error ?? CloudKitSyncError.zoneNotFound) }
-            }
-        }
-    }
-
-    func fetchAllSubscriptions() async throws -> [CKSubscription] {
-        try await withCheckedThrowingContinuation { cont in
-            self.fetchAllSubscriptions { subs, error in
-                if let subs { cont.resume(returning: subs) }
-                else { cont.resume(throwing: error ?? CloudKitSyncError.zoneNotFound) }
-            }
-        }
-    }
-
-    func saveSubscription(_ sub: CKSubscription) async throws -> CKSubscription {
-        try await withCheckedThrowingContinuation { cont in
-            self.save(sub) { saved, error in
-                if let saved { cont.resume(returning: saved) }
-                else { cont.resume(throwing: error ?? CloudKitSyncError.zoneNotFound) }
-            }
-        }
-    }
-
-    func modifyRecords(saving: [CKRecord], deleting: [CKRecord.ID]) async throws -> ([CKRecord], [CKRecord.ID]) {
-        try await withCheckedThrowingContinuation { cont in
-            let op = CKModifyRecordsOperation(recordsToSave: saving, recordIDsToDelete: deleting)
-            op.savePolicy = .changedKeys
-            var saved: [CKRecord] = []
-            op.perRecordSaveBlock = { recordID, result in
-                switch result {
-                case .success(let r): saved.append(r)
-                case .failure(let e):
-                    logger.error("☁️ per-record save failed for \(recordID.recordName, privacy: .private): \(e.localizedDescription, privacy: .private)")
-                }
-            }
-            op.modifyRecordsResultBlock = { result in
-                switch result {
-                case .success: cont.resume(returning: (saved, []))
-                case .failure(let e): cont.resume(throwing: e)
-                }
-            }
-            self.add(op)
         }
     }
 }

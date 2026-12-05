@@ -2334,10 +2334,6 @@ final class DataStore {
         let removedBootstrap: Household?
     }
 
-    func registerJoinedHousehold(from metadata: CKShare.Metadata) async throws {
-        try await registerJoinedHousehold(from: metadata, commit: .preserveHouseholds)
-    }
-
     private func registerJoinedHousehold(
         from metadata: CKShare.Metadata,
         commit: JoinedHouseholdCommit,
