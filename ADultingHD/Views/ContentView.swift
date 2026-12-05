@@ -166,33 +166,42 @@ extension MacContentView.SidebarTab {
 
 #if os(iOS)
 struct IOSContentView: View {
+    private enum Tab { case home, tasks, schedule, leaderboard, profile }
+
     @Environment(DataStore.self) private var dataStore
+    /// Bound so re-keying the stacks below keeps the player on their tab.
+    @State private var selectedTab = Tab.home
 
     var body: some View {
         // Each stack is keyed on the active household: switching households
         // pops every tab to its root and dismisses sheets presented from it,
         // so no screen keeps showing the previous household's data.
         let household = dataStore.activeHouseholdId
-        TabView {
+        TabView(selection: $selectedTab) {
             NavigationStack { DashboardView() }
                 .id(household)
                 .tabItem { Label("Home", systemImage: "house.fill") }
+                .tag(Tab.home)
 
             NavigationStack { TaskListView() }
                 .id(household)
                 .tabItem { Label("Tasks", systemImage: "checklist") }
+                .tag(Tab.tasks)
 
             NavigationStack { ScheduleView() }
                 .id(household)
                 .tabItem { Label("Schedule", systemImage: "calendar") }
+                .tag(Tab.schedule)
 
             NavigationStack { LeaderboardView() }
                 .id(household)
                 .tabItem { Label("Leaderboard", systemImage: "trophy.fill") }
+                .tag(Tab.leaderboard)
 
             NavigationStack { ProfileView() }
                 .id(household)
                 .tabItem { Label("Profile", systemImage: "person.crop.circle.fill") }
+                .tag(Tab.profile)
         }
         .tint(Theme.hearthGold)
         .toolbarBackground(Theme.adventureBlue, for: .tabBar)

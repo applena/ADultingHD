@@ -301,6 +301,7 @@ struct DashboardView: View {
                     .background(Theme.hearthGold, in: Capsule())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("dashboard-add-task")
         }
     }
 

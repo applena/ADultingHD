@@ -97,6 +97,7 @@ struct LeaderboardView: View {
                     Text("No shared tasks completed in this period yet. Every contribution counts.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("leaderboard-empty")
                 }
                 ForEach(entries) { entry in
                     let member = entry.profile

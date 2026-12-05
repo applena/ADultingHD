@@ -17,21 +17,21 @@ final class HouseholdInvitationUITests: XCTestCase {
     func testExistingUserCanChooseAndDeclineInvitation() {
         launch()
         XCTAssertEqual(app.staticTexts["household-invitation-name"].label, "Maple Home")
-        XCTAssertTrue(app.staticTexts["Alex invited you to share this household."].exists)
+        XCTAssertTrue(app.staticTexts["household-invitation-inviter"].label.hasPrefix("Alex "))
         let add = app.buttons["household-invitation-add"]
         let merge = app.buttons["household-invitation-merge"]
         XCTAssertEqual(add.value as? String, "Selected")
-        capture("Invitation_Light_Overview")
-        reveal(merge)
+        capture(app, "Invitation_Light_Overview")
+        XCTAssertTrue(app.reveal(merge))
         merge.tap()
         XCTAssertEqual(merge.value as? String, "Selected")
-        XCTAssertTrue(app.descendants(matching: .any)["household-invitation-merge-source"].exists)
-        reveal(add)
+        XCTAssertTrue(app.element("household-invitation-merge-source").exists)
+        XCTAssertTrue(app.reveal(add))
         add.tap()
         XCTAssertEqual(add.value as? String, "Selected")
-        XCTAssertFalse(app.descendants(matching: .any)["household-invitation-merge-source"].exists)
+        XCTAssertFalse(app.element("household-invitation-merge-source").exists)
         let decline = app.buttons["household-invitation-decline"]
-        reveal(decline)
+        XCTAssertTrue(app.reveal(decline))
         decline.tap()
         assertActiveHousehold("Demo House")
         XCTAssertFalse(invitationPage.exists)
@@ -42,13 +42,12 @@ final class HouseholdInvitationUITests: XCTestCase {
             launch()
             if mergeChores {
                 let merge = app.buttons["household-invitation-merge"]
-                reveal(merge)
+                XCTAssertTrue(app.reveal(merge))
                 merge.tap()
                 XCTAssertEqual(merge.value as? String, "Selected")
-                let source = app.descendants(matching: .any)
-                    .matching(identifier: "household-invitation-merge-source").firstMatch
-                reveal(source)
-                capture("Invitation_Light_Merge")
+                let source = app.element("household-invitation-merge-source")
+                XCTAssertTrue(app.reveal(source))
+                capture(app, "Invitation_Light_Merge")
             }
             accept()
             assertActiveHousehold("Maple Home")
@@ -65,19 +64,17 @@ final class HouseholdInvitationUITests: XCTestCase {
         let bringChores = app.buttons["household-merge-chores"]
         XCTAssertTrue(bringChores.waitForExistence(timeout: 3))
         bringChores.tap()
-        let picker = app.descendants(matching: .any)
-            .matching(identifier: "household-chore-source").firstMatch
+        let picker = app.element("household-chore-source")
         XCTAssertTrue(picker.waitForExistence(timeout: 3))
         picker.tap()
         app.buttons["Demo House"].tap()
-        capture("Household_Merge_After_Joining")
+        capture(app, "Household_Merge_After_Joining")
         let merge = app.buttons["household-merge-submit"]
         XCTAssertTrue(merge.isEnabled)
         merge.tap()
-        let success = app.descendants(matching: .any)
-            .matching(identifier: "household-merge-success").firstMatch
+        let success = app.element("household-merge-success")
         XCTAssertTrue(success.waitForExistence(timeout: 8))
-        capture("Household_Merge_Complete")
+        capture(app, "Household_Merge_Complete")
         app.buttons["Done"].tap()
         assertActiveHousehold("Maple Home")
         assertOriginalHouseholdRemains()
@@ -86,14 +83,14 @@ final class HouseholdInvitationUITests: XCTestCase {
     func testFailedJoinKeepsInvitationAndCanRetry() {
         launch(extraArguments: ["-household-invitation-fail-once"])
         accept()
-        let error = app.descendants(matching: .any).matching(identifier: "household-invitation-error").firstMatch
+        let error = app.element("household-invitation-error")
         XCTAssertTrue(error.waitForExistence(timeout: 5))
         XCTAssertTrue(invitationPage.exists)
         XCTAssertTrue(app.staticTexts["household-invitation-name"].exists)
-        reveal(error)
-        capture("Invitation_Retry")
+        XCTAssertTrue(app.reveal(error))
+        capture(app, "Invitation_Retry")
         let retry = app.buttons["household-invitation-accept"]
-        reveal(retry)
+        XCTAssertTrue(app.reveal(retry))
         XCTAssertEqual(retry.label, "Try again")
         retry.tap()
         assertActiveHousehold("Maple Home")
@@ -101,32 +98,31 @@ final class HouseholdInvitationUITests: XCTestCase {
 
     func testDarkAccessibilityMergeRemainsReachableAndJoins() {
         launch(extraArguments: ["-household-invitation-dark", "-household-invitation-accessibility"])
-        capture("Invitation_Dark_Accessibility_Overview")
+        capture(app, "Invitation_Dark_Accessibility_Overview")
 
         let merge = app.buttons["household-invitation-merge"]
-        reveal(merge)
+        XCTAssertTrue(app.reveal(merge))
         merge.tap()
         XCTAssertEqual(merge.value as? String, "Selected")
-        let source = app.descendants(matching: .any)
-            .matching(identifier: "household-invitation-merge-source").firstMatch
-        reveal(source)
+        let source = app.element("household-invitation-merge-source")
+        XCTAssertTrue(app.reveal(source))
         let window = app.windows.firstMatch.frame
         XCTAssertGreaterThanOrEqual(source.frame.minX, window.minX)
         XCTAssertLessThanOrEqual(source.frame.maxX, window.maxX)
 
         let join = app.buttons["household-invitation-accept"]
-        reveal(join)
+        XCTAssertTrue(app.reveal(join))
         XCTAssertTrue(join.isEnabled)
         XCTAssertEqual(join.label, "Join and merge chores")
         XCTAssertGreaterThanOrEqual(join.frame.minX, window.minX)
         XCTAssertLessThanOrEqual(join.frame.maxX, window.maxX)
-        capture("Invitation_Dark_Accessibility_Merge")
+        capture(app, "Invitation_Dark_Accessibility_Merge")
         join.tap()
         assertActiveHousehold("Maple Home")
     }
 
     private var invitationPage: XCUIElement {
-        app.descendants(matching: .any).matching(identifier: "household-invitation-page").firstMatch
+        app.element("household-invitation-page")
     }
 
     private func launch(extraArguments: [String] = []) {
@@ -137,7 +133,7 @@ final class HouseholdInvitationUITests: XCTestCase {
 
     private func accept() {
         let button = app.buttons["household-invitation-accept"]
-        reveal(button)
+        XCTAssertTrue(app.reveal(button))
         XCTAssertTrue(button.isEnabled)
         button.tap()
     }
@@ -155,25 +151,5 @@ final class HouseholdInvitationUITests: XCTestCase {
         app.buttons["household-switcher"].tap()
         XCTAssertTrue(app.buttons["Demo House"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["Maple Home"].exists)
-    }
-
-    private func reveal(_ element: XCUIElement) {
-        XCTAssertTrue(element.waitForExistence(timeout: 3))
-        let scroll = app.scrollViews.firstMatch
-        for _ in 0..<12 where !element.isHittable {
-            if element.frame.minY < app.windows.firstMatch.frame.minY + 80 {
-                scroll.swipeDown()
-            } else {
-                scroll.swipeUp()
-            }
-        }
-        XCTAssertTrue(element.isHittable, "\(element.identifier) must remain reachable by scrolling")
-    }
-
-    private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 }

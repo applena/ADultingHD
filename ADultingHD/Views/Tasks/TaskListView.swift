@@ -101,6 +101,7 @@ struct TaskListView: View {
                     TextField(searchPrompt, text: $searchText)
                         .textFieldStyle(.plain)
                         .accessibilityLabel(searchPrompt)
+                        .accessibilityIdentifier("tasks-search-field")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)

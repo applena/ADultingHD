@@ -329,12 +329,13 @@ final class DataStore {
 
     private func loadSerializedWorkspace() async {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-demo") {
-            let demo = DemoData.generate()
-            let demoHousehold = Household.newLocal(name: "Demo House", members: demo.householdProfiles)
+        if LaunchArgument.demo {
+            // `-onboarding` walks setup from a first launch's empty workspace.
+            let demo = LaunchArgument.onboarding
+                ? DemoData.firstLaunch() : DemoData.generate()
             householdIndex = HouseholdIndex(
-                households: [demoHousehold],
-                activeHouseholdId: demoHousehold.id,
+                households: [demo.household],
+                activeHouseholdId: demo.household.id,
                 schemaVersion: HouseholdIndex.currentSchemaVersion
             )
             tasks = demo.tasks

@@ -8,17 +8,24 @@ enum DemoData {
         let profile: UserProfile
         let completions: [TaskCompletion]
         let supplyStock: [String: SupplyStock]
-        let householdProfiles: [UserProfile]
+        let household: Household
     }
 
     static func generate() -> Bundle {
         let tasks = makeTasks()
-        let completions = makeCompletions(for: tasks)
         let profile = makeProfile()
-        let stock = makeSupplyStock()
-        let household = makeHousehold(main: profile)
+        let household = Household.newLocal(name: "Demo House", members: makeMembers(main: profile))
+        let completions = makeCompletions(for: tasks, in: household)
         return Bundle(tasks: tasks, profile: profile, completions: completions,
-                      supplyStock: stock, householdProfiles: household)
+                      supplyStock: makeSupplyStock(), household: household)
+    }
+
+    /// A fresh install: one empty player in an untouched home, so onboarding
+    /// runs instead of being skipped for a returning user.
+    static func firstLaunch() -> Bundle {
+        let profile = UserProfile()
+        let household = Household.newLocal(name: Household.defaultName, members: [profile], isOnboardingBootstrap: true)
+        return Bundle(tasks: [], profile: profile, completions: [], supplyStock: [:], household: household)
     }
 
     // MARK: - Tasks
@@ -81,7 +88,8 @@ enum DemoData {
 
     // MARK: - Completions
 
-    private static func makeCompletions(for tasks: [HouseholdTask]) -> [TaskCompletion] {
+    /// Spread across the members so the leaderboard and activity feed fill in.
+    private static func makeCompletions(for tasks: [HouseholdTask], in household: Household) -> [TaskCompletion] {
         let calendar = Calendar.current
         let now = Date()
         var completions: [TaskCompletion] = []
@@ -115,7 +123,9 @@ enum DemoData {
                 completions.append(TaskCompletion(
                     id: UUID(), taskId: task.id, taskName: task.name,
                     completedAt: completedAt, xpEarned: xpEarned, streakBonus: streakBonus,
-                    notes: nil
+                    notes: nil,
+                    profileId: household.members[(dayOffset + i) % household.members.count].id,
+                    householdId: household.id
                 ))
             }
         }
@@ -130,8 +140,6 @@ enum DemoData {
         p.name = "Player 1"
         p.totalXP = 4200
         p.coins = 2550
-        p.currentStreak = 14
-        p.longestStreak = 14
         p.lastActiveDate = Date()
         p.totalTasksCompleted = 73
         p.joinDate = Calendar.current.date(byAdding: .day, value: -45, to: Date())!
@@ -172,7 +180,7 @@ enum DemoData {
 
     // MARK: - Household
 
-    private static func makeHousehold(main: UserProfile) -> [UserProfile] {
+    private static func makeMembers(main: UserProfile) -> [UserProfile] {
         var sarah = UserProfile()
         sarah.name = "Sarah"
         sarah.totalXP = 3200

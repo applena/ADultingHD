@@ -19,6 +19,18 @@ struct ADultingHDApp: App {
     @StateObject private var incomingShareInbox = IncomingShareInbox.shared
     @Environment(\.scenePhase) private var scenePhase
 
+    #if DEBUG
+    /// Launch-argument state is applied before any view reads `@AppStorage`:
+    /// clearing a key from `.task` doesn't refresh a view that already read it.
+    init() {
+        if LaunchArgument.onboarding {
+            PrefKey.clearOnboardingState(.standard)
+        } else if LaunchArgument.demo {
+            UserDefaults.standard.set(true, forKey: PrefKey.hasCompletedOnboarding)
+        }
+    }
+    #endif
+
     private var runsInvitationPreview: Bool {
         #if DEBUG
         HouseholdInvitationPreview.isEnabled
@@ -38,12 +50,8 @@ struct ADultingHDApp: App {
                 .environment(storeManager)
                 .task {
                     #if DEBUG
-                    if ProcessInfo.processInfo.arguments.contains("-demo") {
-                        UserDefaults.standard.set(true, forKey: PrefKey.hasCompletedOnboarding)
+                    if LaunchArgument.demo {
                         storeManager.enableDemoMode()
-                    }
-                    if ProcessInfo.processInfo.arguments.contains("-onboarding") {
-                        PrefKey.clearOnboardingState(UserDefaults.standard)
                     }
                     #endif
                     // Entitlement first: it is local, while the steps below
