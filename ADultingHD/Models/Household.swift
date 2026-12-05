@@ -42,6 +42,27 @@ struct Household: Identifiable, Codable {
     /// replaces it instead of keeping a stray household. A manual rename
     /// clears it.
     var isOnboardingBootstrap = false
+    /// Members who left the share or were removed. They drop out of assignee
+    /// pickers and current leaderboards; their history stays.
+    var formerMemberIDs: Set<UUID> = []
+
+    /// Members still in the household.
+    var currentMembers: [UserProfile] {
+        members.filter { !formerMemberIDs.contains($0.id) }
+    }
+
+    /// Turns a joined household this user lost access to into a private one
+    /// they own, keeping its tasks and history. It gets a zone of its own,
+    /// so sharing it later starts fresh.
+    mutating func detachFromCloud() {
+        ownership = .owned
+        shareRecordName = nil
+        zoneName = ZoneName.uniqueHousehold(for: id)
+        // Tasks kept private through the shared zone stay private here.
+        personalTaskIDs.formUnion(allPrivateTaskIDs)
+        cloudPersonalTaskIDs = []
+        pendingPersonalTaskReleases = []
+    }
 
     var ownerIsCurrentUser: Bool {
         if case .owned = ownership { return true }
@@ -162,7 +183,7 @@ struct Household: Identifiable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, createdAt, members, shareRecordName, ownership, zoneName, personalTaskIDs, cloudPersonalTaskIDs, pendingPersonalTaskReleases
-        case isOnboardingBootstrap
+        case isOnboardingBootstrap, formerMemberIDs
         // Schema-v3 compatibility. `ownership` is authoritative; these
         // shadow fields are dual-written so older synced clients still load.
         case ownerIsCurrentUser, ownerUserRecordName, inviterName
@@ -182,6 +203,7 @@ struct Household: Identifiable, Codable {
         // Older files: the untouched bootstrap was recognized by its name.
         isOnboardingBootstrap = try container.decodeIfPresent(Bool.self, forKey: .isOnboardingBootstrap)
             ?? (name == Household.defaultName)
+        formerMemberIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .formerMemberIDs) ?? []
 
         let legacyOwnerIsCurrentUser = try container.decodeIfPresent(Bool.self, forKey: .ownerIsCurrentUser) ?? true
         let legacyOwnerUserRecordName = try container.decodeIfPresent(String.self, forKey: .ownerUserRecordName)
@@ -211,6 +233,7 @@ struct Household: Identifiable, Codable {
         try container.encode(cloudPersonalTaskIDs, forKey: .cloudPersonalTaskIDs)
         try container.encode(pendingPersonalTaskReleases, forKey: .pendingPersonalTaskReleases)
         if isOnboardingBootstrap { try container.encode(true, forKey: .isOnboardingBootstrap) }
+        if !formerMemberIDs.isEmpty { try container.encode(formerMemberIDs, forKey: .formerMemberIDs) }
         // Dual-write schema-v3 ownership keys while household indexes sync
         // through iCloud to devices that may still run an older app build.
         switch ownership {

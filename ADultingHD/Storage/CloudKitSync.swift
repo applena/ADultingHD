@@ -741,10 +741,6 @@ final class CloudKitSync {
 
     // MARK: - Pull (CloudKit → local)
 
-    func pullAll(for household: Household) async -> CloudKitPayload? {
-        try? await pullAllRequired(for: household)
-    }
-
     func pullAllRequired(for household: Household) async throws -> CloudKitPayload {
         guard isAvailable else {
             throw CloudKitSyncError.iCloudUnavailable(status: syncError ?? "unknown")
@@ -761,7 +757,15 @@ final class CloudKitSync {
                     guard (task["isPersonal"] as? Int ?? 0) == 1 else { return nil }
                     return UUID(uuidString: task.recordID.recordName)
                 })
-            let decodedProfiles = p.compactMap { UserProfile(from: $0) }
+            let profilePairs = p.compactMap { record in
+                UserProfile(from: record).map { (profile: $0, creator: record.creatorUserRecordID?.recordName) }
+            }
+            let decodedProfiles = profilePairs.map(\.profile)
+            let formerMemberIDs = zone[CKRecord.SystemType.share]?.lazy.compactMap { $0 as? CKShare }.first
+                .flatMap { Self.acceptedUserRecordNames(of: $0, household: household) }
+                .map { accepted in
+                    Self.formerMemberIDs(profiles: profilePairs.map { ($0.profile.id, $0.creator) }, acceptedUserRecordNames: accepted)
+                }
             let inviterName = household.ownerUserRecordName.flatMap { ownerRecordName in
                 p.lazy
                     .filter { $0.creatorUserRecordID?.recordName == ownerRecordName }
@@ -775,6 +779,7 @@ final class CloudKitSync {
                 inviterName: inviterName,
                 personalTaskIDs: personalTaskIDs,
                 recordIDs: Set((t + c).compactMap { UUID(uuidString: $0.recordID.recordName) }),
+                formerMemberIDs: formerMemberIDs,
                 supplyStock: Dictionary(s.compactMap(SupplyStockRecord.decode), uniquingKeysWith: { _, last in last })
             )
             logger.info("☁️ Pulled \(payload.tasks.count) tasks, \(payload.completions.count) completions, \(payload.profiles.count) profiles, \(payload.personalTaskIDs.count) personal task markers and \(payload.supplyStock.count) supply levels from \(household.zoneName, privacy: .private)")
@@ -784,6 +789,41 @@ final class CloudKitSync {
             syncError = error.localizedDescription
             throw error
         }
+    }
+
+    /// Members whose profile was written by someone no longer in the share.
+    /// A profile with no known creator is never treated as former.
+    nonisolated static func formerMemberIDs(
+        profiles: [(id: UUID, creator: String?)], acceptedUserRecordNames: Set<String>
+    ) -> Set<UUID> {
+        Set(profiles.compactMap { profile in
+            guard let creator = profile.creator, !acceptedUserRecordNames.contains(creator) else { return nil }
+            return profile.id
+        })
+    }
+
+    /// Who has accepted `share`, by user record name, including the owner and
+    /// this device's user. Nil when an accepted participant's identity isn't
+    /// known, since their profiles can't be told apart from former members'.
+    private static func acceptedUserRecordNames(of share: CKShare, household: Household) -> Set<String>? {
+        var names: Set<String> = [CKCurrentUserDefaultName]
+        if let owner = household.ownerUserRecordName { names.insert(owner) }
+        for participant in share.participants where participant.acceptanceStatus == .accepted {
+            guard let name = participant.userIdentity.userRecordID?.recordName else { return nil }
+            names.insert(name)
+        }
+        return names
+    }
+
+    /// Whether `error` means this device can no longer reach a joined
+    /// household's zone: the owner stopped sharing, deleted it, or removed
+    /// this user.
+    nonisolated static func meansAccessLost(_ error: Error) -> Bool {
+        guard let error = error as? CKError else { return false }
+        if error.code == .partialFailure {
+            return error.partialErrorsByItemID?.values.contains(where: meansAccessLost) ?? false
+        }
+        return [.zoneNotFound, .userDeletedZone, .unknownItem, .permissionFailure].contains(error.code)
     }
 
     /// Every record in `household`'s zone: the cached copy, brought up to
@@ -810,7 +850,7 @@ final class CloudKitSync {
             } catch {
                 // A zone that is gone (deleted, or access removed) leaves
                 // nothing worth keeping.
-                if isMissingCloudKitObject(error) { zoneCache.remove(key) }
+                if Self.meansAccessLost(error) { zoneCache.remove(key) }
                 throw error
             }
             zone.apply(page)
@@ -1064,6 +1104,12 @@ final class CloudKitSync {
 
     // MARK: - Helpers
 
+    /// Drops the cached copy of `household`'s zone, for a household that
+    /// stops being backed by it.
+    func forgetZoneCache(for household: Household) {
+        zoneCache.remove(zoneKey(for: household))
+    }
+
     private func zoneKey(for household: Household) -> String {
         let zoneID = zoneID(for: household)
         return "\(zoneID.ownerName)|\(zoneID.zoneName)"
@@ -1134,6 +1180,8 @@ struct CloudKitPayload {
     /// a complete fetch. A record this device saw before that is missing
     /// here was deleted. Nil when the payload isn't a full zone fetch.
     var recordIDs: Set<UUID>? = nil
+    /// Members who left the share, or nil when the zone's share wasn't seen.
+    var formerMemberIDs: Set<UUID>? = nil
     /// Shared supply levels, by supply name.
     var supplyStock: [String: SupplyStock] = [:]
 }

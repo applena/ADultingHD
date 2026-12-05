@@ -222,6 +222,17 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   and is removed locally. `CloudSyncState` is per device and stored only
   locally (`households/<id>/cloud_state.json`), never in the synced index. Older builds still re-upload what they hold,
   so every member needs a build with this change for deletes to stick.
+- **Members.** The zone cache keeps the household's `CKShare`. A member
+  whose `MemberProfile` was written by someone no longer accepted in the share
+  is a former member (`Household.formerMemberIDs`). Former members leave the
+  assignee pickers and weekly leaderboards, keep their history and all-time
+  rank, and the owner's device unassigns their chores. If any accepted
+  participant's identity is unknown, membership is left unchanged.
+- **Lost access.** When a joined household's zone is gone or refuses this
+  user (`zoneNotFound`, `userDeletedZone`, `unknownItem`, `permissionFailure`),
+  `CloudSyncProblemRow` says so and offers "Keep a private copy"
+  (`Household.detachFromCloud`: owned, new zone, private tasks kept) or
+  "Remove".
 - **Status.** `DataStore.cloudSyncProblem` explains when a shared home isn't
   syncing (iCloud unavailable, failed push or pull); `CloudSyncProblemRow`
   shows it with Retry.

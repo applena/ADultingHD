@@ -1,30 +1,74 @@
 import SwiftUI
 
-/// Says when a shared household isn't syncing, with a retry. Shows nothing
-/// while sync is healthy.
+/// Says when a shared household isn't syncing, with a retry, or, when this
+/// user lost access to it, a way to keep a private copy or remove it. Shows
+/// nothing while sync is healthy.
 struct CloudSyncProblemRow: View {
     @Environment(DataStore.self) private var dataStore
-    @State private var isRetrying = false
+    @State private var isWorking = false
+    @State private var confirmRemove = false
+    @State private var removeError: String?
 
     var body: some View {
-        if let problem = dataStore.cloudSyncProblem {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "exclamationmark.icloud")
-                    .foregroundStyle(Theme.warningRed)
-                    .accessibilityHidden(true)
-                Text(problem.message)
-                    .font(.subheadline)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Button(isRetrying ? "Retrying…" : "Retry") {
-                    isRetrying = true
-                    Task {
-                        _ = await dataStore.syncNow()
-                        isRetrying = false
+        if let message = dataStore.activeSyncProblemMessage {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.icloud")
+                        .foregroundStyle(Theme.warningRed)
+                        .accessibilityHidden(true)
+                    Text(message)
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if !dataStore.activeHouseholdLostAccess {
+                        Button(isWorking ? "Retrying…" : "Retry") {
+                            run { _ = await dataStore.syncNow() }
+                        }
+                        .disabled(isWorking)
                     }
                 }
-                .disabled(isRetrying)
+                if dataStore.activeHouseholdLostAccess {
+                    HStack {
+                        Button("Keep a private copy") {
+                            let id = dataStore.activeHouseholdId
+                            run { await dataStore.keepPrivateCopy(of: id) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("Remove", role: .destructive) { confirmRemove = true }
+                            .buttonStyle(.bordered)
+                    }
+                    .disabled(isWorking)
+                    if let removeError {
+                        Text(removeError).font(.caption).foregroundStyle(Theme.warningRed)
+                    }
+                }
             }
+            .confirmationDialog(
+                "Remove \(dataStore.activeHousehold.name) from this device?",
+                isPresented: $confirmRemove, titleVisibility: .visible
+            ) {
+                Button("Remove", role: .destructive) {
+                    let id = dataStore.activeHouseholdId
+                    run {
+                        do {
+                            try await dataStore.deleteHousehold(id)
+                        } catch {
+                            removeError = error.localizedDescription
+                        }
+                    }
+                }
+            } message: {
+                Text("Its chores and history are deleted from this device.")
+            }
+        }
+    }
+
+    private func run(_ operation: @escaping @MainActor () async -> Void) {
+        isWorking = true
+        removeError = nil
+        Task {
+            await operation()
+            isWorking = false
         }
     }
 }
