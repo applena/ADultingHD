@@ -22,6 +22,101 @@ enum RewardEngine {
         case repeated
     }
 
+    /// Everything one completion changes.
+    struct Completion {
+        let record: TaskCompletion
+        /// The task with its new `lastCompleted` and any reschedule cleared.
+        let task: HouseholdTask
+        /// The profile after XP, coins, count, streak, and achievements.
+        let profile: UserProfile
+        let newAchievements: [String]
+    }
+
+    /// Completes `task` for `profile` at `now`.
+    /// - Parameters:
+    ///   - profile: the profile with its streak current as of `now`.
+    ///   - tasks: the household's tasks, `task` among them.
+    ///   - householdCompletions: every member's completions in the household.
+    ///   - ownCompletions: this user's earlier completions.
+    static func complete(
+        _ task: HouseholdTask,
+        notes: String?,
+        profile: UserProfile,
+        householdID: UUID,
+        tasks: [HouseholdTask],
+        householdCompletions: [TaskCompletion],
+        ownCompletions: [TaskCompletion],
+        now: Date,
+        calendar: Calendar
+    ) -> Completion {
+        let timing = timing(of: task, at: now, calendar: calendar)
+        let completedTaskWasScheduled = task.nextOccurrence(calendar: calendar) != nil
+        let (xpEarned, streakBonus) = completionXP(for: task, timing: timing, streak: profile.currentStreak)
+
+        var completion = TaskCompletion(
+            id: UUID(),
+            taskId: task.id,
+            taskName: task.name,
+            completedAt: now,
+            xpEarned: xpEarned,
+            streakBonus: streakBonus,
+            notes: notes,
+            // Attribution always follows whoever actually completed the task
+            // on this device, not `task.defaultAssigneeId` — a housemate
+            // finishing someone else's assigned chore is credited to
+            // themselves.
+            profileId: profile.id,
+            householdId: householdID,
+            // Any one-time date or reschedule this completion clears, so undo
+            // can put the task back where it was.
+            oneTimeDueDate: task.scheduledOverrideDate
+        )
+
+        // A completion resolves any manual reschedule — the next occurrence
+        // goes back to being computed from the recurring schedule, anchored
+        // to this completion, like any other task.
+        var completedTask = task
+        completedTask.lastCompleted = now
+        completedTask.scheduledOverrideDate = nil
+        let tasksAfter = tasks.map { $0.id == task.id ? completedTask : $0 }
+
+        // Recorded on the completion itself (not just added to
+        // `profile.totalXP`) so undo reverses exactly this bonus, and so the
+        // same period is never paid twice — see `alreadyAwarded`.
+        let bonuses = periodBonuses(
+            timing: timing,
+            completedTaskWasScheduled: completedTaskWasScheduled,
+            tasks: tasksAfter,
+            householdCompletions: householdCompletions + [completion],
+            ownCompletions: ownCompletions,
+            now: now,
+            calendar: calendar
+        )
+        if bonuses.values.reduce(0, +) > 0 { completion.periodBonuses = bonuses }
+
+        var profile = profile
+        profile.totalXP += completion.totalXP + completion.periodBonusTotal
+        profile.coins += completion.totalXP
+        profile.totalTasksCompleted += 1
+        let ownAfter = ownCompletions + [completion]
+        let streak = Recurrence.computeStreak(from: ownAfter, asOf: now, calendar: calendar)
+        profile.currentStreak = streak.currentStreak
+        profile.longestStreak = streak.longestStreak
+        profile.lastActiveDate = streak.lastActiveDate
+
+        let achievements = newAchievements(
+            profile: profile,
+            ownCompletions: ownAfter,
+            completedTask: task,
+            timing: timing,
+            tasks: tasksAfter,
+            now: now,
+            calendar: calendar
+        )
+        profile.unlockedAchievements.append(contentsOf: achievements)
+        return Completion(record: completion, task: completedTask, profile: profile, newAchievements: achievements)
+    }
+
     /// When this completion happens relative to `task`'s schedule. `task` is
     /// the task as it was before the completion.
     ///

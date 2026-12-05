@@ -166,4 +166,34 @@ final class RewardEngineTests: XCTestCase {
         XCTAssertTrue(Set(allAchievements.map(\.id)).isDisjoint(with: unobtainable))
         XCTAssertEqual(ProFeature.achievements.title, "All \(allAchievements.count) Achievements")
     }
+
+    // MARK: One whole completion
+
+    func testCompletingATaskUpdatesTheTaskProfileAndRecord() {
+        var dishes = task(.daily)
+        dishes.scheduledOverrideDate = date(3, 5)
+        var profile = UserProfile()
+        profile.id = me
+        let household = UUID()
+        let now = date(3, 5)
+
+        let result = RewardEngine.complete(
+            dishes, notes: "quick", profile: profile, householdID: household,
+            tasks: [dishes], householdCompletions: [], ownCompletions: [],
+            now: now, calendar: calendar
+        )
+
+        XCTAssertEqual(result.task.lastCompleted, now)
+        XCTAssertNil(result.task.scheduledOverrideDate, "Completing clears a reschedule")
+        XCTAssertEqual(result.record.oneTimeDueDate, date(3, 5), "…and remembers it for undo")
+        XCTAssertEqual(result.record.householdId, household)
+        XCTAssertEqual(result.record.profileId, me)
+        XCTAssertEqual(result.record.notes, "quick")
+        XCTAssertEqual(result.profile.totalXP, result.record.totalXP + result.record.periodBonusTotal)
+        XCTAssertEqual(result.profile.coins, result.record.totalXP, "Consistency bonuses add XP, not coins")
+        XCTAssertEqual(result.profile.totalTasksCompleted, 1)
+        XCTAssertEqual(result.profile.currentStreak, 1)
+        XCTAssertTrue(result.newAchievements.contains("first_task"))
+        XCTAssertEqual(result.profile.unlockedAchievements, result.newAchievements)
+    }
 }
