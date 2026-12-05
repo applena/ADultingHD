@@ -123,6 +123,19 @@ Apple Distribution signing during export, so CI does not store an Apple signing
 certificate. Running the workflow manually from any other branch is export-only:
 it archives, signs, and verifies both platforms without uploading anything.
 
+## Screenshots
+
+`ScreenshotTests` drives the demo household through each tab. To regenerate
+the App Store screenshots on an iPhone and an iPad simulator, run:
+
+```bash
+./scripts/screenshots.sh
+```
+
+PNGs land in `screenshots/<device>/` (git-ignored), named `01_Dashboard.png`
+and so on. Pick other simulators with `IPHONE="iPhone 17 Pro" IPAD="iPad Air 13-inch (M3)"`.
+macOS screenshots are captured by hand; there is no macOS UI test target.
+
 ## Architecture
 
 - **Models** (`ADultingHD/Models/`): Data types — `HouseholdTask`,
