@@ -65,12 +65,27 @@ struct SmallWidgetView: View {
                     .foregroundStyle(.purple)
             }
 
-            Text("\(entry.dueTasks)")
-                .font(.system(size: 36, weight: .bold, design: .rounded))
-            Text("tasks due")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
 
+            if entry.dueTasks > 0 {
+                Text("\(entry.dueTasks)")
+                    .font(.system(size: 36, weight: .bold, design: .rounded))
+                Text(entry.dueTasks == 1 ? "chore due" : "chores due")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.title)
+                    .foregroundStyle(.green)
+                Text("All caught up")
+                    .font(.caption.bold())
+            }
+
+            if entry.todayCompleted > 0 {
+                Text("\(entry.todayCompleted) done today")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
         .containerBackground(.fill.tertiary, for: .widget)
     }
@@ -91,8 +106,15 @@ struct MediumWidgetView: View {
                         .font(.caption.bold())
                 }
 
-                Text("\(entry.dueTasks) due")
+                Text(entry.dueTasks > 0 ? "\(entry.dueTasks) due" : "All caught up")
                     .font(.title.bold())
+                    .minimumScaleFactor(0.7)
+
+                if entry.todayCompleted > 0 {
+                    Text("\(entry.todayCompleted) done today")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
                 if let next = entry.nextTask {
                     HStack(spacing: 4) {
@@ -122,6 +144,10 @@ struct MediumWidgetView: View {
                 }
                 .frame(width: 50, height: 50)
 
+                Text(entry.levelTitle)
+                    .font(.caption2.bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Text("\(entry.totalXP) XP")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -138,12 +164,10 @@ struct ADultingHDWidget: Widget {
 
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: TaskTimelineProvider()) { entry in
-            if #available(iOS 17.0, macOS 14.0, *) {
-                WidgetEntryView(entry: entry)
-            }
+            WidgetEntryView(entry: entry)
         }
         .configurationDisplayName("ADultingHD")
-        .description("Track your due tasks, streak, and level.")
+        .description("Chores due in your current household, your streak, and your level.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

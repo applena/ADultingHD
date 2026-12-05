@@ -235,6 +235,11 @@ when the container entitlement is missing from the signed profile.
 - iCloud capability enabled with **Include CloudKit support** checked
 - Container `iCloud.net.shadowpuppet.ADultingHD` assigned
 - Push Notifications capability (required for CloudKit silent pushes)
+- App Groups capability with `group.net.shadowpuppet.ADultingHD`
+- A second App ID, **net.shadowpuppet.ADultingHD.widget**, for the iOS
+  widget extension, with App Groups enabled and the same group assigned.
+  Without it, export cannot provision the embedded widget and the iOS
+  upload fails.
 
 ### 2. CloudKit Console
 
@@ -367,6 +372,13 @@ literal because the shared entitlements file carries macOS-only sandbox keys
 and App Store Connect validation rejects the wildcard/dev-only values Apple's
 own provisioning profile grants (see the cheat sheet below). Verification
 always checks against whichever seed was used, so it cannot drift from it.
+
+The iOS app embeds the widget extension (`PlugIns/ADultingHDWidget.appex`).
+`deploy.sh` seeds it with `ADultingHDWidget/ADultingHDWidget.entitlements`
+plus the production signing keys (`WIDGET_ENTITLEMENTS`) before seeding the app, so the app's
+signature seals the seeded extension, and verifies every exported extension
+the same way it verifies the app. An app that embeds an extension without an
+extension plist, or the reverse, aborts before export.
 
 ### Prerequisites
 
