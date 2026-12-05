@@ -250,7 +250,7 @@ struct TaskListView: View {
     // MARK: - All Tasks Catalog
 
     private var existingTaskNames: Set<String> {
-        Set(dataStore.tasks.map { $0.name.lowercased() })
+        Set(dataStore.tasks.map(\.name.nameKey))
     }
 
     private var filteredCatalog: [CatalogTask] {
@@ -324,7 +324,7 @@ struct TaskListView: View {
                     ForEach(tasks) { catalogTask in
                         CatalogRow(
                             catalogTask: catalogTask,
-                            alreadyAdded: existingTaskNames.contains(catalogTask.name.lowercased())
+                            alreadyAdded: existingTaskNames.contains(catalogTask.name.nameKey)
                         )
                     }
                 } header: {
@@ -490,9 +490,7 @@ struct TaskRow: View {
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                             if task.isActive, status.isOverdue {
-                                Text("\(status.daysOverdue)d overdue")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Theme.overdueRed)
+                                OverdueLabel(days: status.daysOverdue)
                             }
                         }
                         if dataStore.hasMultipleAssignees {

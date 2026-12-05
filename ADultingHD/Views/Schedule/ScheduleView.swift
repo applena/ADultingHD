@@ -373,12 +373,7 @@ struct ScheduleView: View {
                 Text(date, format: .dateTime.weekday(.wide).month().day())
                     .font(.headline)
                 if calendar.isDateInToday(date) {
-                    Text("TODAY")
-                        .font(.caption.bold())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Theme.accentFill, in: Capsule())
+                    CapsuleBadge("TODAY", color: Theme.accentFill, font: .caption.bold())
                 }
                 Spacer()
                 Text("\(tasks.count) tasks")
@@ -411,9 +406,7 @@ struct ScheduleView: View {
                         .font(.subheadline)
                     Spacer()
                     if status.isOverdue {
-                        Text("\(status.daysOverdue)d overdue")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Theme.overdueRed)
+                        OverdueLabel(days: status.daysOverdue)
                     } else {
                         Text("\(task.estimatedMinutes)m")
                             .font(.caption)

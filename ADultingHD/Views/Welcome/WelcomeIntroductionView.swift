@@ -441,7 +441,7 @@ struct WelcomeIntroductionView: View {
 
     private func addCustomChore() {
         guard let chore = makeOnboardingCustomTask(named: customChoreName),
-              !customChores.contains(where: { $0.name.caseInsensitiveCompare(chore.name) == .orderedSame }) else { return }
+              !customChores.contains(where: { $0.name.nameKey == chore.name.nameKey }) else { return }
         customChores.append(chore)
         customChoreName = ""
     }

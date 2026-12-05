@@ -909,7 +909,7 @@ final class DataStore {
     }
 
     private static let templateNames = Set(
-        taskCatalog.map { $0.name.lowercased() } + seasonalSuggestions.map { $0.name.lowercased() }
+        taskCatalog.map(\.name.nameKey) + seasonalSuggestions.map(\.name.nameKey)
     )
 
     /// Tasks added from a built-in or seasonal template never count, nor do
@@ -919,7 +919,7 @@ final class DataStore {
         tasks.filter { task in
             if task.templateID != nil { return false }
             if let creator = task.createdBy { return creator == profileID }
-            return inOwnHousehold && !templateNames.contains(task.name.lowercased())
+            return inOwnHousehold && !templateNames.contains(task.name.nameKey)
         }.count
     }
 
@@ -1050,10 +1050,10 @@ final class DataStore {
         recommendedTasks: [CatalogTask],
         customTasks: [HouseholdTask]
     ) async {
-        var names = Set(tasks.map { normalizedName($0.name) })
+        var names = Set(tasks.map { $0.name.nameKey })
         let today = Calendar.current.startOfDay(for: Date())
         let catalogTasks = recommendedTasks.compactMap { catalogTask -> HouseholdTask? in
-            let key = normalizedName(catalogTask.name)
+            let key = catalogTask.name.nameKey
             guard !key.isEmpty, names.insert(key).inserted else { return nil }
             var task = catalogTask.toHouseholdTask()
             // The home screen is the final onboarding destination, so make
@@ -1063,7 +1063,7 @@ final class DataStore {
             return task
         }
         let additionalTasks = customTasks.compactMap { customTask -> HouseholdTask? in
-            let key = normalizedName(customTask.name)
+            let key = customTask.name.nameKey
             guard !key.isEmpty, names.insert(key).inserted else { return nil }
             var task = normalizePersonalAssignment(customTask.withDefaultSchedule())
             task.createdBy = profile.id
@@ -1535,15 +1535,11 @@ final class DataStore {
     }
 
     private func household(_ household: Household, hasMemberNamed candidate: String, excluding profileID: UUID) -> Bool {
-        let normalizedCandidate = normalizedName(candidate)
+        let normalizedCandidate = candidate.nameKey
         guard !normalizedCandidate.isEmpty else { return false }
         return household.members.contains { member in
-            member.id != profileID && normalizedName(member.name) == normalizedCandidate
+            member.id != profileID && member.name.nameKey == normalizedCandidate
         }
-    }
-
-    private func normalizedName(_ name: String) -> String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     func renameHousehold(_ id: UUID, to newName: String) async {
@@ -2491,7 +2487,6 @@ final class DataStore {
         pendingNameClash = nil
         let household = activeHousehold
         guard !household.ownerIsCurrentUser,
-              !normalizedName(profile.name).isEmpty,
               self.household(household, hasMemberNamed: profile.name, excluding: profile.id) else { return }
         let others = household.members.filter { $0.id != profile.id }
         pendingNameClash = NameClash(
@@ -2509,7 +2504,7 @@ final class DataStore {
             let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, let clash = pendingNameClash else { return }
             guard !clash.existingNames.contains(where: {
-                normalizedName($0) == normalizedName(trimmed)
+                $0.nameKey == trimmed.nameKey
             }), !isProfileNameTakenInActiveHousehold(trimmed) else { return }
             profile.name = trimmed
             await saveCurrentWorkspaceWhileSerialized()

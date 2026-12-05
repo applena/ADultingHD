@@ -24,6 +24,13 @@ final class ProTierTests: XCTestCase {
         XCTAssertLessThan(count, StoreManager.freeCustomTaskLimit)
     }
 
+    func testLegacyTaskMatchingATemplateNameLooselyDoesNotCount() {
+        // Predates createdBy and templateID; only its name says it came from
+        // the catalog, in a different case and with stray spaces.
+        let legacy = task("  \(taskCatalog[0].name.uppercased()) ")
+        XCTAssertEqual(DataStore.customTaskCount([legacy], by: me, inOwnHousehold: true), 0)
+    }
+
     func testRenamedTemplateTaskDoesNotCount() {
         var renamed = taskCatalog[0].toHouseholdTask()
         renamed.name = "My own name for it"
