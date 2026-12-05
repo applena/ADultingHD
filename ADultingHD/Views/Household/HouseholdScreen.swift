@@ -68,10 +68,7 @@ struct HouseholdScreen: View {
         .sheet(item: $mergeDestination) { destination in
             HouseholdChoreMergeView(destination: destination)
         }
-        .alert("Rename household", isPresented: Binding(
-            get: { renameTarget != nil },
-            set: { if !$0 { renameTarget = nil } }
-        ), presenting: renameTarget) { target in
+        .alert("Rename household", isPresented: Binding(isPresent: $renameTarget), presenting: renameTarget) { target in
             TextField("Name", text: $renameText)
             Button("Save") {
                 Task { await dataStore.renameHousehold(target.id, to: renameText) }
@@ -81,10 +78,7 @@ struct HouseholdScreen: View {
         }
         .confirmationDialog(
             deleteTarget.map { "\($0.ownerIsCurrentUser ? "Delete" : "Leave") \"\($0.name)\"?" } ?? "Remove household?",
-            isPresented: Binding(
-                get: { deleteTarget != nil },
-                set: { if !$0 { deleteTarget = nil } }
-            ),
+            isPresented: Binding(isPresent: $deleteTarget),
             titleVisibility: .visible,
             presenting: deleteTarget
         ) { target in
@@ -111,10 +105,7 @@ struct HouseholdScreen: View {
                 Text("This removes your access to the shared household and deletes its data on this device. The owner's household is unchanged.\(fresh)")
             }
         }
-        .alert(deleteFailure?.title ?? "", isPresented: Binding(
-            get: { deleteFailure != nil },
-            set: { if !$0 { deleteFailure = nil } }
-        )) {
+        .alert(deleteFailure?.title ?? "", isPresented: Binding(isPresent: $deleteFailure)) {
             Button("OK", role: .cancel) { deleteFailure = nil }
         } message: {
             Text(deleteFailure?.message ?? "")

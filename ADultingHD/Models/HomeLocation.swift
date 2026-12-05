@@ -64,6 +64,6 @@ enum HomeLocation: String, CaseIterable, Hashable, Identifiable {
     }
 
     func matches(taskRoom: String?) -> Bool {
-        HouseholdTask.roomIdentity(taskRoom) == HouseholdTask.roomIdentity(self.taskRoom)
+        HouseholdTask.isSameRoom(taskRoom, self.taskRoom)
     }
 }

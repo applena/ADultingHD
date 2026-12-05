@@ -121,10 +121,7 @@ struct SettingsView: View {
         } message: {
             Text("This permanently deletes local data and removes every household collaborator from CloudKit. If iCloud is unavailable, the reset may be cancelled to avoid leaving a collaborator with access you can no longer revoke.")
         }
-        .alert("Couldn't reset data", isPresented: Binding(
-            get: { resetError != nil },
-            set: { if !$0 { resetError = nil } }
-        )) {
+        .alert("Couldn't reset data", isPresented: Binding(isPresent: $resetError)) {
             Button("OK", role: .cancel) { resetError = nil }
         } message: {
             Text(resetError ?? "The shared household could not be cleaned up.")
@@ -134,7 +131,7 @@ struct SettingsView: View {
         }
         .confirmationDialog(
             "Replace your data with this backup?",
-            isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
+            isPresented: Binding(isPresent: $pendingImport),
             titleVisibility: .visible,
             presenting: pendingImport
         ) { pending in
@@ -147,10 +144,7 @@ struct SettingsView: View {
         } message: { pending in
             Text(importConfirmationMessage(pending.backup))
         }
-        .alert("Couldn't export backup", isPresented: Binding(
-            get: { exportError != nil },
-            set: { if !$0 { exportError = nil } }
-        )) {
+        .alert("Couldn't export backup", isPresented: Binding(isPresent: $exportError)) {
             Button("OK", role: .cancel) { exportError = nil }
         } message: {
             Text(exportError ?? "Please try exporting your backup again.")
