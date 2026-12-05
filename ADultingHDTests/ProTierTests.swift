@@ -61,7 +61,7 @@ final class ProTierTests: XCTestCase {
         var fromCloud = local
         fromCloud.createdBy = nil
         fromCloud.templateID = nil
-        let merged = DataStore.mergeCloudTasks([fromCloud], preserving: [local], completions: [])
+        let merged = CloudMerge.mergeCloudTasks([fromCloud], preserving: [local], completions: [])
         XCTAssertEqual(merged.first?.createdBy, me)
         XCTAssertEqual(merged.first?.templateID, "catalog:Mine")
     }
