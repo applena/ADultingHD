@@ -121,9 +121,22 @@ final class DataStore {
     private let householdWorkspaceStore: HouseholdWorkspaceStore
     private let ckSync = CloudKitSync.shared
 
-    init(store: TaskStore = TaskStore(), invitationClient: HouseholdInvitationClient = .live) {
+    /// The app's preferences. Tests pass a scratch suite so they never read
+    /// or change the developer's real settings.
+    private let defaults: UserDefaults
+    /// Where the widget's summary is written; nil skips it.
+    private let widgetDefaults: UserDefaults?
+
+    init(
+        store: TaskStore = TaskStore(),
+        invitationClient: HouseholdInvitationClient = .live,
+        defaults: UserDefaults = .standard,
+        widgetDefaults: UserDefaults? = SharedDefaults.appGroup
+    ) {
         self.store = store
         self.invitationClient = invitationClient
+        self.defaults = defaults
+        self.widgetDefaults = widgetDefaults
         householdWorkspaceStore = HouseholdWorkspaceStore(store: store)
     }
 
@@ -169,7 +182,7 @@ final class DataStore {
     /// The user has opted into sharing on this device. The `CKContainer`
     /// trap on unsigned builds is guarded in `CloudKitSync.runtimeSupportsCloudKit`.
     private var isHouseholdSharingEnabled: Bool {
-        UserDefaults.standard.bool(forKey: PrefKey.householdSharingEnabled)
+        defaults.bool(forKey: PrefKey.householdSharingEnabled)
     }
 
     func configure(notificationManager: NotificationManager) {
@@ -483,7 +496,6 @@ final class DataStore {
     /// a crash mid-migration cleanly retries on the next launch.
     private func migrateToHouseholdsLayoutIfNeeded() async {
         let flagKey = PrefKey.householdsLayoutMigratedV2
-        let defaults = UserDefaults.standard
         if defaults.bool(forKey: flagKey) { return }
 
         // If another device already migrated and iCloud synced households.json
@@ -1378,7 +1390,9 @@ final class DataStore {
     }
 
     private func updateWidgetData() {
+        guard let widgetDefaults else { return }
         SharedDefaults.updateWidgetData(
+            in: widgetDefaults,
             dueTasks: dueTasks.count,
             streak: profile.currentStreak,
             level: profile.level,
@@ -1661,7 +1675,6 @@ final class DataStore {
     /// existing invitees lose access and the new invite gets a new URL.
     private func isolateLegacyOnboardingHouseholdWhileSerialized() async throws -> Household {
         let target = activeHousehold
-        let defaults = UserDefaults.standard
         guard target.ownerIsCurrentUser,
               target.zoneName == ZoneName.household,
               target.shareRecordName == nil,
@@ -1937,7 +1950,7 @@ final class DataStore {
         let target = try await isolateLegacyOnboardingHouseholdWhileSerialized()
         let share = try await ckSync.createOrFetchShare(for: target)
         await recordShareWhileSerialized(share, for: target.id)
-        UserDefaults.standard.set(true, forKey: PrefKey.householdSharingEnabled)
+        defaults.set(true, forKey: PrefKey.householdSharingEnabled)
         await ckSync.setupSubscriptions(for: target)
         let sharedTarget = householdIndex.households.first(where: { $0.id == target.id }) ?? target
         // This is still inside HouseholdWorkspaceStore's serialized boundary.
@@ -2075,7 +2088,7 @@ final class DataStore {
             cloudSyncProblem = .iCloudUnavailable
             return
         }
-        UserDefaults.standard.set(true, forKey: PrefKey.householdSharingEnabled)
+        defaults.set(true, forKey: PrefKey.householdSharingEnabled)
         AppDelegate.registerForRemoteNotifications()
         for household in householdIndex.households where household.isCloudBacked {
             await ckSync.setupSubscriptions(for: household)
@@ -2103,7 +2116,7 @@ final class DataStore {
             )
             return
         }
-        guard UserDefaults.standard.bool(forKey: PrefKey.hasCompletedOnboarding) else {
+        guard defaults.bool(forKey: PrefKey.hasCompletedOnboarding) else {
             stagePendingOnboardingShare(metadata)
             return
         }
@@ -2424,7 +2437,7 @@ final class DataStore {
                 accepted, commit: commit, preparedHousehold: joined,
                 tasks: mergedTasks, supplyStock: mergedStock
             )
-            UserDefaults.standard.set(true, forKey: PrefKey.householdSharingEnabled)
+            defaults.set(true, forKey: PrefKey.householdSharingEnabled)
             if ckSync.isAvailable {
                 AppDelegate.registerForRemoteNotifications()
                 await ckSync.setupSubscriptions(for: registration.joined)
@@ -2547,7 +2560,6 @@ final class DataStore {
         // Clear one-shot migration flags so a fresh load seeds a new default
         // household; clear onboarding flags so ContentView falls back to the
         // welcome screen the same way a fresh install would.
-        let defaults = UserDefaults.standard
         defaults.removeObject(forKey: PrefKey.householdsLayoutMigratedV2)
         defaults.removeObject(forKey: PrefKey.defaultHouseholdId)
         PrefKey.clearOnboardingState(defaults)

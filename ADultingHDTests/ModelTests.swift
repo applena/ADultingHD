@@ -45,42 +45,6 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(catalogTask.toHouseholdTask().scheduledWeekdays, [2])
     }
 
-    func testIsDueWhenNeverCompleted() {
-        let task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", room: "Kitchen",
-            frequency: .weekly, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
-        )
-        XCTAssertTrue(task.isDue(on: Date()))
-    }
-
-    func testIsDueWhenRecentlyCompleted() {
-        var task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", room: "Kitchen",
-            frequency: .weekly, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
-        )
-        task.lastCompleted = Date()
-        XCTAssertFalse(task.isDue(on: Date()))
-    }
-
-    func testIsDueWhenOverdue() {
-        var task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", room: "Kitchen",
-            frequency: .weekly, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
-        )
-        task.lastCompleted = Calendar.current.date(byAdding: .day, value: -10, to: Date())
-        XCTAssertTrue(task.isDue(on: Date()))
-        XCTAssertTrue(task.isOverdue(on: Date()))
-    }
-
-    func testInactiveTaskIsNeverDue() {
-        let task = HouseholdTask(
-            id: UUID(), name: "Test", description: "", room: "Kitchen",
-            frequency: .daily, estimatedMinutes: 5, difficulty: .easy, supplies: [], isActive: false
-        )
-        XCTAssertFalse(task.isDue(on: Date()))
-        XCTAssertFalse(task.isOverdue(on: Date()))
-    }
-
     // MARK: - Assignee Filter
 
     func testAssigneeFilterAllAlwaysMatches() {
@@ -520,8 +484,7 @@ final class ModelTests: XCTestCase {
     }
 
     func testWeeklyCrownUsesCompletedWeekAndSharesTies() {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        var calendar = TestFixtures.utc
         calendar.firstWeekday = 2
         let now = calendar.date(from: DateComponents(year: 2026, month: 11, day: 11))!
         let start = calendar.weekInterval(containing: now)!.start

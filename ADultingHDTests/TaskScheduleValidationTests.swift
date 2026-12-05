@@ -55,11 +55,7 @@ final class TaskScheduleValidationTests: XCTestCase {
 }
 
 final class ScheduleSelectionTests: XCTestCase {
-    private var utc: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        return calendar
-    }
+    private let utc = TestFixtures.utc
 
     // Wednesday, 2026-12-02, noon UTC.
     private var wednesday: Date { utc.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 12))! }

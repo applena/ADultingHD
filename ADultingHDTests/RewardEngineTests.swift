@@ -5,8 +5,7 @@ import XCTest
 /// calendar and fixed dates; 2024-03-04 is a Monday.
 final class RewardEngineTests: XCTestCase {
     private var calendar: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
+        var calendar = TestFixtures.utc
         calendar.firstWeekday = 1
         return calendar
     }()
