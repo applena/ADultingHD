@@ -17,7 +17,16 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     /// Record names whose save fails (the batch then fails atomically).
     var rejectedRecordNames: Set<String> = []
 
+    /// What each zone-change fetch returned, so tests can check a pull
+    /// with nothing new transfers no records.
+    private var _zoneFetches: [(changed: [String], deleted: [String])] = []
+    /// The zone as each token handed out last saw it.
+    private var snapshots: [Int: [String: CKRecord]] = [:]
+
     var requests: [Request] { lock.withLock { _requests } }
+    var zoneFetches: [(changed: [String], deleted: [String])] { lock.withLock { _zoneFetches } }
+    /// Makes every token handed out so far fail with `changeTokenExpired`.
+    func expireTokens() { lock.withLock { snapshots = [:] } }
     var savedRecords: [CKRecord] { lock.withLock { _savedRecords } }
     func reset() { lock.withLock { _requests = []; _savedRecords = [] } }
 
@@ -57,6 +66,32 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     ) async throws -> (records: [CKRecord], cursor: CKQueryOperation.Cursor?) {
         (stored[query.recordType] ?? [], nil)
     }
+
+    func zoneChanges(in zoneID: CKRecordZone.ID, since token: Data?) async throws -> CloudKitZoneChanges {
+        try lock.withLock {
+            let current = Dictionary(
+                stored.values.joined().map { ($0.recordID.recordName, $0) },
+                uniquingKeysWith: { _, last in last }
+            )
+            var previous: [String: CKRecord] = [:]
+            if let token {
+                guard let generation = Int(String(decoding: token, as: UTF8.self)),
+                      let snapshot = snapshots[generation] else { throw CKError(.changeTokenExpired) }
+                previous = snapshot
+            }
+            let changed = current.filter { previous[$0.key] !== $0.value }
+            let deleted = Set(previous.keys).subtracting(current.keys)
+            let generation = (snapshots.keys.max() ?? 0) + 1
+            snapshots[generation] = current
+            _zoneFetches.append((changed.keys.sorted(), deleted.sorted()))
+            return CloudKitZoneChanges(
+                changed: Array(changed.values),
+                deleted: deleted.map { CKRecord.ID(recordName: $0, zoneID: zoneID) },
+                token: Data(String(generation).utf8),
+                moreComing: false
+            )
+        }
+    }
 }
 
 @MainActor
@@ -82,6 +117,76 @@ final class CloudKitPushTests: XCTestCase {
         var household = Household.newLocal(name: "Shared", members: [])
         household.shareRecordName = "cloudkit.share"
         return household
+    }
+
+    // MARK: - Delta pulls
+
+    private func zoneID(_ household: Household) -> CKRecordZone.ID {
+        CKRecordZone.ID(zoneName: household.zoneName)
+    }
+
+    func testAPullWithNothingNewTransfersNoRecords() async throws {
+        let household = sharedHousehold()
+        let dishes = task("Dishes")
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zoneID(household))]
+
+        let first = try await sync.pullAllRequired(for: household)
+        let second = try await sync.pullAllRequired(for: household)
+
+        XCTAssertEqual(owned.zoneFetches.map(\.changed), [[dishes.id.uuidString], []])
+        XCTAssertEqual(first.tasks.map(\.id), [dishes.id])
+        XCTAssertEqual(second.tasks.map(\.id), [dishes.id], "The cached zone still answers in full")
+        XCTAssertEqual(second.recordIDs, [dishes.id])
+    }
+
+    func testARemoteDeletionLeavesTheNextPull() async throws {
+        let household = sharedHousehold()
+        let kept = task("Dishes")
+        let deleted = task("Laundry")
+        let undone = TestFixtures.completion(taskId: kept.id)
+        owned.stored[RecordType.task] = [kept, deleted].map { $0.toCKRecord(zoneID: zoneID(household)) }
+        owned.stored[RecordType.completion] = [undone.toCKRecord(zoneID: zoneID(household))]
+        _ = try await sync.pullAllRequired(for: household)
+
+        owned.stored[RecordType.task] = [kept.toCKRecord(zoneID: zoneID(household))]
+        owned.stored[RecordType.completion] = []
+        let payload = try await sync.pullAllRequired(for: household)
+
+        XCTAssertEqual(owned.zoneFetches.last?.deleted.sorted(), [deleted.id.uuidString, undone.id.uuidString].sorted())
+        XCTAssertEqual(payload.tasks.map(\.id), [kept.id])
+        XCTAssertTrue(payload.completions.isEmpty)
+        XCTAssertEqual(payload.recordIDs, [kept.id])
+    }
+
+    func testAnExpiredTokenFallsBackToAFullFetch() async throws {
+        let household = sharedHousehold()
+        let dishes = task("Dishes")
+        let laundry = task("Laundry")
+        owned.stored[RecordType.task] = [dishes, laundry].map { $0.toCKRecord(zoneID: zoneID(household)) }
+        _ = try await sync.pullAllRequired(for: household)
+
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zoneID(household))]
+        owned.expireTokens()
+        let payload = try await sync.pullAllRequired(for: household)
+
+        XCTAssertEqual(payload.tasks.map(\.id), [dishes.id], "The full fetch replaces the cache, so the deleted task is gone")
+        XCTAssertEqual(payload.recordIDs, [dishes.id])
+    }
+
+    func testTheZoneCachePersistsAcrossLaunches() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let household = sharedHousehold()
+        let dishes = task("Dishes")
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zoneID(household))]
+        _ = try await CloudKitSync(owned: owned, joined: FakeRecordDatabase(), zoneCacheDirectory: directory)
+            .pullAllRequired(for: household)
+
+        let relaunched = CloudKitSync(owned: owned, joined: FakeRecordDatabase(), zoneCacheDirectory: directory)
+        let payload = try await relaunched.pullAllRequired(for: household)
+
+        XCTAssertEqual(owned.zoneFetches.last?.changed, [], "The saved token is reused")
+        XCTAssertEqual(payload.tasks.map(\.id), [dishes.id])
     }
 
     // MARK: - CloudKitSync

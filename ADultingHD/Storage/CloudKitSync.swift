@@ -59,6 +59,10 @@ protocol CloudKitRecordDatabase: Sendable {
     func recordsPage(
         matching query: CKQuery, in zoneID: CKRecordZone.ID, continuingFrom cursor: CKQueryOperation.Cursor?
     ) async throws -> (records: [CKRecord], cursor: CKQueryOperation.Cursor?)
+
+    /// What changed in `zoneID` since `token` (an archived
+    /// `CKServerChangeToken`), or everything when `token` is nil.
+    func zoneChanges(in zoneID: CKRecordZone.ID, since token: Data?) async throws -> CloudKitZoneChanges
 }
 
 extension CKDatabase: CloudKitRecordDatabase {
@@ -71,6 +75,19 @@ extension CKDatabase: CloudKitRecordDatabase {
             try await records(matching: query, inZoneWith: zoneID, resultsLimit: CKQueryOperation.maximumResults)
         }
         return (try page.matchResults.map { try $0.1.get() }, page.queryCursor)
+    }
+
+    func zoneChanges(in zoneID: CKRecordZone.ID, since token: Data?) async throws -> CloudKitZoneChanges {
+        let since = try token.flatMap {
+            try NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0)
+        }
+        let changes = try await recordZoneChanges(inZoneWith: zoneID, since: since)
+        return CloudKitZoneChanges(
+            changed: try changes.modificationResultsByID.values.map { try $0.get().record },
+            deleted: changes.deletions.map(\.recordID),
+            token: try NSKeyedArchiver.archivedData(withRootObject: changes.changeToken, requiringSecureCoding: true),
+            moreComing: changes.moreComing
+        )
     }
 }
 
@@ -112,16 +129,20 @@ final class CloudKitSync {
 
     /// Test substitutes for the private and shared databases' record I/O.
     private let recordDatabases: (owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase)?
+    private let zoneCache: CloudKitZoneCache
 
     private init() {
         recordDatabases = nil
+        zoneCache = CloudKitZoneCache(directory: CloudKitZoneCache.defaultDirectory)
     }
 
     /// A sync client whose record I/O goes to `owned` (households this user
     /// owns) and `joined` (households shared with them), marked available.
     /// Sharing, subscriptions, and `setup()` still use the real container.
-    init(owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase) {
+    /// The zone cache stays in memory unless `zoneCacheDirectory` is given.
+    init(owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase, zoneCacheDirectory: URL? = nil) {
         recordDatabases = (owned, joined)
+        zoneCache = CloudKitZoneCache(directory: zoneCacheDirectory)
         isAvailable = true
     }
 
@@ -264,6 +285,7 @@ final class CloudKitSync {
                 }
             }
             configuredSubscriptionZones.remove(Self.subscriptionID(for: household))
+            zoneCache.remove(zoneKey(for: household))
         } catch let error as CloudKitSyncError {
             throw error
         } catch {
@@ -727,16 +749,13 @@ final class CloudKitSync {
         guard isAvailable else {
             throw CloudKitSyncError.iCloudUnavailable(status: syncError ?? "unknown")
         }
-        let db = recordDatabase(for: household)
-        let zoneID = zoneID(for: household)
         do {
-            async let tasks       = fetchRecords(ofType: RecordType.task,       from: db, zoneID: zoneID)
-            async let personalTaskTombstones = fetchRecords(ofType: RecordType.personalTaskTombstone, from: db, zoneID: zoneID)
-            async let completions = fetchRecords(ofType: RecordType.completion, from: db, zoneID: zoneID)
-            async let profileRecords = fetchRecords(ofType: RecordType.profile, from: db, zoneID: zoneID)
-            async let supplyRecords = fetchRecords(ofType: RecordType.supplyStock, from: db, zoneID: zoneID)
-
-            let (t, tombstones, c, p, s) = try await (tasks, personalTaskTombstones, completions, profileRecords, supplyRecords)
+            let zone = Dictionary(grouping: try await fetchZone(of: household), by: \.recordType)
+            let t = zone[RecordType.task] ?? []
+            let tombstones = zone[RecordType.personalTaskTombstone] ?? []
+            let c = zone[RecordType.completion] ?? []
+            let p = zone[RecordType.profile] ?? []
+            let s = zone[RecordType.supplyStock] ?? []
             let personalTaskIDs = Set(tombstones.compactMap(PersonalTaskTombstone.taskID(from:)))
                 .union(t.compactMap { task in
                     guard (task["isPersonal"] as? Int ?? 0) == 1 else { return nil }
@@ -765,6 +784,46 @@ final class CloudKitSync {
             syncError = error.localizedDescription
             throw error
         }
+    }
+
+    /// Every record in `household`'s zone: the cached copy, brought up to
+    /// date with what changed since the last fetch. Without a token, or once
+    /// CloudKit expires it, the zone is fetched in full and replaces the
+    /// cache, so records deleted meanwhile drop out.
+    private func fetchZone(of household: Household) async throws -> [CKRecord] {
+        let db = recordDatabase(for: household)
+        let zoneID = zoneID(for: household)
+        let key = zoneKey(for: household)
+        let cached = zoneCache.zone(key)
+        var zone = cached
+        var changedCount = 0
+        var deletedCount = 0
+        repeat {
+            let page: CloudKitZoneChanges
+            do {
+                page = try await db.zoneChanges(in: zoneID, since: zone.token)
+            } catch let error as CKError where error.code == .changeTokenExpired && zone.token != nil {
+                logger.info("☁️ Change token expired for \(household.zoneName, privacy: .private); fetching the zone in full")
+                zone = cached
+                zone.reset()
+                continue
+            } catch {
+                // A zone that is gone (deleted, or access removed) leaves
+                // nothing worth keeping.
+                if isMissingCloudKitObject(error) { zoneCache.remove(key) }
+                throw error
+            }
+            zone.apply(page)
+            changedCount += page.changed.count
+            deletedCount += page.deleted.count
+            guard page.moreComing else { break }
+        } while true
+        // An unchanged zone keeps its saved copy; the old token still works.
+        if changedCount + deletedCount > 0 || cached.token == nil {
+            zoneCache.store(zone, for: key)
+        }
+        logger.info("☁️ Zone \(household.zoneName, privacy: .private): \(changedCount) changed, \(deletedCount) deleted since the last pull")
+        return Array(zone.records.values)
     }
 
     private func fetchRecords(ofType type: String, from db: any CloudKitRecordDatabase, zoneID: CKRecordZone.ID) async throws -> [CKRecord] {

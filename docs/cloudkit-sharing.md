@@ -202,12 +202,22 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   request), the profile if it changed, and any pending deletions. Pushes run
   in order outside the workspace lock; a failed push clears its mirror
   entries so the next save or foreground retries it.
+- **Delta pulls.** A pull fetches only what changed in the zone since the
+  last pull (`recordZoneChanges` with a server change token), applies it to
+  `CloudKitZoneCache`, and merges the whole cached zone. The cache and token
+  live per zone in Application Support (`ADultingHD/CloudKitZones/`, never iCloud)
+  and hold only the app's record types.
+  With no token, a lost cache, or an expired token, the zone is fetched in
+  full and replaces the cache. A pull with no remote changes transfers no
+  records. The cache mirrors the server, not this device's merge, so it can be
+  saved as soon as it is fetched: a failed local save just merges again next
+  time.
 - **Pulls don't write back.** A pull waits for queued pushes, merges, and
   saves only tasks, completions, and the household index. It never rewrites
   `profile.json` and never re-uploads pulled records.
 - **Deletions.** Deleting a task or undoing a completion adds its id to the
   household's `CloudSyncState.pendingDeletions`; the next push deletes the
-  record. Each complete pull records the zone's task and completion ids in
+  record. Each pull records the zone's task and completion ids in
   `seenRecordIDs`; an id seen before and missing now was deleted by someone
   and is removed locally. `CloudSyncState` is per device and stored only
   locally (`households/<id>/cloud_state.json`), never in the synced index. Older builds still re-upload what they hold,
@@ -278,7 +288,8 @@ missing field on the following attempt.
 
 `HouseholdTask`, `MemberProfile`, `PersonalTaskTombstone`, `SupplyStock`, and
 `TaskCompletion` each require a **QUERYABLE** index on system `recordName` (`___recordID`) in
-Production. The full-record queries used during joining require these indexes;
+Production. The record queries used for personal-task cleanup require these indexes
+(pulls and joins use zone-change fetches, which don't);
 missing one causes “Type is not marked indexable.” The first four were
 verified deployed on September 5, 2026. `SupplyStock` (type, fields and index)
 and `TaskCompletion.periodBonuses` were deployed to Production on December 4, 2026.
