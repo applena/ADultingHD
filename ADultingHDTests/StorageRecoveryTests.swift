@@ -180,7 +180,7 @@ final class StorageRecoveryTests: XCTestCase {
             try write(corrupt, at: cloud.appendingPathComponent(name), modified: newer)
         }
 
-        let loadedTasks = await store.loadTasks(for: household.id)
+        let loadedTasks = await store.loadTasks(for: household.id, mirror: .all)
         let loadedProfile = await store.loadProfile()
         let loadedCompletions = await store.loadCompletions()
         let loadedIndex = await store.loadHouseholdIndex()
@@ -243,7 +243,7 @@ final class StorageRecoveryTests: XCTestCase {
         try write(encode(metadata), at: local.appendingPathComponent(prefix + "task_planning.json"), modified: older)
         try write(Data("broken".utf8), at: cloud.appendingPathComponent(prefix + "task_planning.json"), modified: newer)
 
-        let recovered = await store.loadTasks(for: id)
+        let recovered = await store.loadTasks(for: id, mirror: .all)
         XCTAssertEqual(recovered.first?.room, "Costume Closet")
         XCTAssertEqual(recovered.first?.frequency, .unscheduled)
     }
@@ -285,10 +285,10 @@ final class StorageRecoveryTests: XCTestCase {
         let id = UUID()
         var task = makeTask()
         task.room = "Costume Closet"
-        try await store.saveWorkspaceReliably(tasks: [task], supplyStock: ["Storage boxes": .out], for: id)
+        try await store.saveWorkspaceReliably(tasks: [task], supplyStock: ["Storage boxes": .out], for: id, mirror: .all)
 
         let reopened = TaskStore(directory: local)
-        let loaded = await reopened.loadTasks(for: id)
+        let loaded = await reopened.loadTasks(for: id, mirror: .all)
         let stock = await reopened.loadSupplyStock(for: id)
         XCTAssertEqual(loaded.map(\.id), [task.id])
         XCTAssertEqual(loaded.first?.room, "Costume Closet")
@@ -307,7 +307,7 @@ final class StorageRecoveryTests: XCTestCase {
         try sentinel.write(to: blockedLocal)
         let store = TaskStore(directory: blockedLocal, cloudDirectory: cloud)
         do {
-            try await store.saveWorkspaceReliably(tasks: [makeTask()], supplyStock: [:], for: UUID())
+            try await store.saveWorkspaceReliably(tasks: [makeTask()], supplyStock: [:], for: UUID(), mirror: .all)
             XCTFail("A failed local write must not report a saved household")
         } catch {
             XCTAssertTrue(error is CocoaError)
@@ -327,7 +327,7 @@ final class StorageRecoveryTests: XCTestCase {
         try write(encode([task]), at: local.appendingPathComponent(path), modified: older)
         try write(encode([task, task]), at: cloud.appendingPathComponent(path), modified: newer)
 
-        let loaded = await store.loadTasks(for: id)
+        let loaded = await store.loadTasks(for: id, mirror: .all)
         XCTAssertEqual(loaded.map(\.id), [task.id])
     }
 

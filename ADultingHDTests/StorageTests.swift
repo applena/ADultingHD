@@ -24,8 +24,8 @@ final class StorageTests: XCTestCase {
         task.frequency = .unscheduled
         let tasks = [task]
 
-        await store.saveTasks(tasks, for: householdId)
-        let loaded = await store.loadTasks(for: householdId)
+        await store.saveTasks(tasks, for: householdId, mirror: .all)
+        let loaded = await store.loadTasks(for: householdId, mirror: .all)
 
         XCTAssertEqual(loaded.count, tasks.count)
         XCTAssertEqual(loaded.first?.name, "Test Task")
@@ -135,20 +135,20 @@ final class StorageTests: XCTestCase {
         profile.totalXP = 250
         profile.totalTasksCompleted = 10
 
-        await store.saveTasks(tasks, for: householdId)
+        await store.saveTasks(tasks, for: householdId, mirror: .all)
         await store.saveProfile(profile)
 
-        guard let backupData = await store.exportBackup(householdId: householdId) else {
+        guard let backupData = await store.exportBackup(householdId: householdId, mirror: .all) else {
             XCTFail("Export returned nil")
             return
         }
 
         // Reset and reimport
         await store.resetAllData()
-        let success = await store.importBackup(from: backupData, householdId: householdId)
+        let success = await store.importBackup(from: backupData, householdId: householdId, mirror: .all)
 
         XCTAssertTrue(success)
-        let loadedTasks = await store.loadTasks(for: householdId)
+        let loadedTasks = await store.loadTasks(for: householdId, mirror: .all)
         let loadedProfile = await store.loadProfile()
         XCTAssertEqual(loadedTasks.count, tasks.count)
         XCTAssertEqual(loadedTasks.last?.room, "Costume Closet")
@@ -176,7 +176,8 @@ final class StorageTests: XCTestCase {
 
         let imported = await store.importBackup(
             from: try encoder.encode(backup),
-            householdId: householdId
+            householdId: householdId,
+            mirror: .all
         )
 
         XCTAssertFalse(imported)
@@ -196,7 +197,8 @@ final class StorageTests: XCTestCase {
 
         let importedDuplicateCompletions = await store.importBackup(
             from: try encoder.encode(duplicateCompletionBackup),
-            householdId: householdId
+            householdId: householdId,
+            mirror: .all
         )
 
         XCTAssertFalse(importedDuplicateCompletions)
@@ -210,7 +212,7 @@ final class StorageTests: XCTestCase {
             room: nil, frequency: .weekly, estimatedMinutes: 15,
             difficulty: .medium, supplies: [], isActive: true
         )
-        await store.saveTasks([task], for: householdId)
+        await store.saveTasks([task], for: householdId, mirror: .all)
         let exportedAt = Date(timeIntervalSince1970: 1_700_000_000)
         let backup = TaskStore.AppBackup(
             version: 1,
@@ -229,7 +231,7 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(decoded?.tasks.count, 0)
         XCTAssertEqual(decoded?.completions.count, 1)
         XCTAssertEqual(decoded?.exportedAt, exportedAt)
-        let tasksAfterDecode = await store.loadTasks(for: householdId)
+        let tasksAfterDecode = await store.loadTasks(for: householdId, mirror: .all)
         XCTAssertEqual(tasksAfterDecode.map(\.id), [task.id], "Decoding for preview must not change stored data")
         XCTAssertNil(TaskStore.decodeBackup(Data("not json".utf8)))
     }

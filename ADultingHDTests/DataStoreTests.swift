@@ -614,7 +614,7 @@ final class DataStoreTests: XCTestCase {
         )
         let original = makeTask()
         await storage.saveProfile(profile)
-        await storage.saveTasks([original], for: home.id)
+        await storage.saveTasks([original], for: home.id, mirror: .all)
         try await storage.saveHouseholdIndexReliably(HouseholdIndex(
             households: [home], activeHouseholdId: home.id,
             schemaVersion: HouseholdIndex.currentSchemaVersion
