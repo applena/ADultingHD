@@ -1695,6 +1695,10 @@ final class DataStore {
         }
         let target = try await isolateLegacyOnboardingHouseholdWhileSerialized()
         let share = try await ckSync.createOrFetchShare(for: target)
+        #if DEBUG
+        // scripts/test-sharing.sh reads this line to hand the URL to a second simulator.
+        logger.info("☁️ Household share URL: \(share.url?.absoluteString ?? "no url", privacy: .public)")
+        #endif
         await recordShareWhileSerialized(share, for: target.id)
         defaults.set(true, forKey: PrefKey.householdSharingEnabled)
         await ckSync.setupSubscriptions(for: target)
