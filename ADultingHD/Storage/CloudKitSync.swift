@@ -1058,6 +1058,9 @@ struct HouseholdShareInfo: Sendable {
     let ownerUserRecordName: String
     let title: String
     let inviterName: String?
+
+    /// The stable id of this share's invitation.
+    var invitationID: String { "\(ownerUserRecordName)|\(zoneName)|\(shareRecordName)" }
 }
 
 // MARK: - Payload

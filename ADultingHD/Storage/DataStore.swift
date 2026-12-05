@@ -68,7 +68,7 @@ final class DataStore {
     /// One atomic value for the share a first-time user is considering. The
     /// metadata remains file-private so views can display context but cannot
     /// accidentally accept the share outside DataStore's lifecycle methods.
-    private(set) var pendingOnboardingShare: PendingOnboardingShare?
+    var pendingOnboardingShare: PendingOnboardingShare? { invitations.onboardingShare }
 
     struct PendingHouseholdInvitation: Identifiable {
         let id: String
@@ -79,9 +79,13 @@ final class DataStore {
         fileprivate let accept: @MainActor () async throws -> HouseholdShareInfo
     }
 
-    private(set) var pendingHouseholdInvitation: PendingHouseholdInvitation?
-    private(set) var isJoiningHousehold = false
-    var invitationLinkError: HouseholdShareDiagnostic?
+    private let invitations = HouseholdInvitationCoordinator<PendingHouseholdInvitation, PendingOnboardingShare>()
+    var pendingHouseholdInvitation: PendingHouseholdInvitation? { invitations.pending }
+    var isJoiningHousehold: Bool { invitations.isJoining }
+    var invitationLinkError: HouseholdShareDiagnostic? {
+        get { invitations.linkError }
+        set { invitations.linkError = newValue }
+    }
     enum CloudSyncProblem: Equatable {
         case iCloudUnavailable, unreachable, unsentChanges
 
@@ -97,8 +101,6 @@ final class DataStore {
     /// Why a shared household isn't syncing right now. The next successful
     /// pull, or a push with no failures, clears it.
     private(set) var cloudSyncProblem: CloudSyncProblem?
-    private var queuedHouseholdInvitations: [PendingHouseholdInvitation] = []
-    private var acceptedInvitationInfo: [String: HouseholdShareInfo] = [:]
     private let invitationClient: HouseholdInvitationClient
 
     struct PendingOnboardingShare: Identifiable {
@@ -2077,22 +2079,14 @@ final class DataStore {
         existingHouseholdID: UUID? = nil,
         accept: @escaping @MainActor () async throws -> HouseholdShareInfo
     ) {
-        let id = "\(info.ownerUserRecordName)|\(info.zoneName)|\(info.shareRecordName)"
-        guard pendingHouseholdInvitation?.id != id,
-              !queuedHouseholdInvitations.contains(where: { $0.id == id }) else { return }
-        let invitation = PendingHouseholdInvitation(
-            id: id,
+        invitations.stage(PendingHouseholdInvitation(
+            id: info.invitationID,
             householdName: info.title,
             inviterName: info.inviterName,
             existingHouseholdID: existingHouseholdID ?? householdForShare(info)?.id,
             info: info,
             accept: accept
-        )
-        if pendingHouseholdInvitation == nil {
-            pendingHouseholdInvitation = invitation
-        } else {
-            queuedHouseholdInvitations.append(invitation)
-        }
+        ))
     }
 
     var invitationMergeSources: [Household] {
@@ -2111,13 +2105,6 @@ final class DataStore {
         return householdIndex.households.first { $0.id == id && $0.ownerIsCurrentUser }
     }
 
-    private func withHouseholdJoin(_ operation: @MainActor () async throws -> Void) async throws {
-        guard !isJoiningHousehold else { throw IncomingHouseholdShareError.invitationBusy }
-        isJoiningHousehold = true
-        defer { isJoiningHousehold = false }
-        try await operation()
-    }
-
     func householdMergeSources(excluding destinationID: UUID? = nil) -> [Household] {
         householdIndex.households.filter { $0.ownerIsCurrentUser && $0.id != destinationID }
     }
@@ -2125,7 +2112,7 @@ final class DataStore {
     /// Joining and bringing existing chores are separate choices. This reuses
     /// the invitation transaction so a later merge has the same retry guarantees.
     func mergeChores(from sourceID: UUID, into destinationID: UUID) async throws {
-        try await withHouseholdJoin {
+        try await invitations.join {
             guard let destination = householdIndex.households.first(where: { $0.id == destinationID }),
                   !destination.ownerIsCurrentUser,
                   let owner = destination.ownerUserRecordName,
@@ -2144,17 +2131,11 @@ final class DataStore {
     }
 
     func declinePendingHouseholdInvitation() {
-        guard !isJoiningHousehold else { return }
-        if let id = pendingHouseholdInvitation?.id { acceptedInvitationInfo.removeValue(forKey: id) }
-        advanceHouseholdInvitationQueue()
-    }
-
-    private func advanceHouseholdInvitationQueue() {
-        pendingHouseholdInvitation = queuedHouseholdInvitations.isEmpty ? nil : queuedHouseholdInvitations.removeFirst()
+        invitations.decline()
     }
 
     func acceptPendingHouseholdInvitation(id: String, mergeFrom sourceID: UUID? = nil) async throws {
-        try await withHouseholdJoin {
+        try await invitations.join {
             guard let invitation = pendingHouseholdInvitation, invitation.id == id else {
                 throw IncomingHouseholdShareError.missingPendingShare
             }
@@ -2166,7 +2147,7 @@ final class DataStore {
                     commit: .preserveHouseholds, mergeFrom: sourceID
                 )
             }
-            if pendingHouseholdInvitation?.id == id { advanceHouseholdInvitationQueue() }
+            invitations.finish(id)
         }
     }
 
@@ -2174,21 +2155,20 @@ final class DataStore {
     /// first-time users can review it or choose to create their own household.
     func stagePendingOnboardingShare(_ metadata: CKShare.Metadata) {
         let info = ckSync.shareInfo(from: metadata)
-        let recordID = metadata.share.recordID
-        pendingOnboardingShare = PendingOnboardingShare(
-            id: "\(recordID.zoneID.ownerName)|\(recordID.zoneID.zoneName)|\(recordID.recordName)",
+        invitations.stageOnboarding(PendingOnboardingShare(
+            id: info.invitationID,
             householdName: info.title,
             inviterName: info.inviterName,
             bootstrapHouseholdID: pristineOnboardingBootstrapID,
             metadata: metadata
-        )
+        ))
         logger.info("🏠 Staged first-launch invite for '\(info.title, privacy: .private)' pending onboarding choice")
     }
 
     /// Commit the staged first-launch invite after the recipient supplies the
     /// display name household members will see.
     func acceptPendingOnboardingShare(id: String, displayName: String, mergeFrom sourceID: UUID? = nil) async throws {
-        try await withHouseholdJoin {
+        try await invitations.join {
             guard let pendingOnboardingShare, pendingOnboardingShare.id == id else {
                 throw IncomingHouseholdShareError.missingPendingShare
             }
@@ -2206,9 +2186,7 @@ final class DataStore {
                 )
             }
             await renameActiveProfile(to: displayName)
-            if self.pendingOnboardingShare?.id == pendingOnboardingShare.id {
-                self.pendingOnboardingShare = nil
-            }
+            invitations.clearOnboarding(pendingOnboardingShare.id)
         }
     }
 
@@ -2249,7 +2227,7 @@ final class DataStore {
     /// Drop a staged invite without ever accepting CloudKit participation.
     /// The fresh local household remains active for the default onboarding.
     func declinePendingOnboardingShare() {
-        pendingOnboardingShare = nil
+        invitations.clearOnboarding()
     }
 
     /// Handle acceptance of a CKShare invite. Creates a new local `Household`
@@ -2315,14 +2293,8 @@ final class DataStore {
             }
             await saveCurrentWorkspaceWhileSerialized()
             try await store.saveWorkspaceReliably(tasks: tasks, supplyStock: supplyStock, for: activeHouseholdId)
-            let invitationID = "\(info.ownerUserRecordName)|\(info.zoneName)|\(info.shareRecordName)"
-            let accepted: HouseholdShareInfo
-            if let alreadyAccepted = acceptedInvitationInfo[invitationID] {
-                accepted = alreadyAccepted
-            } else {
-                accepted = try await accept()
-                acceptedInvitationInfo[invitationID] = accepted
-            }
+            let invitationID = info.invitationID
+            let accepted = try await invitations.accepted(invitationID, accept: accept)
             var joined = householdForShare(accepted) ?? Household.newJoined(
                 name: accepted.title, members: [profile], zoneName: accepted.zoneName,
                 ownerUserRecordName: accepted.ownerUserRecordName, inviterName: accepted.inviterName
@@ -2371,7 +2343,7 @@ final class DataStore {
                 await ckSync.setupSubscriptions(for: registration.joined)
             }
             await applyCloudKitPayloadWhileSerialized(payload, for: registration.joined)
-            acceptedInvitationInfo.removeValue(forKey: invitationID)
+            invitations.committed(invitationID)
             if let removedBootstrap = registration.removedBootstrap {
                 cleanCloudKitAfterLocalRemoval(of: removedBootstrap)
             }
