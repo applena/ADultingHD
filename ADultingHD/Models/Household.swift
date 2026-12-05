@@ -294,6 +294,31 @@ struct HouseholdIndex: Codable {
     var activeHousehold: Household? {
         households.first { $0.id == activeHouseholdId }
     }
+
+    func taskMirror(for householdID: UUID) -> TaskMirror {
+        households.first { $0.id == householdID }?.taskMirror ?? .all
+    }
+}
+
+/// Which of a household's tasks its iCloud Documents copy carries. A
+/// cloud-backed household's shared tasks reach the user's other devices
+/// through CloudKit alone, so iCloud carries only what CloudKit never sees:
+/// its private tasks. Two channels with different merge rules for the same
+/// records let a whole-file iCloud reload undo a CloudKit pull.
+enum TaskMirror: Sendable, Equatable {
+    case all
+    case privateOnly(Set<UUID>)
+
+    func carries(_ task: HouseholdTask) -> Bool {
+        switch self {
+        case .all: true
+        case .privateOnly(let ids): task.isPersonal || ids.contains(task.id)
+        }
+    }
+}
+
+extension Household {
+    var taskMirror: TaskMirror { isCloudBacked ? .privateOnly(allPrivateTaskIDs) : .all }
 }
 
 /// This device's CloudKit bookkeeping for one shared household. Device

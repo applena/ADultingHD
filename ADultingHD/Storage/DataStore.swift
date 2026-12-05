@@ -414,7 +414,7 @@ final class DataStore {
         }
 
         let activeId = loadedIndex.activeHouseholdId
-        async let loadedTasks = store.loadTasks(for: activeId)
+        async let loadedTasks = store.loadTasks(for: activeId, mirror: loadedIndex.taskMirror(for: activeId))
         async let loadedProfile = store.loadProfile()
         async let loadedCompletions = store.loadCompletions()
         async let loadedStock = store.loadSupplyStock(for: activeId)
@@ -424,7 +424,7 @@ final class DataStore {
         if scopedCompletions.contains(where: { $0.householdId == nil }) {
             var ownersByTaskID: [UUID: Set<UUID>] = [:]
             for home in loadedIndex.households {
-                let homeTasks = home.id == activeId ? loadedWorkspace.0 : await store.loadTasks(for: home.id)
+                let homeTasks = home.id == activeId ? loadedWorkspace.0 : await store.loadTasks(for: home.id, mirror: home.taskMirror)
                 for task in homeTasks { ownersByTaskID[task.id, default: []].insert(home.id) }
             }
             let attributed = Self.attributingLegacyCompletions(scopedCompletions, ownersByTaskID: ownersByTaskID)
@@ -548,7 +548,7 @@ final class DataStore {
         // rather than move so a crash mid-migration leaves legacy files intact
         // and next launch retries cleanly.
         if let legacyTasks {
-            await store.saveTasks(legacyTasks, for: defaultId)
+            await store.saveTasks(legacyTasks, for: defaultId, mirror: .all)
         }
         if let legacyStock {
             await store.saveSupplyStock(legacyStock, for: defaultId)
@@ -736,8 +736,8 @@ final class DataStore {
     private func persistActiveTasksWhileSerialized() async {
         let householdID = activeHouseholdId
         let snapshot = tasks
-        guard householdIndex.households.contains(where: { $0.id == householdID }) else { return }
-        await store.saveTasks(snapshot, for: householdID)
+        guard let household = householdIndex.households.first(where: { $0.id == householdID }) else { return }
+        await store.saveTasks(snapshot, for: householdID, mirror: household.taskMirror)
         await store.saveHouseholdIndex(householdIndex)
         enqueueCloudPush(for: householdID)
     }
@@ -1117,9 +1117,9 @@ final class DataStore {
         let householdID = activeHouseholdId
         if savesProfile { await store.saveProfile(profile) }
         await store.saveCompletions(completions)
-        guard householdIndex.households.contains(where: { $0.id == householdID }) else { return }
+        guard let household = householdIndex.households.first(where: { $0.id == householdID }) else { return }
 
-        await store.saveTasks(tasks, for: householdID)
+        await store.saveTasks(tasks, for: householdID, mirror: household.taskMirror)
         syncDeviceUser(profile, into: householdID)
         await store.saveHouseholdIndex(householdIndex)
         updateWidgetData()
@@ -2108,7 +2108,8 @@ final class DataStore {
                 source = nil
             }
             await saveCurrentWorkspaceWhileSerialized()
-            try await store.saveWorkspaceReliably(tasks: tasks, supplyStock: supplyStock, for: activeHouseholdId)
+            try await store.saveWorkspaceReliably(tasks: tasks, supplyStock: supplyStock, for: activeHouseholdId,
+                                                  mirror: householdIndex.taskMirror(for: activeHouseholdId))
             let invitationID = info.invitationID
             let accepted = try await invitations.accepted(invitationID, accept: accept)
             var joined = householdForShare(accepted) ?? Household.newJoined(
@@ -2118,7 +2119,7 @@ final class DataStore {
             joined.shareRecordName = accepted.shareRecordName
             // A failed fetch leaves every local home and the invitation intact.
             let payload = try await invitationClient.fetch(joined)
-            let savedTasks = await store.loadTasks(for: joined.id)
+            let savedTasks = await store.loadTasks(for: joined.id, mirror: joined.taskMirror)
             let savedStock = await store.loadSupplyStock(for: joined.id)
             let destinationPrivateIDs = Set(savedTasks.filter(\.isPersonal).map(\.id))
                 .union(joined.allPrivateTaskIDs).union(payload.personalTaskIDs)
@@ -2134,7 +2135,7 @@ final class DataStore {
             var mergedTasks = destinationTasks
             var mergedStock = savedStock
             if let source {
-                let sourceTasks = source.id == activeHouseholdId ? tasks : await store.loadTasks(for: source.id)
+                let sourceTasks = source.id == activeHouseholdId ? tasks : await store.loadTasks(for: source.id, mirror: source.taskMirror)
                 let sourceStock = source.id == activeHouseholdId ? supplyStock : await store.loadSupplyStock(for: source.id)
                 let merge = HouseholdMerge(
                     sourceTasks: sourceTasks, sourceStock: sourceStock,
@@ -2148,7 +2149,8 @@ final class DataStore {
                 // members, and history. Repeating the upload uses identical IDs.
                 try await invitationClient.upload(merge.addedTasks, profile, joined)
             }
-            try await store.saveWorkspaceReliably(tasks: mergedTasks, supplyStock: mergedStock, for: joined.id)
+            try await store.saveWorkspaceReliably(tasks: mergedTasks, supplyStock: mergedStock, for: joined.id,
+                                                  mirror: .privateOnly(destinationPrivateIDs))
             let registration = try await commitAcceptedShareWhileSerialized(
                 accepted, commit: commit, preparedHousehold: joined,
                 tasks: mergedTasks, supplyStock: mergedStock
@@ -2240,7 +2242,7 @@ final class DataStore {
 
     func exportData() async -> Data? {
         await householdWorkspaceStore.withSerializedAccess {
-            await store.exportBackup(householdId: activeHouseholdId)
+            await store.exportBackup(householdId: activeHouseholdId, mirror: householdIndex.taskMirror(for: activeHouseholdId))
         }
     }
 
@@ -2251,7 +2253,7 @@ final class DataStore {
     func importData(_ backup: TaskStore.AppBackup) async {
         let householdID = activeHouseholdId
         await householdWorkspaceStore.withSerializedAccess {
-            await store.importBackup(backup, householdId: householdID)
+            await store.importBackup(backup, householdId: householdID, mirror: householdIndex.taskMirror(for: householdID))
         }
         await load()
     }

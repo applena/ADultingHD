@@ -158,7 +158,7 @@ final class HouseholdInvitationTests: XCTestCase {
         XCTAssertEqual(f.cloud.fetchCount, 1)
         XCTAssertTrue(f.cloud.uploads.isEmpty)
         XCTAssertNil(f.data.pendingHouseholdInvitation)
-        let sourceTasks = await f.storage.loadTasks(for: f.sourceID)
+        let sourceTasks = await f.storage.loadTasks(for: f.sourceID, mirror: .all)
         XCTAssertEqual(sourceTasks.map(\.id), [sourceTask.id])
 
         let reopened = DataStore.isolated(store: TaskStore(directory: f.root), invitationClient: f.cloud.client)
@@ -256,7 +256,7 @@ final class HouseholdInvitationTests: XCTestCase {
         XCTAssertEqual(Set(f.data.tasks.map(\.id)), [destinationTask.id, bathroom.id])
         XCTAssertEqual(f.cloud.uploads.last?.map(\.id), [bathroom.id])
         XCTAssertEqual(f.cloud.acceptCount, 1)
-        let savedSource = await f.storage.loadTasks(for: f.sourceID)
+        let savedSource = await f.storage.loadTasks(for: f.sourceID, mirror: .all)
         XCTAssertEqual(Set(savedSource.map(\.id)), [bathroom.id, personal.id])
 
         try await f.data.mergeChores(from: f.sourceID, into: destinationID)
@@ -283,7 +283,7 @@ final class HouseholdInvitationTests: XCTestCase {
         XCTAssertTrue(f.data.tasks.isEmpty)
         XCTAssertEqual(f.data.listHouseholds().count, 2)
         XCTAssertFalse(f.data.isJoiningHousehold)
-        let savedSource = await f.storage.loadTasks(for: f.sourceID)
+        let savedSource = await f.storage.loadTasks(for: f.sourceID, mirror: .all)
         XCTAssertEqual(savedSource.map(\.id), [bathroom.id])
         f.cloud.failingUpload = false
         try await f.data.mergeChores(from: f.sourceID, into: destinationID)
@@ -340,7 +340,7 @@ final class HouseholdInvitationTests: XCTestCase {
         XCTAssertEqual(f.data.profile.totalTasksCompleted, taskCountBefore)
         XCTAssertEqual(Set(f.data.completions.map(\.id)), originalCompletions)
         XCTAssertEqual(f.data.completions.first?.householdId, f.sourceID)
-        let sourceBackup = await f.storage.loadTasks(for: f.sourceID)
+        let sourceBackup = await f.storage.loadTasks(for: f.sourceID, mirror: .all)
         let sourceStock = await f.storage.loadSupplyStock(for: f.sourceID)
         XCTAssertEqual(Set(sourceBackup.map(\.id)), [duplicateID, addition.id, personal.id])
         XCTAssertEqual(sourceStock["Private medicine"], .low)
@@ -377,7 +377,7 @@ final class HouseholdInvitationTests: XCTestCase {
         try await f.data.acceptPendingHouseholdInvitation(id: id, mergeFrom: f.sourceID)
         XCTAssertEqual(f.cloud.acceptCount, 1)
         XCTAssertEqual(f.cloud.uploads.map { $0.map(\.id) }, [[sourceTask.id], [sourceTask.id]])
-        let sourceBackup = await f.storage.loadTasks(for: f.sourceID)
+        let sourceBackup = await f.storage.loadTasks(for: f.sourceID, mirror: .all)
         XCTAssertEqual(sourceBackup.map(\.id), [sourceTask.id])
         XCTAssertEqual(f.data.tasks.map(\.id), [sourceTask.id])
     }
@@ -401,7 +401,7 @@ final class HouseholdInvitationTests: XCTestCase {
         XCTAssertEqual(f.data.tasks.map(\.id), [sourceTask.id])
         XCTAssertEqual(f.data.pendingHouseholdInvitation?.id, id)
         XCTAssertEqual(f.data.listHouseholds().count, 1)
-        let sourceBackup = await f.storage.loadTasks(for: f.sourceID)
+        let sourceBackup = await f.storage.loadTasks(for: f.sourceID, mirror: .all)
         XCTAssertEqual(sourceBackup.map(\.id), [sourceTask.id])
         f.cloud.onFetch = nil
         try await f.data.acceptPendingHouseholdInvitation(id: id, mergeFrom: f.sourceID)
@@ -430,7 +430,7 @@ final class HouseholdInvitationTests: XCTestCase {
         XCTAssertEqual(f.data.listHouseholds().map(\.id), [f.sourceID])
         XCTAssertEqual(f.data.tasks.map(\.id), [sourceTask.id])
         XCTAssertEqual(f.data.pendingHouseholdInvitation?.id, id)
-        let sourceBackup = await f.storage.loadTasks(for: f.sourceID)
+        let sourceBackup = await f.storage.loadTasks(for: f.sourceID, mirror: .all)
         XCTAssertEqual(sourceBackup.map(\.id), [sourceTask.id])
 
         try FileManager.default.removeItem(at: indexURL)
@@ -483,7 +483,7 @@ final class HouseholdInvitationTests: XCTestCase {
         XCTAssertEqual(f.data.activeHouseholdId, unrelatedID)
         XCTAssertEqual(f.data.tasks.map(\.id), [unrelatedTask.id])
         let joined = try XCTUnwrap(f.data.listHouseholds().first(where: { !$0.ownerIsCurrentUser }))
-        let joinedTasks = await f.storage.loadTasks(for: joined.id)
+        let joinedTasks = await f.storage.loadTasks(for: joined.id, mirror: .all)
         XCTAssertEqual(joinedTasks.map(\.id), [sourceTask.id])
         XCTAssertEqual(f.cloud.uploads.first?.map(\.id), [sourceTask.id])
     }

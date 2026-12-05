@@ -353,26 +353,48 @@ actor TaskStore {
 
     // MARK: - Tasks (per-household scoped)
 
-    func loadTasks(for householdId: UUID) -> [HouseholdTask] {
-        let local = scopedLocal("tasks.json", householdId: householdId)
-        let cloud = scopedCloud("tasks.json", householdId: householdId)
-        guard let loaded = loadValid([HouseholdTask].self, local: local, cloud: cloud,
+    /// The iCloud name of a task file. A `.privateOnly` copy is partial, so
+    /// it gets its own name: a device that still treats the household as
+    /// unshared (or stops sharing it before the full copy is back) must never
+    /// load it as the whole task list.
+    private static func cloudTaskFilename(_ name: String, mirror: TaskMirror) -> String {
+        mirror == .all ? name : "private_" + name
+    }
+
+    /// With `.privateOnly`, shared tasks come from the local copy alone:
+    /// CloudKit delivers them, and the full iCloud copy left from before
+    /// sharing must not override that. Private tasks come from whichever of
+    /// the local copy and the private iCloud copy is newer.
+    func loadTasks(for householdId: UUID, mirror: TaskMirror) -> [HouseholdTask] {
+        let local = (tasks: scopedLocal("tasks.json", householdId: householdId),
+                     planning: scopedLocal("task_planning.json", householdId: householdId))
+        let cloud = scopedCloud(Self.cloudTaskFilename("tasks.json", mirror: mirror), householdId: householdId).map {
+            (tasks: $0, planning: scopedCloud(Self.cloudTaskFilename("task_planning.json", mirror: mirror),
+                                              householdId: householdId) ?? $0)
+        }
+        let loaded: [HouseholdTask]
+        if mirror == .all {
+            loaded = loadTaskFiles(local, cloud: cloud) ?? []
+        } else {
+            let localTasks = loadTaskFiles(local, cloud: nil) ?? []
+            let privateSource = loadTaskFiles(local, cloud: cloud) ?? localTasks
+            let shared = localTasks.filter { !mirror.carries($0) }
+            let sharedIDs = Set(shared.map(\.id))
+            loaded = shared + privateSource.filter { mirror.carries($0) && !sharedIDs.contains($0.id) }
+        }
+        logger.info("Loaded \(loaded.count) tasks for household \(householdId.uuidString, privacy: .public)")
+        return loaded
+    }
+
+    /// The newest readable copy of `tasks.json`, with its planning sidecar restored.
+    private func loadTaskFiles(_ local: (tasks: URL, planning: URL), cloud: (tasks: URL, planning: URL)?) -> [HouseholdTask]? {
+        guard let loaded = loadValid([HouseholdTask].self, local: local.tasks, cloud: cloud?.tasks,
                                      validate: { Set($0.map(\.id)).count == $0.count }) else {
-            return []
+            return nil
         }
         let sourceFields = (try? decoder.decode([StoredTaskPlanningFields].self, from: loaded.data)) ?? []
-        let metadata = loadValid(
-            [TaskPlanningMetadata].self,
-            local: scopedLocal("task_planning.json", householdId: householdId),
-            cloud: scopedCloud("task_planning.json", householdId: householdId)
-        )?.value ?? []
-        let restoredTasks = Self.restoringPlanningMetadata(
-            loaded.value,
-            sourceFields: sourceFields,
-            metadata: metadata
-        )
-        logger.info("Loaded \(restoredTasks.count) tasks for household \(householdId.uuidString, privacy: .public)")
-        return restoredTasks
+        let metadata = loadValid([TaskPlanningMetadata].self, local: local.planning, cloud: cloud?.planning)?.value ?? []
+        return Self.restoringPlanningMetadata(loaded.value, sourceFields: sourceFields, metadata: metadata)
     }
 
     private func encodedTaskFiles(_ tasks: [HouseholdTask]) throws -> (tasks: Data, planning: Data) {
@@ -391,16 +413,30 @@ actor TaskStore {
         return (try encoder.encode(tasks), try encoder.encode(metadata))
     }
 
-    func saveTasks(_ tasks: [HouseholdTask], for householdId: UUID) {
-        guard let files = try? encodedTaskFiles(tasks) else { return }
-        let local = scopedLocal("tasks.json", householdId: householdId)
-        let cloud = scopedCloud("tasks.json", householdId: householdId)
-        dualWriteAt(files.tasks, local: local, cloud: cloud)
-        dualWriteAt(
-            files.planning,
-            local: scopedLocal("task_planning.json", householdId: householdId),
-            cloud: scopedCloud("task_planning.json", householdId: householdId)
-        )
+    /// Each task file's name, its local bytes, and its iCloud name and bytes.
+    private func taskFileWrites(
+        _ tasks: [HouseholdTask], mirror: TaskMirror
+    ) throws -> [(name: String, local: Data, cloudName: String, cloud: Data)] {
+        let local = try encodedTaskFiles(tasks)
+        let cloud = mirror == .all ? local : try encodedTaskFiles(tasks.filter(mirror.carries))
+        return [
+            (name: "tasks.json", local: local.tasks,
+             cloudName: Self.cloudTaskFilename("tasks.json", mirror: mirror), cloud: cloud.tasks),
+            (name: "task_planning.json", local: local.planning,
+             cloudName: Self.cloudTaskFilename("task_planning.json", mirror: mirror), cloud: cloud.planning)
+        ]
+    }
+
+    func saveTasks(_ tasks: [HouseholdTask], for householdId: UUID, mirror: TaskMirror) {
+        guard let files = try? taskFileWrites(tasks, mirror: mirror) else { return }
+        for file in files {
+            do {
+                try writeLocal(file.local, to: scopedLocal(file.name, householdId: householdId))
+                mirrorToCloud(file.cloud, at: scopedCloud(file.cloudName, householdId: householdId))
+            } catch {
+                logger.error("Could not save \(file.name, privacy: .public): \(error.localizedDescription)")
+            }
+        }
         logger.info("Saved \(tasks.count) tasks for household \(householdId.uuidString, privacy: .public)")
     }
 
@@ -409,19 +445,17 @@ actor TaskStore {
     func saveWorkspaceReliably(
         tasks: [HouseholdTask],
         supplyStock: [String: SupplyStock],
-        for householdId: UUID
+        for householdId: UUID,
+        mirror: TaskMirror
     ) throws {
-        let taskFiles = try encodedTaskFiles(tasks)
-        let files = [
-            ("tasks.json", taskFiles.tasks),
-            ("task_planning.json", taskFiles.planning),
-            ("supply_stock.json", try encoder.encode(supplyStock))
-        ]
-        for (name, data) in files {
-            try writeLocal(data, to: scopedLocal(name, householdId: householdId))
+        let stock = try encoder.encode(supplyStock)
+        let files = try taskFileWrites(tasks, mirror: mirror)
+            + [("supply_stock.json", stock, "supply_stock.json", stock)]
+        for file in files {
+            try writeLocal(file.local, to: scopedLocal(file.name, householdId: householdId))
         }
-        for (name, data) in files {
-            mirrorToCloud(data, at: scopedCloud(name, householdId: householdId))
+        for file in files {
+            mirrorToCloud(file.cloud, at: scopedCloud(file.cloudName, householdId: householdId))
         }
     }
 
@@ -616,11 +650,11 @@ actor TaskStore {
         var exportedAt: Date? { ISO8601DateFormatter().date(from: exported) }
     }
 
-    func exportBackup(householdId: UUID) -> Data? {
+    func exportBackup(householdId: UUID, mirror: TaskMirror) -> Data? {
         let backup = AppBackup(
             version: 1,
             exported: ISO8601DateFormatter().string(from: Date()),
-            tasks: loadTasks(for: householdId),
+            tasks: loadTasks(for: householdId, mirror: mirror),
             profile: loadProfile(),
             completions: loadCompletions()
         )
@@ -637,17 +671,17 @@ actor TaskStore {
         return backup
     }
 
-    func importBackup(from data: Data, householdId: UUID) -> Bool {
+    func importBackup(from data: Data, householdId: UUID, mirror: TaskMirror) -> Bool {
         guard let backup = Self.decodeBackup(data) else {
             logger.error("Rejected unreadable or invalid backup")
             return false
         }
-        importBackup(backup, householdId: householdId)
+        importBackup(backup, householdId: householdId, mirror: mirror)
         return true
     }
 
-    func importBackup(_ backup: AppBackup, householdId: UUID) {
-        saveTasks(backup.tasks, for: householdId)
+    func importBackup(_ backup: AppBackup, householdId: UUID, mirror: TaskMirror) {
+        saveTasks(backup.tasks, for: householdId, mirror: mirror)
         saveProfile(backup.profile)
         saveCompletions(backup.completions)
         logger.info("Imported backup with \(backup.tasks.count) tasks into household \(householdId.uuidString, privacy: .public)")

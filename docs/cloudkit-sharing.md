@@ -222,6 +222,16 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   and is removed locally. `CloudSyncState` is per device and stored only
   locally (`households/<id>/cloud_state.json`), never in the synced index. Older builds still re-upload what they hold,
   so every member needs a build with this change for deletes to stick.
+- **One channel per task.** A cloud-backed household's shared tasks reach the
+  user's other devices through CloudKit only (the owner's other devices pull
+  the zone from the private database). Its iCloud Documents copy holds only
+  its private tasks, in `private_tasks.json` and `private_task_planning.json`
+  (`TaskMirror`), so a whole-file iCloud reload can't undo a CloudKit pull.
+  Shared tasks load from the local copy alone; private ones from whichever of
+  the local copy and the private iCloud copy is newer. The partial copy has its
+  own name so a device that still treats the household as unshared never loads
+  it as the whole list. Completions, supply stock and the profile are still
+  mirrored whole.
 - **Members.** The zone cache keeps the household's `CKShare`. A member
   whose `MemberProfile` was written by someone no longer accepted in the share
   is a former member (`Household.formerMemberIDs`). Former members leave the

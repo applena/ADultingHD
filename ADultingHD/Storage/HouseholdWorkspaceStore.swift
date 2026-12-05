@@ -174,7 +174,7 @@ final class HouseholdWorkspaceStore {
             return Snapshot(householdIndex: index, workspaceUpdate: .unchanged)
         }
         let activeHouseholdID = index.activeHouseholdId
-        let tasks = await store.loadTasks(for: activeHouseholdID)
+        let tasks = await store.loadTasks(for: activeHouseholdID, mirror: index.taskMirror(for: activeHouseholdID))
         let supplyStock = await store.loadSupplyStock(for: activeHouseholdID)
         return Snapshot(
             householdIndex: index,
@@ -212,7 +212,7 @@ final class HouseholdWorkspaceStore {
     }
 
     private func seedEmptyWorkspace(for householdID: UUID) async {
-        await store.saveTasks([], for: householdID)
+        await store.saveTasks([], for: householdID, mirror: .all)
         await store.saveSupplyStock([:], for: householdID)
     }
 }
