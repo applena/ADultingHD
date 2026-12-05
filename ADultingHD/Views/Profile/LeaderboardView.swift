@@ -57,7 +57,7 @@ struct LeaderboardView: View {
             members: dataStore.householdProfiles, completions: contributions, referenceDate: date
         )
         return List {
-            if dataStore.activeHousehold.isCloudBacked, dataStore.cloudSyncProblem != nil {
+            if dataStore.activeSyncProblemMessage != nil {
                 Section { CloudSyncProblemRow() }
             }
             Section {

@@ -17,8 +17,9 @@ struct CloudKitZoneChanges {
 /// token to fetch from next. Pulls fetch only what changed since that token
 /// and apply it here, so a pull with no remote changes transfers no records,
 /// and the cache always holds the whole zone: a record missing from it was
-/// deleted. Only the app's own record types are kept (not the root record or
-/// the share). Losing the cache only costs one full fetch.
+/// deleted. Only the app's own record types and the share (for its
+/// participants) are kept, not the root record. Losing the cache only costs
+/// one full fetch.
 @MainActor
 final class CloudKitZoneCache {
     struct Zone {
@@ -56,7 +57,7 @@ final class CloudKitZoneCache {
 
     nonisolated static let cachedTypes: Set<String> = [
         RecordType.task, RecordType.personalTaskTombstone, RecordType.completion,
-        RecordType.profile, RecordType.supplyStock,
+        RecordType.profile, RecordType.supplyStock, CKRecord.SystemType.share,
     ]
 
     /// Nil keeps the cache in memory only (tests).
@@ -117,7 +118,7 @@ final class CloudKitZoneCache {
         for archived in stored.records {
             // One unreadable record makes the cache untrustworthy as a
             // picture of the whole zone: start over with a full fetch.
-            guard let record = try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKRecord.self, from: archived) else {
+            guard let record = try? NSKeyedUnarchiver.unarchivedObject(ofClasses: [CKRecord.self, CKShare.self], from: archived) as? CKRecord else {
                 return nil
             }
             zone.records[record.recordID.recordName] = record

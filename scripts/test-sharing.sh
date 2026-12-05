@@ -211,7 +211,7 @@ printf '\n'
 if [ -z "$SHARE_URL" ]; then
     warn "Share URL not detected in logs after ${URL_WAIT_SECS}s."
     warn "Check Xcode → Window → Devices and Simulators → Simulator A logs for a line like:"
-    warn "  ☁️ Created household share: https://www.icloud.com/share/..."
+    warn "  ☁️ Household share URL: https://www.icloud.com/share/..."
     printf '\n'
     read -rp "Paste the share URL manually: " SHARE_URL
 fi

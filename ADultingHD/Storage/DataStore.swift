@@ -101,6 +101,21 @@ final class DataStore {
     /// Why a shared household isn't syncing right now. The next successful
     /// pull, or a push with no failures, clears it.
     private(set) var cloudSyncProblem: CloudSyncProblem?
+    /// Joined households whose zone this device can no longer reach. Kept in
+    /// memory only; the next pull finds out again.
+    private(set) var lostAccessHouseholdIDs: Set<UUID> = []
+
+    var activeHouseholdLostAccess: Bool { lostAccessHouseholdIDs.contains(activeHouseholdId) }
+
+    /// What to tell the user about the active shared household's sync, if
+    /// anything.
+    var activeSyncProblemMessage: String? {
+        guard activeHousehold.isCloudBacked else { return nil }
+        if activeHouseholdLostAccess {
+            return "You no longer have access to this shared home. Its owner stopped sharing it or removed you. Keep a private copy, or remove it."
+        }
+        return cloudSyncProblem?.message
+    }
     private let invitationClient: HouseholdInvitationClient
 
     struct PendingOnboardingShare: Identifiable {
@@ -286,8 +301,9 @@ final class DataStore {
             ?? Household.newLocal(id: householdIndex.activeHouseholdId, name: Household.defaultName, members: [])
     }
 
+    /// People in the active household now; former members are left out.
     var householdProfiles: [UserProfile] {
-        activeHousehold.members
+        activeHousehold.currentMembers
     }
 
     /// Whether the active household has more than one member — the single
@@ -304,7 +320,7 @@ final class DataStore {
     /// The device user or a household member with this id.
     func member(id: UUID?) -> UserProfile? {
         guard let id else { return nil }
-        return id == profile.id ? profile : householdProfiles.first { $0.id == id }
+        return id == profile.id ? profile : activeHousehold.members.first { $0.id == id }
     }
 
     /// "You" for the device user, otherwise the member's name.
@@ -312,8 +328,9 @@ final class DataStore {
         member.id == profile.id ? "You" : member.name
     }
 
+    /// All-time ranking; former members keep their place.
     var leaderboard: [UserProfile] {
-        householdProfiles.sorted { $0.totalXP > $1.totalXP }
+        activeHousehold.members.sorted { $0.totalXP > $1.totalXP }
     }
 
     /// Shared completion history belonging to the active household only.
@@ -1365,14 +1382,36 @@ final class DataStore {
 
             // Remove the server-side share before deleting the local row.
             // Owner deletion revokes every collaborator; joined-household
-            // deletion removes only this device's participation.
-            try await removeCloudKitDataBeforeLocalDeletion(from: [target])
+            // deletion removes only this device's participation, which is
+            // already gone when access was lost.
+            do {
+                try await removeCloudKitDataBeforeLocalDeletion(from: [target])
+            } catch where lostAccessHouseholdIDs.contains(id) {
+                // Nothing left to clean up on a share this user lost.
+            }
+            lostAccessHouseholdIDs.remove(id)
             retainOrphanedPersonalTaskOwnership(from: target)
 
             await performHouseholdTransitionWhileSerialized(
                 HouseholdWorkspaceStore.deleting(id, from: householdIndex, fresh: newLocalHousehold())
             )
             logger.info("🏠 Deleted household \(id.uuidString, privacy: .public)")
+        }
+    }
+
+    /// Keeps a joined household this user lost access to as a private
+    /// household they own, with its tasks and history.
+    func keepPrivateCopy(of id: UUID) async {
+        await householdWorkspaceStore.withSerializedAccess {
+            guard let position = householdIndex.households.firstIndex(where: { $0.id == id }) else { return }
+            ckSync.forgetZoneCache(for: householdIndex.households[position])
+            householdIndex.households[position].detachFromCloud()
+            lostAccessHouseholdIDs.remove(id)
+            cloudSyncProblem = nil
+            cloudSync.forgetMirror(of: id)
+            await cloudSync.updateSyncState(for: id) { $0 = CloudSyncState() }
+            await store.saveHouseholdIndex(householdIndex)
+            logger.info("🏠 Kept a private copy of household \(id.uuidString, privacy: .public)")
         }
     }
 
@@ -1497,10 +1536,18 @@ final class DataStore {
               target.isCloudBacked,
               ckSync.isAvailable else { return true }
         await waitForCloudPushes()
-        guard let payload = await ckSync.pullAll(for: target) else {
-            cloudSyncProblem = .unreachable
+        let payload: CloudKitPayload
+        do {
+            payload = try await ckSync.pullAllRequired(for: target)
+        } catch {
+            if !target.ownerIsCurrentUser, CloudKitSync.meansAccessLost(error) {
+                lostAccessHouseholdIDs.insert(target.id)
+            } else {
+                cloudSyncProblem = .unreachable
+            }
             return false
         }
+        lostAccessHouseholdIDs.remove(target.id)
         cloudSyncProblem = nil
         await applyCloudKitPayloadWhileSerialized(payload, for: target)
         return true
@@ -1563,6 +1610,9 @@ final class DataStore {
             for cloudProfile in payload.profiles where cloudProfile.id != profile.id {
                 householdIndex.households[hIdx].upsertMember(cloudProfile)
             }
+            if let formerMemberIDs = payload.formerMemberIDs?.subtracting([profile.id]) {
+                householdIndex.households[hIdx].formerMemberIDs = formerMemberIDs
+            }
         }
 
         cloudSync.recordPull(
@@ -1575,6 +1625,14 @@ final class DataStore {
         )
         if let fetched = payload.recordIDs {
             await cloudSync.updateSyncState(for: target.id) { $0.seenRecordIDs = fetched.subtracting(pendingDeletions) }
+        }
+        // Chores assigned to someone who left go back to anyone. Only the
+        // owner does this, after the pull is recorded, so the save below
+        // pushes it once instead of every device racing to.
+        if target.ownerIsCurrentUser, let formerMemberIDs = payload.formerMemberIDs, !formerMemberIDs.isEmpty {
+            for position in tasks.indices where tasks[position].defaultAssigneeId.map(formerMemberIDs.contains) == true {
+                tasks[position].defaultAssigneeId = nil
+            }
         }
 
         // A pull never rewrites the device user's profile (that would give a
@@ -1637,6 +1695,10 @@ final class DataStore {
         }
         let target = try await isolateLegacyOnboardingHouseholdWhileSerialized()
         let share = try await ckSync.createOrFetchShare(for: target)
+        #if DEBUG
+        // scripts/test-sharing.sh reads this line to hand the URL to a second simulator.
+        logger.info("☁️ Household share URL: \(share.url?.absoluteString ?? "no url", privacy: .public)")
+        #endif
         await recordShareWhileSerialized(share, for: target.id)
         defaults.set(true, forKey: PrefKey.householdSharingEnabled)
         await ckSync.setupSubscriptions(for: target)

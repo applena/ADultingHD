@@ -231,8 +231,8 @@ struct SettingsView: View {
                             .font(.subheadline)
                         if isSyncing {
                             Text("Syncing…").font(.caption).foregroundStyle(.secondary)
-                        } else if dataStore.activeHousehold.isCloudBacked, let problem = dataStore.cloudSyncProblem {
-                            Text(problem.message)
+                        } else if let problem = dataStore.activeSyncProblemMessage {
+                            Text(problem)
                                 .font(.caption)
                                 .foregroundStyle(Theme.warningRed)
                                 .fixedSize(horizontal: false, vertical: true)

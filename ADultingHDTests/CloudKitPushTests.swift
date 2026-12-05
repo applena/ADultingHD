@@ -14,6 +14,12 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     private var _savedRecords: [CKRecord] = []
     /// Records each query returns, by record type.
     var stored: [String: [CKRecord]] = [:]
+    private var _zoneError: Error?
+    /// Thrown by every zone-change fetch when set.
+    var zoneError: Error? {
+        get { lock.withLock { _zoneError } }
+        set { lock.withLock { _zoneError = newValue } }
+    }
     /// Record names whose save fails (the batch then fails atomically).
     var rejectedRecordNames: Set<String> = []
 
@@ -68,7 +74,8 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     }
 
     func zoneChanges(in zoneID: CKRecordZone.ID, since token: Data?) async throws -> CloudKitZoneChanges {
-        try lock.withLock {
+        if let zoneError { throw zoneError }
+        return try lock.withLock {
             let current = Dictionary(
                 stored.values.joined().map { ($0.recordID.recordName, $0) },
                 uniquingKeysWith: { _, last in last }
