@@ -12,6 +12,8 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     private let lock = NSLock()
     private var _requests: [Request] = []
     private var _savedRecords: [CKRecord] = []
+    /// Records each query returns, by record type.
+    var stored: [String: [CKRecord]] = [:]
     /// Record names whose save fails (the batch then fails atomically).
     var rejectedRecordNames: Set<String> = []
 
@@ -53,7 +55,7 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     func recordsPage(
         matching query: CKQuery, in zoneID: CKRecordZone.ID, continuingFrom cursor: CKQueryOperation.Cursor?
     ) async throws -> (records: [CKRecord], cursor: CKQueryOperation.Cursor?) {
-        ([], nil)
+        (stored[query.recordType] ?? [], nil)
     }
 }
 
@@ -196,5 +198,45 @@ final class CloudKitPushTests: XCTestCase {
         await data.waitForCloudPushes()
 
         XCTAssertEqual(owned.requests, [.init(saved: [], deleted: [dishes.id.uuidString])])
+    }
+
+    // MARK: - Supply stock
+
+    func testChangingASupplyLevelSendsOnlyThatSupply() async throws {
+        let data = try await sharedStore()
+
+        await data.setSupplyStock("Dish soap", stock: .low)
+        await data.waitForCloudPushes()
+
+        let saved = owned.savedRecords
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertEqual(saved.first.flatMap(SupplyStockRecord.decode)?.supply, "Dish soap")
+        XCTAssertEqual(saved.first.flatMap(SupplyStockRecord.decode)?.stock, .low)
+
+        owned.reset()
+        await data.setSupplyStock("Dish soap", stock: .low)
+        await data.waitForCloudPushes()
+        XCTAssertTrue(owned.requests.isEmpty, "The same level again sends nothing")
+    }
+
+    func testPulledSupplyLevelsReplaceLocalOnesAndAreNotSentBack() async throws {
+        let data = try await sharedStore()
+        await data.setSupplyStock("Sponges", stock: .inStock)
+        await data.waitForCloudPushes()
+        let household = data.activeHousehold
+        let zoneID = CKRecordZone.ID(zoneName: household.zoneName)
+        owned.stored[RecordType.supplyStock] = [
+            SupplyStockRecord.record(supply: "Sponges", stock: .out, zoneID: zoneID),
+            SupplyStockRecord.record(supply: "Trash bags", stock: .low, zoneID: zoneID),
+        ]
+        owned.reset()
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        await data.waitForCloudPushes()
+
+        XCTAssertEqual(data.supplyStock["Sponges"], .out)
+        XCTAssertEqual(data.supplyStock["Trash bags"], .low)
+        XCTAssertFalse(owned.savedRecords.contains { $0.recordType == RecordType.supplyStock })
     }
 }

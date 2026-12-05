@@ -1124,6 +1124,7 @@ final class DataStore {
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
             supplyStock[supply] = stock
             await store.saveSupplyStock(supplyStock, for: activeHouseholdId)
+            enqueueCloudPush(for: activeHouseholdId)
         }
     }
 
@@ -1174,12 +1175,14 @@ final class DataStore {
         var completionIDs: Set<UUID> = []
         var profileData: Data?
         var personalTaskIDs: Set<UUID>?
+        var supplyStock: [String: SupplyStock] = [:]
 
         struct Changes {
             let tasks: [HouseholdTask]
             let pushesTasks: Bool
             let completions: [TaskCompletion]
             let profileChanged: Bool
+            let supplyStock: [String: SupplyStock]
         }
 
         /// What differs from the mirror, or nil when nothing does. Marks
@@ -1189,7 +1192,8 @@ final class DataStore {
             shareableCompletions: [TaskCompletion],
             profileData currentProfile: Data?,
             personalTaskIDs personalIDs: Set<UUID>,
-            hasPendingReleases: Bool
+            hasPendingReleases: Bool,
+            supplyStock currentStock: [String: SupplyStock] = [:]
         ) -> Changes? {
             let encoded = current.map { (task: $0, data: try? Self.encoder.encode($0)) }
             let changed = encoded.filter { $0.data == nil || tasks[$0.task.id] != $0.data }
@@ -1197,12 +1201,17 @@ final class DataStore {
             let pushesTasks = !changedTasks.isEmpty || personalTaskIDs != personalIDs || hasPendingReleases
             let newCompletions = shareableCompletions.filter { !completionIDs.contains($0.id) }
             let profileChanged = currentProfile == nil || currentProfile != profileData
-            guard pushesTasks || !newCompletions.isEmpty || profileChanged else { return nil }
+            let changedStock = currentStock.filter { supplyStock[$0.key] != $0.value }
+            guard pushesTasks || !newCompletions.isEmpty || profileChanged || !changedStock.isEmpty else { return nil }
             for (task, data) in changed { tasks[task.id] = data }
             personalTaskIDs = personalIDs
             completionIDs.formUnion(newCompletions.map(\.id))
             profileData = currentProfile
-            return Changes(tasks: changedTasks, pushesTasks: pushesTasks, completions: newCompletions, profileChanged: profileChanged)
+            supplyStock.merge(changedStock) { _, new in new }
+            return Changes(
+                tasks: changedTasks, pushesTasks: pushesTasks, completions: newCompletions,
+                profileChanged: profileChanged, supplyStock: changedStock
+            )
         }
 
         /// Deletes sent and not yet confirmed, so saves in between don't
@@ -1233,6 +1242,7 @@ final class DataStore {
         let cleanupHouseholds: [Household]
         let completions: [TaskCompletion]
         let profile: UserProfile?
+        let supplyStock: [String: SupplyStock]
         let deletions: Set<UUID>
     }
 
@@ -1262,7 +1272,8 @@ final class DataStore {
             ),
             profileData: try? CloudMirror.encoder.encode(profile),
             personalTaskIDs: personalIDs,
-            hasPendingReleases: !releasedIDs.isEmpty
+            hasPendingReleases: !releasedIDs.isEmpty,
+            supplyStock: supplyStock
         )
         let deletions = (cloudSyncStates[householdID]?.pendingDeletions ?? []).subtracting(mirror.deletionsInFlight)
         guard changes != nil || !deletions.isEmpty else { return }
@@ -1278,6 +1289,7 @@ final class DataStore {
             cleanupHouseholds: householdIndex.households,
             completions: changes?.completions ?? [],
             profile: changes?.profileChanged == true ? profile : nil,
+            supplyStock: changes?.supplyStock ?? [:],
             deletions: deletions
         )
         let previous = cloudPushTail
@@ -1329,6 +1341,11 @@ final class DataStore {
         if let profile = push.profile,
            !(await ckSync.pushProfile(profile, household: push.target)) {
             cloudMirrors[householdID]?.profileData = nil
+            failed = true
+        }
+        if !push.supplyStock.isEmpty,
+           !(await ckSync.pushSupplyStock(push.supplyStock, household: push.target)) {
+            for supply in push.supplyStock.keys { cloudMirrors[householdID]?.supplyStock[supply] = nil }
             failed = true
         }
         if failed {
@@ -1810,6 +1827,13 @@ final class DataStore {
         }
         tasks = Self.mergeCloudTasks(sharedCloudTasks, preserving: tasks, completions: completions)
             + localOnly.filter { !remotelyDeleted.contains($0.id) }
+        // Queued pushes landed before this pull, so the zone's levels are
+        // the newest anyone set.
+        let stockChanged = payload.supplyStock.contains { supplyStock[$0.key] != $0.value }
+        if stockChanged {
+            supplyStock.merge(payload.supplyStock) { _, remote in remote }
+            await store.saveSupplyStock(supplyStock, for: target.id)
+        }
 
         // Refresh other members from their latest shared profile. The device
         // user's profile remains authoritative through iCloud Documents.
@@ -1831,6 +1855,7 @@ final class DataStore {
         mirror.completionIDs.subtract(remotelyDeleted)
         mirror.seed(tasks: tasks.filter { cloudTaskIds.contains($0.id) }, completionIDs: payload.completions.map(\.id))
         if mirror.personalTaskIDs == nil { mirror.personalTaskIDs = cloudPersonalTaskIDs }
+        mirror.supplyStock.merge(payload.supplyStock) { _, remote in remote }
         cloudMirrors[target.id] = mirror
         if let fetched = payload.recordIDs {
             await updateCloudSyncState(for: target.id) { $0.seenRecordIDs = fetched.subtracting(pendingDeletions) }
@@ -1964,6 +1989,7 @@ final class DataStore {
             tasks: tasks,
             profile: profile,
             completions: shareableCompletions,
+            supplyStock: supplyStock,
             personalTaskIDs: personalTaskIDs,
             deletingPersonalTaskIDs: releasedPersonalTaskIDs,
             personalCompletionCleanupHouseholds: householdIndex.households,
@@ -1973,6 +1999,7 @@ final class DataStore {
         var mirror = CloudMirror()
         mirror.seed(tasks: tasks.filter { !personalTaskIDs.contains($0.id) }, completionIDs: shareableCompletions.map(\.id))
         mirror.profileData = try? CloudMirror.encoder.encode(profile)
+        mirror.supplyStock = supplyStock
         mirror.personalTaskIDs = personalTaskIDs
         cloudMirrors[sharedTarget.id] = mirror
         if !releasedPersonalTaskIDs.isEmpty,

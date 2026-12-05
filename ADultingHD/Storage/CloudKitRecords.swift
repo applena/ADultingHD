@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import CloudKit
 
@@ -8,6 +9,42 @@ private let sharedJSONEncoder = JSONEncoder()
 private let sharedJSONDecoder = JSONDecoder()
 
 // MARK: - CKRecord conversions
+
+/// One supply's stock level in a shared household. The record name is a hash
+/// of the supply's name, so every member's device writes the same record and
+/// any name (spaces, emoji, any length) makes a valid record name.
+enum SupplyStockRecord {
+    static func recordID(for supply: String, zoneID: CKRecordZone.ID) -> CKRecord.ID {
+        let digest = SHA256.hash(data: Data(supply.utf8)).map { String(format: "%02x", $0) }.joined()
+        return CKRecord.ID(recordName: "supply-" + digest, zoneID: zoneID)
+    }
+
+    static func record(
+        supply: String, stock: SupplyStock, zoneID: CKRecordZone.ID, parentRecordID: CKRecord.ID? = nil
+    ) -> CKRecord {
+        let record = CKRecord(recordType: RecordType.supplyStock, recordID: recordID(for: supply, zoneID: zoneID))
+        if let parentRecordID {
+            record.parent = CKRecord.Reference(recordID: parentRecordID, action: .none)
+        }
+        record["supply"] = supply as CKRecordValue
+        record["stock"] = stock.rawValue as CKRecordValue
+        return record
+    }
+
+    static func records(
+        _ stock: [String: SupplyStock], zoneID: CKRecordZone.ID, parentRecordID: CKRecord.ID? = nil
+    ) -> [CKRecord] {
+        stock.map { record(supply: $0.key, stock: $0.value, zoneID: zoneID, parentRecordID: parentRecordID) }
+    }
+
+    /// The supply and its level; nil for anything else or an unknown level.
+    static func decode(_ record: CKRecord) -> (supply: String, stock: SupplyStock)? {
+        guard record.recordType == RecordType.supplyStock,
+              let supply = record["supply"] as? String,
+              let stock = (record["stock"] as? String).flatMap(SupplyStock.init(rawValue:)) else { return nil }
+        return (supply, stock)
+    }
+}
 
 /// A privacy-preserving CloudKit marker for a task that was removed from the
 /// shared household because it became personal. The marker carries only the
@@ -156,6 +193,11 @@ extension TaskCompletion {
         r["notes"]       = notes as CKRecordValue?
         r["profileId"]   = profileId?.uuidString as CKRecordValue?
         r["oneTimeDueDate"] = oneTimeDueDate as CKRecordValue?
+        // Which consistency bonus this completion earned, so undo on another
+        // device reverses exactly that bonus.
+        if let periodBonuses, let data = try? sharedJSONEncoder.encode(periodBonuses) {
+            r["periodBonuses"] = data as CKRecordValue
+        }
         return r
     }
 
@@ -180,6 +222,8 @@ extension TaskCompletion {
         self.notes = record["notes"] as? String
         self.profileId = (record["profileId"] as? String).flatMap(UUID.init)
         self.oneTimeDueDate = record["oneTimeDueDate"] as? Date
+        self.periodBonuses = (record["periodBonuses"] as? Data)
+            .flatMap { try? sharedJSONDecoder.decode([String: Int].self, from: $0) }
     }
 }
 

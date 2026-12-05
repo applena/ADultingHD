@@ -15,6 +15,9 @@ enum RecordType {
     static let personalTaskTombstone = "PersonalTaskTombstone"
     static let completion = "TaskCompletion"
     static let profile    = "MemberProfile"
+    /// Needs the Production schema deployed before a build that writes it
+    /// ships: a query for an unknown type fails the whole pull.
+    static let supplyStock = "SupplyStock"
     /// Root record for the shared household zone. CKShare needs a concrete
     /// root record to hang off of; this is that placeholder. Record type
     /// names must NOT start with `_` — those are reserved by CloudKit and
@@ -365,6 +368,15 @@ final class CloudKitSync {
                                  in: recordDatabase(for: household))
     }
 
+    /// Changed supply levels in one batched request.
+    func pushSupplyStock(_ stock: [String: SupplyStock], household: Household) async -> Bool {
+        guard isAvailable else { return false }
+        let zoneID = zoneID(for: household)
+        let rootID = rootRecordID(for: household)
+        let records = SupplyStockRecord.records(stock, zoneID: zoneID, parentRecordID: rootID)
+        return await saveRecords(records, in: recordDatabase(for: household))
+    }
+
     /// New completions in one batched request.
     func pushCompletions(_ completions: [TaskCompletion], household: Household) async -> Bool {
         guard isAvailable else { return false }
@@ -382,6 +394,7 @@ final class CloudKitSync {
         tasks: [HouseholdTask],
         profile: UserProfile,
         completions: [TaskCompletion],
+        supplyStock: [String: SupplyStock] = [:],
         personalTaskIDs: Set<UUID> = [],
         deletingPersonalTaskIDs: Set<UUID> = [],
         personalCompletionCleanupHouseholds: [Household] = [],
@@ -404,6 +417,7 @@ final class CloudKitSync {
                 PersonalTaskTombstone(taskID: $0).toCKRecord(zoneID: zoneID, parentRecordID: rootID)
             }
             + sharedCompletions.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
+            + SupplyStockRecord.records(supplyStock, zoneID: zoneID, parentRecordID: rootID)
             // Other members' cached profiles may be stale. Only their own
             // devices can authoritatively publish their profile changes.
             + [profile.toCKRecord(zoneID: zoneID, parentRecordID: rootID)]
@@ -720,8 +734,9 @@ final class CloudKitSync {
             async let personalTaskTombstones = fetchRecords(ofType: RecordType.personalTaskTombstone, from: db, zoneID: zoneID)
             async let completions = fetchRecords(ofType: RecordType.completion, from: db, zoneID: zoneID)
             async let profileRecords = fetchRecords(ofType: RecordType.profile, from: db, zoneID: zoneID)
+            async let supplyRecords = fetchRecords(ofType: RecordType.supplyStock, from: db, zoneID: zoneID)
 
-            let (t, tombstones, c, p) = try await (tasks, personalTaskTombstones, completions, profileRecords)
+            let (t, tombstones, c, p, s) = try await (tasks, personalTaskTombstones, completions, profileRecords, supplyRecords)
             let personalTaskIDs = Set(tombstones.compactMap(PersonalTaskTombstone.taskID(from:)))
                 .union(t.compactMap { task in
                     guard (task["isPersonal"] as? Int ?? 0) == 1 else { return nil }
@@ -740,9 +755,10 @@ final class CloudKitSync {
                 profiles:    decodedProfiles,
                 inviterName: inviterName,
                 personalTaskIDs: personalTaskIDs,
-                recordIDs: Set((t + c).compactMap { UUID(uuidString: $0.recordID.recordName) })
+                recordIDs: Set((t + c).compactMap { UUID(uuidString: $0.recordID.recordName) }),
+                supplyStock: Dictionary(s.compactMap(SupplyStockRecord.decode), uniquingKeysWith: { _, last in last })
             )
-            logger.info("☁️ Pulled \(payload.tasks.count) tasks, \(payload.completions.count) completions, \(payload.profiles.count) profiles and \(payload.personalTaskIDs.count) personal task markers from \(household.zoneName, privacy: .private)")
+            logger.info("☁️ Pulled \(payload.tasks.count) tasks, \(payload.completions.count) completions, \(payload.profiles.count) profiles, \(payload.personalTaskIDs.count) personal task markers and \(payload.supplyStock.count) supply levels from \(household.zoneName, privacy: .private)")
             return payload
         } catch {
             logger.error("☁️ Pull failed: \(error.localizedDescription)")
@@ -1056,6 +1072,8 @@ struct CloudKitPayload {
     /// a complete fetch. A record this device saw before that is missing
     /// here was deleted. Nil when the payload isn't a full zone fetch.
     var recordIDs: Set<UUID>? = nil
+    /// Shared supply levels, by supply name.
+    var supplyStock: [String: SupplyStock] = [:]
 }
 
 // MARK: - Errors

@@ -215,6 +215,9 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
 - **Status.** `DataStore.cloudSyncProblem` explains when a shared home isn't
   syncing (iCloud unavailable, failed push or pull); `CloudSyncProblemRow`
   shows it with Retry.
+- **Supply stock** is shared per supply (`SupplyStock` records). A change
+  sends only that supply; a pull takes the zone's levels, which are the newest
+  anyone set because queued pushes land first.
 - **Active household is per device**, stored in a local-only
   `device_state.json`, so switching homes on one device doesn't switch others.
 
@@ -267,16 +270,18 @@ missing field on the following attempt.
 | Record type | Custom fields and CloudKit types |
 |---|---|
 | `HouseholdTask` | `name` String; `taskDescription` String; `room` String; `category` String; `scheduleFrequency` String; `frequency` String; `planningSchemaVersion` Int64; `legacyCategorySnapshot` String; `legacyFrequencySnapshot` String; `estimatedMinutes` Int64; `difficulty` Int64; `supplies` String List; `isActive` Int64; `lastCompleted` Date/Time; `defaultAssigneeId` String; `isPersonal` Int64; `scheduledWeekdays` Int64 List; `scheduledDayOfMonth` Int64; `scheduledMonth` Int64; `checklist` Bytes |
-| `TaskCompletion` | `taskId` String; `taskName` String; `completedAt` Date/Time; `xpEarned` Int64; `streakBonus` Int64; `notes` String; `profileId` String; `oneTimeDueDate` Date/Time |
+| `TaskCompletion` | `taskId` String; `taskName` String; `completedAt` Date/Time; `xpEarned` Int64; `streakBonus` Int64; `notes` String; `profileId` String; `oneTimeDueDate` Date/Time; `periodBonuses` Bytes (JSON `{period: xp}`) |
 | `MemberProfile` | `name` String; `avatar` String; `totalXP` Int64; `coins` Int64; `currentStreak` Int64; `longestStreak` Int64; `totalTasksCompleted` Int64; `joinDate` Date/Time; `lastActiveDate` Date/Time; `unlockedAchievements` String List; `avatarState` Bytes |
 | `HouseholdRoot` | `title` String |
+| `SupplyStock` | `supply` String; `stock` String (`SupplyStock` raw value). One record per supply, named `supply-<sha256 of the name>` |
 | `PersonalTaskTombstone` | `taskId` String; the UUID-only marker also remains encoded in CloudKit's system record ID and parent relationship |
 
-`HouseholdTask`, `MemberProfile`, `PersonalTaskTombstone`, and `TaskCompletion`
-each require a **QUERYABLE** index on system `recordName` (`___recordID`) in
+`HouseholdTask`, `MemberProfile`, `PersonalTaskTombstone`, `SupplyStock`, and
+`TaskCompletion` each require a **QUERYABLE** index on system `recordName` (`___recordID`) in
 Production. The full-record queries used during joining require these indexes;
-missing one causes “Type is not marked indexable.” These four indexes were
-verified deployed on September 5, 2026.
+missing one causes “Type is not marked indexable.” The first four were
+verified deployed on September 5, 2026. `SupplyStock` (type, fields and index)
+and `TaskCompletion.periodBonuses` were deployed to Production on December 4, 2026.
 
 The system-created `cloudkit.share` record type must also exist in both
 environments. Deploy all pending record types, fields, indexes, and security
