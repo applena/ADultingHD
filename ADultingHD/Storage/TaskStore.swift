@@ -201,10 +201,20 @@ actor TaskStore {
         }
     }
 
-    private func dualWriteAt(_ data: Data, local: URL, cloud: URL?) {
+    /// Mirrors after a local write. A save that changed nothing locally
+    /// leaves a newer iCloud copy alone: another device wrote it and this
+    /// one hasn't loaded it yet, so mirroring would replace that device's
+    /// changes with stale ones.
+    private func mirrorToCloud(_ data: Data, at cloud: URL?, after local: URL, changed: Bool) {
+        if let cloud, !changed, modificationDate(of: cloud) > modificationDate(of: local) { return }
+        mirrorToCloud(data, at: cloud)
+    }
+
+    /// Writes `data` locally and `cloudData` (default: the same bytes) to iCloud.
+    private func dualWriteAt(_ data: Data, local: URL, cloud: URL?, cloudData: Data? = nil) {
         do {
-            try writeLocal(data, to: local)
-            mirrorToCloud(data, at: cloud)
+            let changed = try writeLocal(data, to: local)
+            mirrorToCloud(cloudData ?? data, at: cloud, after: local, changed: changed)
         } catch {
             logger.error("Could not save \(local.lastPathComponent, privacy: .public): \(error.localizedDescription)")
         }
@@ -442,12 +452,9 @@ actor TaskStore {
     /// Writes a household file locally, and its `mirror` share to iCloud
     /// (under `cloudFilename`).
     private func writeMirrored(_ file: (name: String, local: Data, cloud: Data), householdId: UUID, mirror: TaskMirror) {
-        do {
-            try writeLocal(file.local, to: scopedLocal(file.name, householdId: householdId))
-            mirrorToCloud(file.cloud, at: scopedCloud(Self.cloudFilename(file.name, mirror: mirror), householdId: householdId))
-        } catch {
-            logger.error("Could not save \(file.name, privacy: .public): \(error.localizedDescription)")
-        }
+        dualWriteAt(file.local, local: scopedLocal(file.name, householdId: householdId),
+                    cloud: scopedCloud(Self.cloudFilename(file.name, mirror: mirror), householdId: householdId),
+                    cloudData: file.cloud)
     }
 
     func saveTasks(_ tasks: [HouseholdTask], for householdId: UUID, mirror: TaskMirror) {
@@ -468,14 +475,13 @@ actor TaskStore {
     ) throws {
         let stock = try encoder.encode(supplyStock)
         let files = try taskFileWrites(tasks, mirror: mirror)
-        for file in files {
-            try writeLocal(file.local, to: scopedLocal(file.name, householdId: householdId))
+            .map { (name: $0.name, cloudName: Self.cloudFilename($0.name, mirror: mirror), local: $0.local, cloud: $0.cloud) }
+            + [(name: "supply_stock.json", cloudName: "supply_stock.json", local: stock, cloud: stock)]
+        let changed = try files.map { try writeLocal($0.local, to: scopedLocal($0.name, householdId: householdId)) }
+        for (file, changed) in zip(files, changed) {
+            mirrorToCloud(file.cloud, at: scopedCloud(file.cloudName, householdId: householdId),
+                          after: scopedLocal(file.name, householdId: householdId), changed: changed)
         }
-        try writeLocal(stock, to: scopedLocal("supply_stock.json", householdId: householdId))
-        for file in files {
-            mirrorToCloud(file.cloud, at: scopedCloud(Self.cloudFilename(file.name, mirror: mirror), householdId: householdId))
-        }
-        mirrorToCloud(stock, at: scopedCloud("supply_stock.json", householdId: householdId))
     }
 
     static func restoringPlanningMetadata(
@@ -700,9 +706,9 @@ actor TaskStore {
     /// active home; otherwise a relaunch can lose an apparently successful join.
     func saveHouseholdIndexReliably(_ index: HouseholdIndex) throws {
         let data = try encoder.encode(index)
-        try writeLocal(data, to: householdIndexURL)
+        let changed = try writeLocal(data, to: householdIndexURL)
         saveDeviceState(activeHouseholdId: index.activeHouseholdId)
-        mirrorToCloud(data, at: cloudURL(for: Self.indexFilename))
+        mirrorToCloud(data, at: cloudURL(for: Self.indexFilename), after: householdIndexURL, changed: changed)
     }
 
     func deleteHouseholdDirectory(_ householdId: UUID) {

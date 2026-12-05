@@ -220,6 +220,34 @@ final class StorageRecoveryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: cloudURL), cloudData)
     }
 
+    /// #110 step 4: only a real change may replace the profile another
+    /// device wrote. Before, any save (switching households, joining)
+    /// re-mirrored this device's stale copy over it.
+    func testAnUnchangedSaveKeepsANewerProfileFromAnotherDevice() async throws {
+        let root = try temporaryDirectory()
+        let local = root.appendingPathComponent("local")
+        let cloud = root.appendingPathComponent("cloud")
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        var mine = UserProfile()
+        mine.name = "Adam"
+        mine.totalXP = 100
+        await store.saveProfile(mine)
+        try FileManager.default.setAttributes([.modificationDate: older],
+                                              ofItemAtPath: local.appendingPathComponent("profile.json").path)
+        var theirs = mine
+        theirs.totalXP = 140
+        let cloudURL = cloud.appendingPathComponent("profile.json")
+        try write(encode(theirs), at: cloudURL, modified: newer)
+
+        await store.saveProfile(mine)
+        XCTAssertEqual(try Data(contentsOf: cloudURL), try encode(theirs))
+
+        mine.totalXP = 120
+        await store.saveProfile(mine)
+        let loaded = await store.loadProfile()
+        XCTAssertEqual(loaded.totalXP, 120, "A real change still syncs")
+    }
+
     func testPlanningSidecarFallsBackToValidCopyForLegacyTasks() async throws {
         let root = try temporaryDirectory()
         let local = root.appendingPathComponent("local")

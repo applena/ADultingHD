@@ -234,7 +234,9 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   household keeps its own `households/<id>/completions.json`, and a
   cloud-backed one mirrors only its private tasks' completions
   (`private_completions.json`). Supply stock and the profile are still
-  mirrored whole.
+  mirrored whole, newest copy wins. A save that changes nothing locally never
+  replaces a newer iCloud copy, so switching households or joining can't
+  roll back XP earned on another device.
 - **Members.** The zone cache keeps the household's `CKShare`. A member
   whose `MemberProfile` was written by someone no longer accepted in the share
   is a former member (`Household.formerMemberIDs`). Former members leave the
