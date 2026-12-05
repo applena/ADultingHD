@@ -144,6 +144,12 @@ final class DataStore {
         self.widgetDefaults = widgetDefaults
         householdWorkspaceStore = HouseholdWorkspaceStore(store: store)
         cloudSync = HouseholdSyncCoordinator(ckSync: ckSync, store: store)
+        reloads.rerun = { [weak self] kind in
+            switch kind {
+            case .local: await self?.load()
+            case .cloudKit: await self?.pullFromCloudKit()
+            }
+        }
         cloudSync.onPushFinished = { [weak self] failed in self?.cloudPushFinished(failed: failed) }
         cloudSync.onReleasesSynced = { [weak self] householdID, taskIDs in
             await self?.personalTaskReleasesSynced(taskIDs, in: householdID)
@@ -154,18 +160,10 @@ final class DataStore {
     private var notificationManager: NotificationManager?
     @ObservationIgnored
     private var syncObserverTokens: [NSObjectProtocol] = []
-    /// Reentrancy guard. `load()` and `pullFromCloudKit()` both overwrite all
-    /// `@Observable` state wholesale; allowing them to interleave causes view
-    /// bodies to observe torn state mid-update, which SwiftUI has historically
-    /// crashed on. Both paths early-return when set, but coalesce the dropped
-    /// request through `pendingReload` so a CloudKit push that arrives during
-    /// an in-progress iCloud reload isn't lost.
+    /// Runs one `load()` or `pullFromCloudKit()` at a time and collapses
+    /// bursts of them into a single follow-up.
     @ObservationIgnored
-    private var isReloading = false
-    @ObservationIgnored
-    private var pendingReload: PendingReload?
-
-    private enum PendingReload { case local, cloudKit }
+    private let reloads = ReloadCoalescer()
 
     /// Today's start-of-day, tracked as `@Observable` state so `dueTasks`/
     /// `overdueTasks` re-evaluate when the calendar day rolls over while the
@@ -334,19 +332,10 @@ final class DataStore {
     // MARK: - Load
 
     func load() async {
-        if isReloading {
-            // Upgrade a queued cloudKit reload over a local one; a cloudKit
-            // pull also refreshes the local state after merge.
-            if pendingReload != .cloudKit { pendingReload = .local }
-            return
-        }
-        isReloading = true
-        defer {
-            isReloading = false
-            drainPendingReload()
-        }
-        await householdWorkspaceStore.withSerializedAccess {
-            await loadSerializedWorkspace()
+        await reloads.run(.local) {
+            await householdWorkspaceStore.withSerializedAccess {
+                await loadSerializedWorkspace()
+            }
         }
     }
 
@@ -474,17 +463,6 @@ final class DataStore {
             var scoped = completion
             scoped.householdId = owners.first
             return scoped
-        }
-    }
-
-    private func drainPendingReload() {
-        guard let pending = pendingReload else { return }
-        pendingReload = nil
-        Task { @MainActor [weak self] in
-            switch pending {
-            case .local: await self?.load()
-            case .cloudKit: await self?.pullFromCloudKit()
-            }
         }
     }
 
@@ -1514,18 +1492,13 @@ final class DataStore {
     /// Returns false only when a CloudKit pull was attempted and failed.
     @discardableResult
     func pullFromCloudKit() async -> Bool {
-        if isReloading {
-            pendingReload = .cloudKit
-            return true
-        }
-        isReloading = true
-        defer {
-            isReloading = false
-            drainPendingReload()
-        }
-        return await householdWorkspaceStore.withSerializedAccess {
-            await pullSerializedWorkspaceFromCloudKit(for: activeHousehold)
-        }
+        // A pull that has to wait for the running one reports success; it
+        // runs right after.
+        await reloads.run(.cloudKit) {
+            await householdWorkspaceStore.withSerializedAccess {
+                await pullSerializedWorkspaceFromCloudKit(for: activeHousehold)
+            }
+        } ?? true
     }
 
     @discardableResult
@@ -1549,7 +1522,7 @@ final class DataStore {
     func syncNow() async -> Bool {
         // A reload already in flight would make load() return at once and
         // report a sync that hasn't happened yet; wait it out first.
-        while isReloading { try? await Task.sleep(for: .milliseconds(100)) }
+        await reloads.waitUntilIdle()
         await load()
         guard isHouseholdSharingEnabled, activeHousehold.isCloudBacked else { return true }
         await ckSync.setup()
