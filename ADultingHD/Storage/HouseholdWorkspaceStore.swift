@@ -18,6 +18,42 @@ final class HouseholdWorkspaceStore {
         case removeInactive(UUID)
     }
 
+    /// Deleting `id`: drop it if inactive, else switch to another household,
+    /// else start over in `fresh`.
+    nonisolated static func deleting(
+        _ id: UUID, from index: HouseholdIndex, fresh: @autoclosure () -> Household
+    ) -> Transition {
+        if index.activeHouseholdId != id { return .removeInactive(id) }
+        if let next = index.households.first(where: { $0.id != id }) {
+            return .removeAndActivate(removedID: id, activeID: next.id)
+        }
+        return .replaceAndActivate(removedID: id, household: fresh())
+    }
+
+    /// Leaving the joined household `id` for onboarding: switch to a
+    /// household this user owns, else start over in `fresh`.
+    nonisolated static func leaving(
+        _ id: UUID, from index: HouseholdIndex, fresh: @autoclosure () -> Household
+    ) -> Transition {
+        if let owned = index.households.first(where: \.ownerIsCurrentUser) {
+            return .removeAndActivate(removedID: id, activeID: owned.id)
+        }
+        return .replaceAndActivate(removedID: id, household: fresh())
+    }
+
+    /// `index` with household `id` renamed; nil when it's gone. A rename by
+    /// the user ends its first-launch bootstrap status; onboarding naming
+    /// keeps it.
+    nonisolated static func renaming(
+        _ id: UUID, to name: String, in index: HouseholdIndex, keepsBootstrap: Bool = false
+    ) -> HouseholdIndex? {
+        guard let position = index.households.firstIndex(where: { $0.id == id }) else { return nil }
+        var index = index
+        index.households[position].name = name
+        if !keepsBootstrap { index.households[position].isOnboardingBootstrap = false }
+        return index
+    }
+
     enum WorkspaceUpdate {
         case unchanged
         case loaded(tasks: [HouseholdTask], supplyStock: [String: SupplyStock])

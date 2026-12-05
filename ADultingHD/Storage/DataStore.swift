@@ -1257,13 +1257,9 @@ final class DataStore {
             guard !joined.ownerIsCurrentUser else { return nil }
             retainOrphanedPersonalTaskOwnership(from: joined)
 
-            let transition: HouseholdWorkspaceStore.Transition
-            if let existingLocal = householdIndex.households.first(where: \.ownerIsCurrentUser) {
-                transition = .removeAndActivate(removedID: joined.id, activeID: existingLocal.id)
-            } else {
-                transition = .replaceAndActivate(removedID: joined.id, household: newLocalHousehold())
-            }
-            await performHouseholdTransitionWhileSerialized(transition)
+            await performHouseholdTransitionWhileSerialized(
+                HouseholdWorkspaceStore.leaving(joined.id, from: householdIndex, fresh: newLocalHousehold())
+            )
             pendingNameClash = nil
             return joined
         }
@@ -1339,11 +1335,9 @@ final class DataStore {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         await householdWorkspaceStore.withSerializedAccess {
-            if let idx = householdIndex.households.firstIndex(where: { $0.id == id }) {
-                householdIndex.households[idx].name = trimmed
-                householdIndex.households[idx].isOnboardingBootstrap = false
-                await store.saveHouseholdIndex(householdIndex)
-            }
+            guard let renamed = HouseholdWorkspaceStore.renaming(id, to: trimmed, in: householdIndex) else { return }
+            householdIndex = renamed
+            await store.saveHouseholdIndex(renamed)
         }
     }
 
@@ -1354,10 +1348,12 @@ final class DataStore {
         let trimmed = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         await householdWorkspaceStore.withSerializedAccess {
-            guard let idx = householdIndex.households.firstIndex(where: { $0.id == activeHouseholdId }),
-                  isLocallyPristineOnboardingBootstrap(householdIndex.households[idx]) else { return }
-            householdIndex.households[idx].name = "\(trimmed)'s Home"
-            await store.saveHouseholdIndex(householdIndex)
+            guard isLocallyPristineOnboardingBootstrap(activeHousehold),
+                  let renamed = HouseholdWorkspaceStore.renaming(
+                      activeHouseholdId, to: "\(trimmed)'s Home", in: householdIndex, keepsBootstrap: true
+                  ) else { return }
+            householdIndex = renamed
+            await store.saveHouseholdIndex(renamed)
         }
     }
 
@@ -1373,15 +1369,9 @@ final class DataStore {
             try await removeCloudKitDataBeforeLocalDeletion(from: [target])
             retainOrphanedPersonalTaskOwnership(from: target)
 
-            let transition: HouseholdWorkspaceStore.Transition
-            if activeHouseholdId != id {
-                transition = .removeInactive(id)
-            } else if let next = householdIndex.households.first(where: { $0.id != id }) {
-                transition = .removeAndActivate(removedID: id, activeID: next.id)
-            } else {
-                transition = .replaceAndActivate(removedID: id, household: newLocalHousehold())
-            }
-            await performHouseholdTransitionWhileSerialized(transition)
+            await performHouseholdTransitionWhileSerialized(
+                HouseholdWorkspaceStore.deleting(id, from: householdIndex, fresh: newLocalHousehold())
+            )
             logger.info("🏠 Deleted household \(id.uuidString, privacy: .public)")
         }
     }
