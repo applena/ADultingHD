@@ -34,7 +34,7 @@ final class DataStoreTests: XCTestCase {
         cloudTask.createdAt = Date(timeIntervalSince1970: 1_800_000_000)
         cloudTask.scheduledOverrideDate = nil
 
-        let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask], completions: [])
+        let merged = CloudMerge.mergeCloudTasks([cloudTask], preserving: [localTask], completions: [])
 
         XCTAssertEqual(merged.first?.name, "Cloud name")
         XCTAssertEqual(merged.first?.createdAt, createdAt)
@@ -56,7 +56,7 @@ final class DataStoreTests: XCTestCase {
         cloudTask.scheduledOverrideDate = nil
         cloudTask.lastCompleted = TestFixtures.date(2024, 3, 8)
 
-        let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask], completions: [])
+        let merged = CloudMerge.mergeCloudTasks([cloudTask], preserving: [localTask], completions: [])
 
         XCTAssertNil(merged.first?.scheduledOverrideDate)
         XCTAssertEqual(merged.first?.lastCompleted, TestFixtures.date(2024, 3, 8))
@@ -69,7 +69,7 @@ final class DataStoreTests: XCTestCase {
         cloudTask.scheduledOverrideDate = nil
         let housemateDone = completion(of: localTask, at: TestFixtures.date(2024, 3, 5))
 
-        let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask], completions: [housemateDone])
+        let merged = CloudMerge.mergeCloudTasks([cloudTask], preserving: [localTask], completions: [housemateDone])
 
         XCTAssertNil(merged.first?.scheduledOverrideDate)
         XCTAssertEqual(merged.first?.isDue(on: TestFixtures.date(2024, 3, 6)), false)
@@ -82,7 +82,7 @@ final class DataStoreTests: XCTestCase {
         var cloudTask = localTask
         cloudTask.scheduledOverrideDate = nil
 
-        let merged = DataStore.mergeCloudTasks(
+        let merged = CloudMerge.mergeCloudTasks(
             [cloudTask], preserving: [localTask],
             completions: [completion(of: localTask, at: TestFixtures.date(2024, 3, 2))]
         )
@@ -100,7 +100,7 @@ final class DataStoreTests: XCTestCase {
             completion(of: localTask, at: TestFixtures.date(2024, 3, 10)),
         ]
 
-        let merged = DataStore.mergeCloudTasks([cloudTask], preserving: [localTask], completions: history)
+        let merged = CloudMerge.mergeCloudTasks([cloudTask], preserving: [localTask], completions: history)
 
         XCTAssertEqual(merged.first?.lastCompleted, TestFixtures.date(2024, 3, 10))
     }
@@ -377,11 +377,11 @@ final class DataStoreTests: XCTestCase {
     func testRemoteDeletionNeedsACompleteFetchAndSkipsPrivateTasks() {
         let kept = UUID(), deleted = UUID(), personal = UUID()
         let seen: Set<UUID> = [kept, deleted, personal]
-        XCTAssertEqual(DataStore.remotelyDeletedIDs(seen: seen, fetched: [kept], privateTaskIDs: [personal]), [deleted])
+        XCTAssertEqual(CloudMerge.remotelyDeletedIDs(seen: seen, fetched: [kept], privateTaskIDs: [personal]), [deleted])
         // Without a complete fetch nothing counts as deleted.
-        XCTAssertEqual(DataStore.remotelyDeletedIDs(seen: seen, fetched: nil, privateTaskIDs: []), [])
+        XCTAssertEqual(CloudMerge.remotelyDeletedIDs(seen: seen, fetched: nil, privateTaskIDs: []), [])
         // First pull after updating: nothing seen yet, nothing deleted.
-        XCTAssertEqual(DataStore.remotelyDeletedIDs(seen: [], fetched: [kept], privateTaskIDs: []), [])
+        XCTAssertEqual(CloudMerge.remotelyDeletedIDs(seen: [], fetched: [kept], privateTaskIDs: []), [])
     }
 
     func testCloudSyncStateIsKeptLocallyPerHousehold() async throws {

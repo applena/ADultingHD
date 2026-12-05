@@ -1770,76 +1770,34 @@ final class DataStore {
         let preCompletionIDs = Set(completions.map(\.id))
         let preRank = leaderboard.firstIndex(where: { $0.id == profile.id }).map { $0 + 1 }
 
-        // Personal tasks are intentionally local-only. Keep a local personal
-        // copy, while a UUID-only CloudKit marker removes any stale shared
-        // copy from this device without exposing the task's private details.
-        let localPersonalTaskIDs = Set(tasks.filter(\.isPersonal).map(\.id))
-        let cloudPersonalTaskIDs = payload.personalTaskIDs
-            .union(payload.tasks.filter(\.isPersonal).map(\.id))
         let current = householdIndex.households.first(where: { $0.id == target.id }) ?? target
-        let persistedPrivateTaskIDs = householdIndex.orphanedPersonalTaskIDs
-            .union(current.allPrivateTaskIDs)
         let releasedPersonalTaskIDs = current.pendingPersonalTaskReleases
         let syncState = await cloudSyncState(for: target.id)
         let pendingDeletions = syncState.pendingDeletions
-        let sharedCloudTasks = payload.tasks.filter {
-            !pendingDeletions.contains($0.id)
-                && !$0.isPersonal
-                && !localPersonalTaskIDs.contains($0.id)
-                && !cloudPersonalTaskIDs.contains($0.id)
-                && !persistedPrivateTaskIDs.contains($0.id)
-        }
-        // Merge tasks: union by ID, keeping local custom and personal tasks
-        // that are not part of the shared CloudKit snapshot.
-        let cloudTaskIds = Set(sharedCloudTasks.map(\.id))
-        let localOnly = tasks.filter { task in
-            !cloudTaskIds.contains(task.id)
-                && (!cloudPersonalTaskIDs.contains(task.id)
-                    || task.isPersonal
-                    || releasedPersonalTaskIDs.contains(task.id))
-        }
-        // Merge completions: union by ID
-        let personalTaskIDs = localPersonalTaskIDs
-            .union(cloudPersonalTaskIDs)
-            .union(persistedPrivateTaskIDs)
-        // Records someone else deleted (a task removed, a completion undone)
-        // leave this device too, so they can't come back or be undone twice.
-        let remotelyDeleted = Self.remotelyDeletedIDs(
-            seen: syncState.seenRecordIDs,
-            fetched: payload.recordIDs,
-            privateTaskIDs: personalTaskIDs
-        )
-        let newCompletions = payload.completions.filter {
-            cloudTaskIds.contains($0.taskId) && !personalTaskIDs.contains($0.taskId)
-                && !preCompletionIDs.contains($0.id)
-                && !pendingDeletions.contains($0.id)
-        }.map { completion in
-            var scoped = completion
-            scoped.householdId = target.id
-            return scoped
-        }
-        let keptCompletions = completions.filter {
-            !(remotelyDeleted.contains($0.id) && ($0.householdId == nil || $0.householdId == target.id))
-        }
-        completions = (keptCompletions + newCompletions).sorted { $0.completedAt > $1.completedAt }
-        for task in localOnly where remotelyDeleted.contains(task.id) {
+        let merge = CloudMerge.apply(payload, to: CloudMerge.Local(
+            tasks: tasks,
+            completions: completions,
+            supplyStock: supplyStock,
+            persistedPrivateTaskIDs: householdIndex.orphanedPersonalTaskIDs.union(current.allPrivateTaskIDs),
+            releasedPersonalTaskIDs: releasedPersonalTaskIDs,
+            pendingDeletions: pendingDeletions,
+            seenRecordIDs: syncState.seenRecordIDs
+        ), householdID: target.id)
+        for task in merge.removedTasks {
             notificationManager?.cancelTaskReminder(for: task)
         }
-        tasks = Self.mergeCloudTasks(sharedCloudTasks, preserving: tasks, completions: completions)
-            + localOnly.filter { !remotelyDeleted.contains($0.id) }
-        // Queued pushes landed before this pull, so the zone's levels are
-        // the newest anyone set.
-        let stockChanged = payload.supplyStock.contains { supplyStock[$0.key] != $0.value }
-        if stockChanged {
-            supplyStock.merge(payload.supplyStock) { _, remote in remote }
+        completions = merge.completions
+        tasks = merge.tasks
+        if let mergedStock = merge.supplyStock {
+            supplyStock = mergedStock
             await store.saveSupplyStock(supplyStock, for: target.id)
         }
 
         // Refresh other members from their latest shared profile. The device
         // user's profile remains authoritative through iCloud Documents.
         if let hIdx = householdIndex.households.firstIndex(where: { $0.id == activeHouseholdId }) {
-            householdIndex.households[hIdx].cloudPersonalTaskIDs = cloudPersonalTaskIDs.subtracting(releasedPersonalTaskIDs)
-            householdIndex.households[hIdx].personalTaskIDs.formUnion(localPersonalTaskIDs)
+            householdIndex.households[hIdx].cloudPersonalTaskIDs = merge.cloudPersonalTaskIDs.subtracting(releasedPersonalTaskIDs)
+            householdIndex.households[hIdx].personalTaskIDs.formUnion(merge.localPersonalTaskIDs)
             if let inviterName = payload.inviterName {
                 householdIndex.households[hIdx].inviterName = inviterName
             }
@@ -1851,10 +1809,10 @@ final class DataStore {
         // Seed the mirror with what the zone holds, so only real local
         // changes are pushed later.
         var mirror = cloudMirrors[target.id] ?? CloudMirror()
-        for id in remotelyDeleted { mirror.tasks[id] = nil }
-        mirror.completionIDs.subtract(remotelyDeleted)
-        mirror.seed(tasks: tasks.filter { cloudTaskIds.contains($0.id) }, completionIDs: payload.completions.map(\.id))
-        if mirror.personalTaskIDs == nil { mirror.personalTaskIDs = cloudPersonalTaskIDs }
+        for id in merge.remotelyDeleted { mirror.tasks[id] = nil }
+        mirror.completionIDs.subtract(merge.remotelyDeleted)
+        mirror.seed(tasks: tasks.filter { merge.cloudTaskIDs.contains($0.id) }, completionIDs: payload.completions.map(\.id))
+        if mirror.personalTaskIDs == nil { mirror.personalTaskIDs = merge.cloudPersonalTaskIDs }
         mirror.supplyStock.merge(payload.supplyStock) { _, remote in remote }
         cloudMirrors[target.id] = mirror
         if let fetched = payload.recordIDs {
@@ -1870,57 +1828,6 @@ final class DataStore {
 
         detectHouseholdChanges(preProfiles: preProfiles, preCompletionIDs: preCompletionIDs, preRank: preRank)
         detectNameClashInJoinedHouseholds()
-    }
-
-    /// Ids this device saw in the zone before that a complete fetch no
-    /// longer has: someone deleted them. A partial or missing fetch proves
-    /// nothing, and private tasks are never in the zone to begin with.
-    nonisolated static func remotelyDeletedIDs(
-        seen: Set<UUID>, fetched: Set<UUID>?, privateTaskIDs: Set<UUID>
-    ) -> Set<UUID> {
-        guard let fetched else { return [] }
-        return seen.subtracting(fetched).subtracting(privateTaskIDs)
-    }
-
-    /// CloudKit's production schema predates the local-only recurrence fields.
-    /// Keep those values for tasks already known on this device while taking
-    /// the cloud record as the source of truth for the shared task fields.
-    /// A newly joined device has no local anchor and therefore uses the
-    /// server-managed record creation date from `HouseholdTask.init(from:)`.
-    ///
-    /// `lastCompleted` comes from the merged completion history when the task
-    /// has any (so undo still moves it back), else from the cloud record. A
-    /// local reschedule or one-time due date is dropped once that date is
-    /// newer than what this device knew: a housemate already did the chore.
-    static func mergeCloudTasks(
-        _ cloudTasks: [HouseholdTask],
-        preserving localTasks: [HouseholdTask],
-        completions: [TaskCompletion]
-    ) -> [HouseholdTask] {
-        let localByID = Dictionary(localTasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let latestCompletion = latestCompletionDates(completions)
-        return cloudTasks.map { cloudTask in
-            var merged = cloudTask
-            merged.lastCompleted = latestCompletion[cloudTask.id] ?? cloudTask.lastCompleted
-            guard let localTask = localByID[cloudTask.id] else { return merged }
-            if cloudTask.lastCompleted == nil, localTask.lastCompleted == nil {
-                merged.createdAt = localTask.createdAt
-            }
-            merged.templateID = localTask.templateID
-            merged.createdBy = localTask.createdBy
-            let completedElsewhere = (merged.lastCompleted ?? .distantPast) > (localTask.lastCompleted ?? .distantPast)
-            if !completedElsewhere {
-                merged.scheduledOverrideDate = localTask.scheduledOverrideDate
-            }
-            return merged
-        }
-    }
-
-    /// Each task's most recent completion: the source of `lastCompleted`.
-    static func latestCompletionDates(_ completions: [TaskCompletion]) -> [UUID: Date] {
-        completions.reduce(into: [:]) { result, completion in
-            result[completion.taskId] = max(result[completion.taskId] ?? .distantPast, completion.completedAt)
-        }
     }
 
     private func detectHouseholdChanges(preProfiles: [UserProfile], preCompletionIDs: Set<UUID>, preRank: Int?) {
@@ -2432,7 +2339,7 @@ final class DataStore {
             let cloudTasks = payload.tasks.filter { !$0.isPersonal && !destinationPrivateIDs.contains($0.id) }
             let cloudIDs = Set(cloudTasks.map(\.id))
             let savedCompletions = completions.filter { $0.householdId == joined.id }
-            let destinationTasks = Self.mergeCloudTasks(
+            let destinationTasks = CloudMerge.mergeCloudTasks(
                 cloudTasks, preserving: savedTasks, completions: savedCompletions + payload.completions
             )
                 + savedTasks.filter { !cloudIDs.contains($0.id) && (!payload.personalTaskIDs.contains($0.id) || $0.isPersonal) }
