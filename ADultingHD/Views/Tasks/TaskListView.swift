@@ -328,14 +328,7 @@ struct TaskListView: View {
                         )
                     }
                 } header: {
-                    HStack {
-                        Label(room, systemImage: Theme.roomIcon(room))
-                            .foregroundStyle(Theme.roomColor(room))
-                        Spacer()
-                        Text("\(tasks.count)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
+                    CountedSectionHeader(room: room, count: tasks.count)
                 }
             }
         }

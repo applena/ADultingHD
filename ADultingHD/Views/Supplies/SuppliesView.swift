@@ -158,13 +158,7 @@ struct SuppliesView: View {
                     SupplyRow(supply: entry.name, tasks: entry.tasks, stock: entry.stock)
                 }
             } header: {
-                HStack {
-                    Text("Needs Attention")
-                    Spacer()
-                    Text("\(partitioned.attention.count)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+                CountedSectionHeader("Needs Attention", count: partitioned.attention.count)
             }
         }
 
@@ -173,13 +167,7 @@ struct SuppliesView: View {
                 SupplyRow(supply: entry.name, tasks: entry.tasks, stock: entry.stock)
             }
         } header: {
-            HStack {
-                Text("In Stock")
-                Spacer()
-                Text("\(partitioned.inStock.count)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
+            CountedSectionHeader("In Stock", count: partitioned.inStock.count)
         }
     }
 
@@ -201,14 +189,7 @@ struct SuppliesView: View {
                     SupplyRow(supply: entry.name, tasks: entry.tasks, stock: entry.stock)
                 }
             } header: {
-                HStack {
-                    Label(room, systemImage: Theme.roomIcon(room))
-                        .foregroundStyle(Theme.roomColor(room))
-                    Spacer()
-                    Text("\(supplies.count)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+                CountedSectionHeader(room: room, count: supplies.count)
             }
         }
     }
