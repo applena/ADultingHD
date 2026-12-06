@@ -38,16 +38,13 @@ final class CloudKitMembershipTests: XCTestCase {
         XCTAssertEqual(decoded?.formerMemberIDs, [gone.id])
     }
 
-    func testAPrivateCopyKeepsTasksThatWerePrivateInTheShare() {
-        let journal = UUID()
+    func testAPrivateCopyGetsAZoneOfItsOwn() {
         var household = Household.newJoined(name: "Friends", members: [], zoneName: "zone", ownerUserRecordName: "_owner")
-        household.cloudPersonalTaskIDs = [journal]
 
         household.detachFromCloud()
 
         XCTAssertTrue(household.ownerIsCurrentUser)
         XCTAssertFalse(household.isCloudBacked)
-        XCTAssertEqual(household.allPrivateTaskIDs, [journal])
         XCTAssertNotEqual(household.zoneName, "zone")
     }
 

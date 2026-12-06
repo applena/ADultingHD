@@ -348,40 +348,36 @@ final class DataStoreTests: XCTestCase {
         let profile = Data("profile".utf8)
 
         // First save: everything is new.
-        let first = mirror.takeChanges(tasks: tasks, shareableCompletions: history, profileData: profile,
-                                       personalTaskIDs: [], hasPendingReleases: false)
+        let first = mirror.takeChanges(tasks: tasks, shareableCompletions: history, profileData: profile)
         XCTAssertEqual(first?.tasks.count, 3)
         XCTAssertEqual(first?.completions.count, 3)
         XCTAssertEqual(first?.profileChanged, true)
 
         // Nothing changed: nothing to send.
-        XCTAssertNil(mirror.takeChanges(tasks: tasks, shareableCompletions: history, profileData: profile,
-                                        personalTaskIDs: [], hasPendingReleases: false))
+        XCTAssertNil(mirror.takeChanges(tasks: tasks, shareableCompletions: history, profileData: profile))
 
         // One completion: one task, one completion, the profile.
         tasks[1].lastCompleted = Date()
         let done = completion(of: tasks[1], at: Date())
-        let next = mirror.takeChanges(tasks: tasks, shareableCompletions: history + [done], profileData: Data("xp".utf8),
-                                      personalTaskIDs: [], hasPendingReleases: false)
+        let next = mirror.takeChanges(tasks: tasks, shareableCompletions: history + [done], profileData: Data("xp".utf8))
         XCTAssertEqual(next?.tasks.map(\.id), [tasks[1].id])
         XCTAssertEqual(next?.completions.map(\.id), [done.id])
         XCTAssertEqual(next?.profileChanged, true)
 
-        // Marking a task personal sends a task push even with no edits.
-        let personal = mirror.takeChanges(tasks: tasks, shareableCompletions: history + [done], profileData: Data("xp".utf8),
-                                          personalTaskIDs: [tasks[0].id], hasPendingReleases: false)
-        XCTAssertEqual(personal?.pushesTasks, true)
-        XCTAssertEqual(personal?.tasks.isEmpty, true)
+        // A record the zone no longer holds is sent again in full.
+        mirror.forget([tasks[0].id])
+        let resent = mirror.takeChanges(tasks: tasks, shareableCompletions: history + [done], profileData: Data("xp".utf8))
+        XCTAssertEqual(resent?.tasks.map(\.id), [tasks[0].id])
     }
 
     func testRemoteDeletionNeedsACompleteFetchAndSkipsPrivateTasks() {
         let kept = UUID(), deleted = UUID(), personal = UUID()
         let seen: Set<UUID> = [kept, deleted, personal]
-        XCTAssertEqual(CloudMerge.remotelyDeletedIDs(seen: seen, fetched: [kept], privateTaskIDs: [personal]), [deleted])
+        XCTAssertEqual(CloudMerge.remotelyDeletedIDs(seen: seen, fetched: [kept], personal: [personal]), [deleted])
         // Without a complete fetch nothing counts as deleted.
-        XCTAssertEqual(CloudMerge.remotelyDeletedIDs(seen: seen, fetched: nil, privateTaskIDs: []), [])
+        XCTAssertEqual(CloudMerge.remotelyDeletedIDs(seen: seen, fetched: nil, personal: []), [])
         // First pull after updating: nothing seen yet, nothing deleted.
-        XCTAssertEqual(CloudMerge.remotelyDeletedIDs(seen: [], fetched: [kept], privateTaskIDs: []), [])
+        XCTAssertEqual(CloudMerge.remotelyDeletedIDs(seen: [], fetched: [kept], personal: []), [])
     }
 
     func testCloudSyncStateIsKeptLocallyPerHousehold() async throws {
@@ -647,10 +643,58 @@ final class DataStoreTests: XCTestCase {
         householdTask.isPersonal = false
         await reloaded.updateTask(householdTask)
         XCTAssertFalse(reloaded.tasks.first?.isPersonal == true)
-        XCTAssertFalse(reloaded.activeHousehold.personalTaskIDs.contains(personal.id))
+        XCTAssertTrue(reloaded.completions.allSatisfy(\.isPersonal), "Earlier personal completions stay personal")
     }
 
-    func testPersonalTaskOwnershipSurvivesTaskDeletion() async throws {
+    /// Older builds kept a task's privacy in id sets in households.json.
+    /// The first load marks those tasks' completions personal (and this
+    /// household's completions of its personal tasks), then drops the sets.
+    func testLoadMigratesLegacyPrivateTaskIDsOntoCompletions() async throws {
+        let root = try temporaryDirectory()
+        let storage = TaskStore(directory: root)
+        let home = Household.newLocal(name: "Home", members: [UserProfile()])
+        let other = UUID()
+        var journal = makeTask()
+        journal.isPersonal = true
+        let (legacyPrivate, orphaned, shared) = (UUID(), UUID(), makeTask())
+        await storage.saveTasks([journal, shared], for: home.id, mirror: .all)
+        try await storage.saveHouseholdIndexReliably(HouseholdIndex(
+            households: [home], activeHouseholdId: home.id, schemaVersion: HouseholdIndex.currentSchemaVersion
+        ))
+        let indexURL = root.appendingPathComponent("households.json")
+        var index = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: indexURL)) as? [String: Any])
+        var households = try XCTUnwrap(index["households"] as? [[String: Any]])
+        households[0]["personalTaskIDs"] = [legacyPrivate.uuidString]
+        index["households"] = households
+        index["orphanedPersonalTaskIDs"] = [orphaned.uuidString]
+        try JSONSerialization.data(withJSONObject: index).write(to: indexURL)
+
+        let history = [
+            TestFixtures.completion(taskId: legacyPrivate, householdId: home.id),
+            TestFixtures.completion(taskId: orphaned, householdId: other),
+            TestFixtures.completion(taskId: journal.id, householdId: home.id),
+            TestFixtures.completion(taskId: journal.id, householdId: other),
+            TestFixtures.completion(taskId: shared.id, householdId: home.id),
+        ]
+        await storage.saveCompletions(history, mirrors: [home.id: .all])
+
+        let dataStore = DataStore.isolated(store: storage)
+        await dataStore.load()
+
+        let personal = Dictionary(uniqueKeysWithValues: dataStore.completions.map { ($0.id, $0.isPersonal) })
+        XCTAssertEqual(history.map { personal[$0.id] }, [true, true, true, false, false],
+                       "Legacy ids mark every household's history; a personal task marks only its own home's")
+        let written = try String(contentsOf: indexURL, encoding: .utf8)
+        XCTAssertFalse(written.contains("personalTaskIDs"))
+        XCTAssertFalse(written.contains("orphanedPersonalTaskIDs"))
+
+        let reloaded = DataStore.isolated(store: storage)
+        await reloaded.load()
+        XCTAssertEqual(Set(reloaded.completions.filter(\.isPersonal).map(\.id)), Set(history.prefix(3).map(\.id)),
+                       "The marks were saved")
+    }
+
+    func testAPersonalTasksCompletionsStayPersonalAfterTheTaskIsDeleted() async throws {
         let dataStore = DataStore.isolated()
         await dataStore.createHousehold(name: "Personal task test")
 
@@ -658,14 +702,14 @@ final class DataStoreTests: XCTestCase {
         task.isPersonal = true
         await dataStore.addCustomTask(task)
         let storedTask = try XCTUnwrap(dataStore.tasks.first)
-
+        await dataStore.completeTask(storedTask)
         await dataStore.deleteTask(storedTask)
 
-        let household = try XCTUnwrap(dataStore.listHouseholds().first)
-        XCTAssertTrue(household.personalTaskIDs.contains(task.id))
+        XCTAssertEqual(dataStore.completions.map(\.isPersonal), [true])
+        XCTAssertTrue(dataStore.householdContributions.isEmpty)
     }
 
-    func testReturningPersonalTaskToHouseholdScopeReleasesOwnership() async throws {
+    func testAPersonalTaskMadeSharedAgainKeepsItsHistoryPersonal() async throws {
         let dataStore = DataStore.isolated()
         await dataStore.createHousehold(name: "Scope transition test")
 
@@ -673,15 +717,14 @@ final class DataStoreTests: XCTestCase {
         task.isPersonal = true
         await dataStore.addCustomTask(task)
         var householdTask = try XCTUnwrap(dataStore.tasks.first)
-        XCTAssertTrue(dataStore.listHouseholds().first?.personalTaskIDs.contains(task.id) == true)
+        await dataStore.completeTask(householdTask)
 
         householdTask.isPersonal = false
         await dataStore.updateTask(householdTask)
+        let shared = try XCTUnwrap(dataStore.tasks.first)
 
-        let household = try XCTUnwrap(dataStore.listHouseholds().first)
-        XCTAssertFalse(household.personalTaskIDs.contains(task.id))
-        XCTAssertTrue(household.pendingPersonalTaskReleases.contains(task.id))
-        XCTAssertFalse(dataStore.tasks.first?.isPersonal == true)
+        XCTAssertFalse(shared.isPersonal)
+        XCTAssertEqual(dataStore.completions.map(\.isPersonal), [true])
     }
 
     func testResolveNameClashUsesTrimmedCaseInsensitiveComparison() async {

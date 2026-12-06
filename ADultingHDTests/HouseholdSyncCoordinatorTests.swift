@@ -36,9 +36,8 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         supplyStock: [String: SupplyStock] = [:]
     ) -> HouseholdSyncCoordinator.Snapshot {
         .init(
-            target: household, tasks: tasks, completions: completions, privateTaskIDs: { [] },
-            profile: profile, personalTaskIDs: [], releasedTaskIDs: [], supplyStock: supplyStock,
-            cleanupHouseholds: [household]
+            target: household, tasks: tasks, completions: completions,
+            profile: profile, supplyStock: supplyStock
         )
     }
 
@@ -83,7 +82,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
     func testQueuedDeletionsAreSentOnceAndForgotten() async {
         let profile = UserProfile()
         let gone = UUID()
-        await coordinator.queueDeletion(of: gone, in: household.id)
+        await coordinator.queueDeletion(of: [gone], in: household.id)
 
         coordinator.enqueue(snapshot(profile: profile))
         coordinator.enqueue(snapshot(profile: profile))
@@ -94,17 +93,35 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertTrue(state.pendingDeletions.isEmpty)
     }
 
+    /// Made personal, then shared again before the deletion was sent: the
+    /// deletion is dropped and the task is sent again in full.
+    func testACancelledDeletionIsNotSentAndTheTaskIsResent() async {
+        let profile = UserProfile()
+        let journal = task("Journal")
+        coordinator.enqueue(snapshot(tasks: [journal], profile: profile))
+        await coordinator.waitForPushes()
+        database.reset()
+
+        await coordinator.queueDeletion(of: [journal.id], in: household.id)
+        await coordinator.cancelDeletion(of: journal.id, in: household.id)
+        coordinator.enqueue(snapshot(tasks: [journal], profile: profile))
+        await coordinator.waitForPushes()
+
+        XCTAssertEqual(database.requests.flatMap(\.deleted), [])
+        XCTAssertEqual(database.requests.flatMap(\.saved), [journal.id.uuidString])
+    }
+
     func testPulledAndSharedRecordsAreNotSentBack() async {
         let profile = UserProfile()
         let pulled = task("Dishes")
         let gone = task("Laundry")
         coordinator.recordShareSnapshot(
             of: household.id, tasks: [gone], completionIDs: [], profile: profile,
-            personalTaskIDs: [], supplyStock: ["Soap": .low]
+            supplyStock: ["Soap": .low]
         )
         coordinator.recordPull(
             into: household.id, remotelyDeleted: [gone.id], tasks: [pulled], completionIDs: [],
-            personalTaskIDs: [], supplyStock: ["Soap": .out]
+            supplyStock: ["Soap": .out]
         )
 
         coordinator.enqueue(snapshot(tasks: [pulled], profile: profile, supplyStock: ["Soap": .out]))

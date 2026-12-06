@@ -46,41 +46,6 @@ enum SupplyStockRecord {
     }
 }
 
-/// A privacy-preserving CloudKit marker for a task that was removed from the
-/// shared household because it became personal. The marker carries only the
-/// task UUID, so other household members can remove an old shared copy without
-/// receiving the task's name, schedule, notes, or checklist.
-struct PersonalTaskTombstone {
-    private static let recordNamePrefix = "personal-task-"
-    let taskID: UUID
-
-    static func recordID(for taskID: UUID, zoneID: CKRecordZone.ID) -> CKRecord.ID {
-        CKRecord.ID(recordName: recordNamePrefix + taskID.uuidString, zoneID: zoneID)
-    }
-
-    func toCKRecord(zoneID: CKRecordZone.ID, parentRecordID: CKRecord.ID? = nil) -> CKRecord {
-        let record = CKRecord(
-            recordType: RecordType.personalTaskTombstone,
-            recordID: Self.recordID(for: taskID, zoneID: zoneID)
-        )
-        if let parentRecordID {
-            record.parent = CKRecord.Reference(recordID: parentRecordID, action: .none)
-        }
-        // CloudKit does not allow an empty custom record type to be promoted
-        // from Development to Production. Keep the marker privacy-preserving
-        // by storing only the task UUID (the same value already encoded in
-        // the record ID); no task content crosses the household boundary.
-        record["taskId"] = taskID.uuidString as CKRecordValue
-        return record
-    }
-
-    static func taskID(from record: CKRecord) -> UUID? {
-        guard record.recordType == RecordType.personalTaskTombstone else { return nil }
-        guard record.recordID.recordName.hasPrefix(recordNamePrefix) else { return nil }
-        return UUID(uuidString: String(record.recordID.recordName.dropFirst(recordNamePrefix.count)))
-    }
-}
-
 extension HouseholdTask {
     func toCKRecord(zoneID: CKRecordZone.ID, parentRecordID: CKRecord.ID? = nil) -> CKRecord {
         let recordID = CKRecord.ID(recordName: id.uuidString, zoneID: zoneID)

@@ -59,7 +59,7 @@ enum HouseholdInvitationPreview {
             if failOnce && fetchCount == 1 { throw PreviewError.interrupted }
             return CloudKitPayload(
                 tasks: tasks, completions: [], profiles: [owner],
-                inviterName: "Alex", personalTaskIDs: []
+                inviterName: "Alex"
             )
         }
 

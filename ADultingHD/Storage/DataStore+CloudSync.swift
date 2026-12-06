@@ -7,28 +7,6 @@ private let logger = Logger(subsystem: "net.shadowpuppet.ADultingHD", category: 
 /// Pushing to and pulling from a shared household's CloudKit zone, and
 /// preparing a share.
 extension DataStore {
-    private func personalTaskIDsForSync(householdID: UUID) -> Set<UUID> {
-        guard let household = householdIndex.households.first(where: { $0.id == householdID }) else {
-            return Set(tasks.filter(\.isPersonal).map(\.id))
-        }
-        return household.personalTaskIDs
-            .union(household.cloudPersonalTaskIDs)
-            .subtracting(household.pendingPersonalTaskReleases)
-            .union(tasks.filter(\.isPersonal).map(\.id))
-    }
-
-    /// Completions are global across household workspaces, so every personal
-    /// ownership source must be excluded before uploading to any one zone.
-    func privateTaskIDsForCompletionSync() -> Set<UUID> {
-        var privateTaskIDs = Set<UUID>()
-        for household in householdIndex.households {
-            privateTaskIDs.formUnion(household.allPrivateTaskIDs)
-        }
-        privateTaskIDs.formUnion(householdIndex.orphanedPersonalTaskIDs)
-        privateTaskIDs.formUnion(tasks.filter(\.isPersonal).map(\.id))
-        return privateTaskIDs
-    }
-
     /// The household to push to, or nil when a save must stay local: sharing
     /// is off on this device, CloudKit is unavailable, or the household has
     /// no zone (never shared or joined). Sharing one household must not make
@@ -60,28 +38,14 @@ extension DataStore {
     /// Call with the workspace lock held; the network work happens later.
     func enqueueCloudPush(for householdID: UUID) {
         guard let target = cloudKitSyncTarget(for: householdID) else { return }
-        let personalIDs = personalTaskIDsForSync(householdID: householdID)
         cloudSync.enqueue(.init(
             target: target,
-            // Personal tasks never go to the zone; changes to which tasks
-            // are personal are tracked by `personalTaskIDs`.
-            tasks: tasks.filter { !$0.isPersonal && !personalIDs.contains($0.id) },
+            // Personal tasks and their completions never go to the zone.
+            tasks: tasks.filter { !$0.isPersonal },
             completions: completions,
-            privateTaskIDs: privateTaskIDsForCompletionSync,
             profile: profile,
-            personalTaskIDs: personalIDs,
-            releasedTaskIDs: target.pendingPersonalTaskReleases,
-            supplyStock: supplyStock,
-            cleanupHouseholds: householdIndex.households
+            supplyStock: supplyStock
         ))
-    }
-
-    /// Personal tasks made shared again reached the zone: stop tracking them.
-    func personalTaskReleasesSynced(_ taskIDs: Set<UUID>, in householdID: UUID) async {
-        guard let position = householdIndex.households.firstIndex(where: { $0.id == householdID }) else { return }
-        editHouseholdIndex { $0.households[position].pendingPersonalTaskReleases.subtract(taskIDs) }
-        editHouseholdIndex { $0.households[position].cloudPersonalTaskIDs.subtract(taskIDs) }
-        await store.saveHouseholdIndex(householdIndex)
     }
 
     func cloudPushFinished(failed: Bool) {
@@ -92,11 +56,12 @@ extension DataStore {
         }
     }
 
-    /// Remember to delete this record from a shared household's zone; the
-    /// next push sends it, and retries until it lands.
-    func queueCloudDeletion(of id: UUID, in householdID: UUID) async {
-        guard householdIndex.households.first(where: { $0.id == householdID })?.isCloudBacked == true else { return }
-        await cloudSync.queueDeletion(of: id, in: householdID)
+    /// Remember to delete these records from a shared household's zone; the
+    /// next push sends them, and retries until they land.
+    func queueCloudDeletion(of ids: Set<UUID>, in householdID: UUID) async {
+        guard !ids.isEmpty,
+              householdIndex.households.first(where: { $0.id == householdID })?.isCloudBacked == true else { return }
+        await cloudSync.queueDeletion(of: ids, in: householdID)
     }
 
 
@@ -279,16 +244,12 @@ extension DataStore {
         let preCompletionIDs = Set(completions.map(\.id))
         let preRank = leaderboard.firstIndex(where: { $0.id == profile.id }).map { $0 + 1 }
 
-        let current = householdIndex.households.first(where: { $0.id == target.id }) ?? target
-        let releasedPersonalTaskIDs = current.pendingPersonalTaskReleases
         let syncState = await cloudSync.syncState(for: target.id)
         let pendingDeletions = syncState.pendingDeletions
         let merge = CloudMerge.apply(payload, to: CloudMerge.Local(
             tasks: tasks,
             completions: completions,
             supplyStock: supplyStock,
-            persistedPrivateTaskIDs: householdIndex.orphanedPersonalTaskIDs.union(current.allPrivateTaskIDs),
-            releasedPersonalTaskIDs: releasedPersonalTaskIDs,
             pendingDeletions: pendingDeletions,
             seenRecordIDs: syncState.seenRecordIDs
         ), householdID: target.id)
@@ -305,8 +266,6 @@ extension DataStore {
         // Refresh other members from their latest shared profile. The device
         // user's profile remains authoritative through iCloud Documents.
         if let hIdx = householdIndex.households.firstIndex(where: { $0.id == activeHouseholdId }) {
-            editHouseholdIndex { $0.households[hIdx].cloudPersonalTaskIDs = merge.cloudPersonalTaskIDs.subtracting(releasedPersonalTaskIDs) }
-            editHouseholdIndex { $0.households[hIdx].personalTaskIDs.formUnion(merge.localPersonalTaskIDs) }
             if let inviterName = payload.inviterName {
                 editHouseholdIndex { $0.households[hIdx].inviterName = inviterName }
             }
@@ -323,7 +282,6 @@ extension DataStore {
             remotelyDeleted: merge.remotelyDeleted,
             tasks: tasks.filter { merge.cloudTaskIDs.contains($0.id) },
             completionIDs: payload.completions.map(\.id),
-            personalTaskIDs: merge.cloudPersonalTaskIDs,
             supplyStock: payload.supplyStock
         )
         if let fetched = payload.recordIDs {
@@ -409,33 +367,27 @@ extension DataStore {
         // This is still inside HouseholdWorkspaceStore's serialized boundary.
         // The throwing upload prevents a newer task/profile save from reaching
         // CloudKit first and prevents presenting an incomplete share.
-        let personalTaskIDs = personalTaskIDsForSync(householdID: sharedTarget.id)
-        let privateTaskIDs = privateTaskIDsForCompletionSync()
-        let releasedPersonalTaskIDs = householdIndex.households
-            .first(where: { $0.id == sharedTarget.id })?
-            .pendingPersonalTaskReleases ?? []
-        let shareableCompletions = Self.completionsForSharing(completions, householdID: target.id, privateTaskIDs: privateTaskIDs)
+        let sharedTasks = tasks.filter { !$0.isPersonal }
+        let shareableCompletions = Self.completionsForSharing(completions, householdID: target.id)
+        // A household shared before may still hold records of tasks made
+        // personal while it wasn't shared.
+        let personalRecordIDs = Set(tasks.filter(\.isPersonal).map(\.id))
+            .union(completions.filter { $0.isPersonal && $0.householdId == target.id }.map(\.id))
         try await ckSync.uploadInitialShareSnapshot(
-            tasks: tasks,
+            tasks: sharedTasks,
             profile: profile,
             completions: shareableCompletions,
             supplyStock: supplyStock,
-            personalTaskIDs: personalTaskIDs,
-            deletingPersonalTaskIDs: releasedPersonalTaskIDs,
-            personalCompletionCleanupHouseholds: householdIndex.households,
+            deleting: personalRecordIDs,
             household: sharedTarget
         )
         cloudSync.recordShareSnapshot(
             of: sharedTarget.id,
-            tasks: tasks.filter { !personalTaskIDs.contains($0.id) },
+            tasks: sharedTasks,
             completionIDs: shareableCompletions.map(\.id),
             profile: profile,
-            personalTaskIDs: personalTaskIDs,
             supplyStock: supplyStock
         )
-        if !releasedPersonalTaskIDs.isEmpty {
-            await personalTaskReleasesSynced(releasedPersonalTaskIDs, in: sharedTarget.id)
-        }
         return PreparedHouseholdShare(
             share: share,
             container: ckSync.cloudContainer,

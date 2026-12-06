@@ -62,8 +62,6 @@ extension DataStore {
         let joined = await householdWorkspaceStore.withSerializedAccess { () -> Household? in
             let joined = activeHousehold
             guard !joined.ownerIsCurrentUser else { return nil }
-            retainOrphanedPersonalTaskOwnership(from: joined)
-
             await performHouseholdTransitionWhileSerialized(
                 HouseholdWorkspaceStore.leaving(joined.id, from: householdIndex, fresh: newLocalHousehold())
             )
@@ -180,8 +178,6 @@ extension DataStore {
                 // Nothing left to clean up on a share this user lost.
             }
             lostAccessHouseholdIDs.remove(id)
-            retainOrphanedPersonalTaskOwnership(from: target)
-
             await performHouseholdTransitionWhileSerialized(
                 HouseholdWorkspaceStore.deleting(id, from: householdIndex, fresh: newLocalHousehold())
             )

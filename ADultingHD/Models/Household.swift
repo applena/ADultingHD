@@ -24,19 +24,12 @@ struct Household: Identifiable, Codable {
     /// `ZoneName.household` so existing TestFlight users don't lose records
     /// (CloudKit can't rename zones).
     var zoneName: String
-    /// Task IDs that have been marked personal in this household, including
-    /// tasks since deleted locally. Keeping ownership separately from the
-    /// current task array prevents private completion history from being
-    /// uploaded after a personal task is removed or a household is switched.
-    var personalTaskIDs: Set<UUID>
-    /// Personal markers currently present in this household's CloudKit zone.
-    /// This is separate from local ownership so a cleared remote tombstone is
-    /// reconciled without erasing private history kept on this device.
-    var cloudPersonalTaskIDs: Set<UUID>
-    /// Personal markers waiting to be deleted because the task was explicitly
-    /// changed back to household scope. Persisting this retry state prevents a
-    /// failed/offline transition from being lost across app launches.
-    var pendingPersonalTaskReleases: Set<UUID>
+    /// Task ids older builds kept private here (`personalTaskIDs`,
+    /// `cloudPersonalTaskIDs`, `pendingPersonalTaskReleases`). Read once on
+    /// load to mark those tasks' completions personal, then dropped: it is
+    /// decoded but never written. Privacy now lives on each task and
+    /// completion (`isPersonal`).
+    var legacyPrivateTaskIDs: Set<UUID> = []
     /// The household created at first launch, still only named by
     /// onboarding. While it is also empty and unshared, accepting an invite
     /// replaces it instead of keeping a stray household. A manual rename
@@ -58,22 +51,11 @@ struct Household: Identifiable, Codable {
         ownership = .owned
         shareRecordName = nil
         zoneName = ZoneName.uniqueHousehold(for: id)
-        // Tasks kept private through the shared zone stay private here.
-        personalTaskIDs.formUnion(allPrivateTaskIDs)
-        cloudPersonalTaskIDs = []
-        pendingPersonalTaskReleases = []
     }
 
     var ownerIsCurrentUser: Bool {
         if case .owned = ownership { return true }
         return false
-    }
-
-    /// Every task ID this household treats as private: marked personal here,
-    /// marked personal in its CloudKit zone, or waiting for that mark to be
-    /// released. Completions for these tasks are never uploaded.
-    var allPrivateTaskIDs: Set<UUID> {
-        personalTaskIDs.union(cloudPersonalTaskIDs).union(pendingPersonalTaskReleases)
     }
 
     /// Backed by a CloudKit zone: this user shared it, or joined someone
@@ -103,10 +85,7 @@ struct Household: Identifiable, Codable {
         members: [UserProfile],
         shareRecordName: String? = nil,
         ownership: Ownership,
-        zoneName: String,
-        personalTaskIDs: Set<UUID> = [],
-        cloudPersonalTaskIDs: Set<UUID> = [],
-        pendingPersonalTaskReleases: Set<UUID> = []
+        zoneName: String
     ) {
         self.id = id
         self.name = name
@@ -115,9 +94,6 @@ struct Household: Identifiable, Codable {
         self.shareRecordName = shareRecordName
         self.ownership = ownership
         self.zoneName = zoneName
-        self.personalTaskIDs = personalTaskIDs
-        self.cloudPersonalTaskIDs = cloudPersonalTaskIDs
-        self.pendingPersonalTaskReleases = pendingPersonalTaskReleases
     }
 
     /// Convenience constructor for a locally-owned household. New households
@@ -182,8 +158,10 @@ struct Household: Identifiable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, createdAt, members, shareRecordName, ownership, zoneName, personalTaskIDs, cloudPersonalTaskIDs, pendingPersonalTaskReleases
+        case id, name, createdAt, members, shareRecordName, ownership, zoneName
         case isOnboardingBootstrap, formerMemberIDs
+        // Read only, into `legacyPrivateTaskIDs`.
+        case personalTaskIDs, cloudPersonalTaskIDs, pendingPersonalTaskReleases
         // Schema-v3 compatibility. `ownership` is authoritative; these
         // shadow fields are dual-written so older synced clients still load.
         case ownerIsCurrentUser, ownerUserRecordName, inviterName
@@ -197,9 +175,9 @@ struct Household: Identifiable, Codable {
         members = try container.decode([UserProfile].self, forKey: .members)
         shareRecordName = try container.decodeIfPresent(String.self, forKey: .shareRecordName)
         zoneName = try container.decode(String.self, forKey: .zoneName)
-        personalTaskIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .personalTaskIDs) ?? []
-        cloudPersonalTaskIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .cloudPersonalTaskIDs) ?? []
-        pendingPersonalTaskReleases = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingPersonalTaskReleases) ?? []
+        for key in [CodingKeys.personalTaskIDs, .cloudPersonalTaskIDs, .pendingPersonalTaskReleases] {
+            legacyPrivateTaskIDs.formUnion(try container.decodeIfPresent(Set<UUID>.self, forKey: key) ?? [])
+        }
         // Older files: the untouched bootstrap was recognized by its name.
         isOnboardingBootstrap = try container.decodeIfPresent(Bool.self, forKey: .isOnboardingBootstrap)
             ?? (name == Household.defaultName)
@@ -229,9 +207,6 @@ struct Household: Identifiable, Codable {
         try container.encodeIfPresent(shareRecordName, forKey: .shareRecordName)
         try container.encode(ownership, forKey: .ownership)
         try container.encode(zoneName, forKey: .zoneName)
-        try container.encode(personalTaskIDs, forKey: .personalTaskIDs)
-        try container.encode(cloudPersonalTaskIDs, forKey: .cloudPersonalTaskIDs)
-        try container.encode(pendingPersonalTaskReleases, forKey: .pendingPersonalTaskReleases)
         if isOnboardingBootstrap { try container.encode(true, forKey: .isOnboardingBootstrap) }
         if !formerMemberIDs.isEmpty { try container.encode(formerMemberIDs, forKey: .formerMemberIDs) }
         // Dual-write schema-v3 ownership keys while household indexes sync
@@ -252,10 +227,10 @@ struct HouseholdIndex: Codable {
     var households: [Household]
     var activeHouseholdId: UUID
     var schemaVersion: Int
-    /// Personal task IDs from households that were removed locally. Completion
-    /// history is global, so these IDs must remain private even after the
-    /// household row and its scoped task file are gone.
-    var orphanedPersonalTaskIDs: Set<UUID>
+    /// `orphanedPersonalTaskIDs` from older builds: private tasks of
+    /// households since removed. Decoded but never written, like
+    /// `Household.legacyPrivateTaskIDs`.
+    private var legacyOrphanedTaskIDs: Set<UUID> = []
 
     static let currentSchemaVersion = 5
 
@@ -263,16 +238,10 @@ struct HouseholdIndex: Codable {
         case households, activeHouseholdId, schemaVersion, orphanedPersonalTaskIDs
     }
 
-    init(
-        households: [Household],
-        activeHouseholdId: UUID,
-        schemaVersion: Int,
-        orphanedPersonalTaskIDs: Set<UUID> = []
-    ) {
+    init(households: [Household], activeHouseholdId: UUID, schemaVersion: Int) {
         self.households = households
         self.activeHouseholdId = activeHouseholdId
         self.schemaVersion = schemaVersion
-        self.orphanedPersonalTaskIDs = orphanedPersonalTaskIDs
     }
 
     init(from decoder: Decoder) throws {
@@ -280,7 +249,7 @@ struct HouseholdIndex: Codable {
         households = try container.decode([Household].self, forKey: .households)
         activeHouseholdId = try container.decode(UUID.self, forKey: .activeHouseholdId)
         schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
-        orphanedPersonalTaskIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .orphanedPersonalTaskIDs) ?? []
+        legacyOrphanedTaskIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .orphanedPersonalTaskIDs) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -288,7 +257,19 @@ struct HouseholdIndex: Codable {
         try container.encode(households, forKey: .households)
         try container.encode(activeHouseholdId, forKey: .activeHouseholdId)
         try container.encode(schemaVersion, forKey: .schemaVersion)
-        try container.encode(orphanedPersonalTaskIDs, forKey: .orphanedPersonalTaskIDs)
+    }
+
+    /// Every task id an older build's index kept private, in any household
+    /// or in none. Completion history used to be global, so these apply to
+    /// every household's completions.
+    var legacyPrivateTaskIDs: Set<UUID> {
+        households.reduce(legacyOrphanedTaskIDs) { $0.union($1.legacyPrivateTaskIDs) }
+    }
+
+    /// After their completions are marked personal, nothing reads them again.
+    mutating func dropLegacyPrivateTaskIDs() {
+        legacyOrphanedTaskIDs = []
+        for index in households.indices { households[index].legacyPrivateTaskIDs = [] }
     }
 
     var activeHousehold: Household? {
@@ -305,33 +286,27 @@ struct HouseholdIndex: Codable {
     }
 }
 
-/// Which of a household's tasks its iCloud Documents copy carries. A
-/// cloud-backed household's shared tasks reach the user's other devices
-/// through CloudKit alone, so iCloud carries only what CloudKit never sees:
-/// its private tasks. Two channels with different merge rules for the same
-/// records let a whole-file iCloud reload undo a CloudKit pull.
+/// Which of a household's records its iCloud Documents copy carries. A
+/// cloud-backed household's shared tasks and completions reach the user's
+/// other devices through CloudKit alone, so iCloud carries only what
+/// CloudKit never sees: its personal ones. Two channels with different
+/// merge rules for the same records let a whole-file iCloud reload undo a
+/// CloudKit pull.
 enum TaskMirror: Sendable, Equatable {
     case all
-    case privateOnly(Set<UUID>)
+    case privateOnly
 
     func carries(_ task: HouseholdTask) -> Bool {
-        switch self {
-        case .all: true
-        case .privateOnly(let ids): task.isPersonal || ids.contains(task.id)
-        }
+        self == .all || task.isPersonal
     }
 
-    /// A completion of a private task, which CloudKit never uploads.
     func carries(_ completion: TaskCompletion) -> Bool {
-        switch self {
-        case .all: true
-        case .privateOnly(let ids): ids.contains(completion.taskId)
-        }
+        self == .all || completion.isPersonal
     }
 }
 
 extension Household {
-    var taskMirror: TaskMirror { isCloudBacked ? .privateOnly(allPrivateTaskIDs) : .all }
+    var taskMirror: TaskMirror { isCloudBacked ? .privateOnly : .all }
 }
 
 /// This device's CloudKit bookkeeping for one shared household. Device

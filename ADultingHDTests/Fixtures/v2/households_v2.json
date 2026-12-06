@@ -1,0 +1,43 @@
+{
+  "activeHouseholdId" : "44444444-4444-4444-4444-444444444444",
+  "households" : [
+    {
+      "createdAt" : "2026-12-04T23:22:30Z",
+      "id" : "44444444-4444-4444-4444-444444444444",
+      "members" : [
+        {
+          "avatar" : "person.crop.circle.fill",
+          "avatarState" : {
+            "equippedItemIds" : [
+              "Character",
+              "cat"
+            ],
+            "ownedItemIds" : [
+              "person",
+              "cat"
+            ]
+          },
+          "coins" : 120,
+          "currentStreak" : 3,
+          "id" : "11111111-1111-1111-1111-111111111111",
+          "joinDate" : "2026-11-02T15:30:00Z",
+          "lastActiveDate" : "2026-11-02T15:30:00Z",
+          "longestStreak" : 9,
+          "name" : "Taylor",
+          "totalTasksCompleted" : 12,
+          "totalXP" : 340,
+          "unlockedAchievements" : [
+            "first_task"
+          ]
+        }
+      ],
+      "name" : "Taylor's Home",
+      "ownerIsCurrentUser" : true,
+      "ownership" : {
+        "owned" : {}
+      },
+      "zoneName" : "Household-44444444-4444-4444-4444-444444444444"
+    }
+  ],
+  "schemaVersion" : 5
+}

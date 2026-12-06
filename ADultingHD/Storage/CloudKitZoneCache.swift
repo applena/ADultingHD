@@ -56,7 +56,7 @@ final class CloudKitZoneCache {
     }
 
     nonisolated static let cachedTypes: Set<String> = [
-        RecordType.task, RecordType.personalTaskTombstone, RecordType.completion,
+        RecordType.task, RecordType.completion,
         RecordType.profile, RecordType.supplyStock, CKRecord.SystemType.share,
     ]
 

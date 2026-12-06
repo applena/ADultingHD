@@ -126,7 +126,9 @@ extension DataStore {
     private func uncompleteTaskWhileSerialized(_ completion: TaskCompletion) async {
         guard let idx = completions.firstIndex(where: { $0.id == completion.id }) else { return }
         completions.remove(at: idx)
-        await queueCloudDeletion(of: completion.id, in: completion.householdId ?? activeHouseholdId)
+        if !completion.isPersonal {
+            await queueCloudDeletion(of: [completion.id], in: completion.householdId ?? activeHouseholdId)
+        }
 
         let periodBonusTotal = completion.periodBonusTotal
         profile.totalXP = max(0, profile.totalXP - completion.totalXP - periodBonusTotal)
@@ -176,7 +178,6 @@ extension DataStore {
         let snapshot = tasks
         guard let household = householdIndex.households.first(where: { $0.id == householdID }) else { return }
         await store.saveTasks(snapshot, for: householdID, mirror: household.taskMirror)
-        await store.saveHouseholdIndex(householdIndex)
         enqueueCloudPush(for: householdID)
     }
 
@@ -207,43 +208,6 @@ extension DataStore {
         return normalized
     }
 
-    /// Keep private-task ownership durable even after the task itself leaves
-    /// the local array. Completion history is global, so deriving this set
-    /// from `tasks` alone would eventually re-upload a deleted personal task's
-    /// history to a household.
-    private func registerPersonalTaskOwnership(
-        for task: HouseholdTask,
-        previousIsPersonal: Bool? = nil,
-        householdID: UUID
-    ) {
-        guard let position = householdIndex.households.firstIndex(where: { $0.id == householdID }) else { return }
-        if task.isPersonal {
-            editHouseholdIndex {
-                $0.households[position].personalTaskIDs.insert(task.id)
-                $0.households[position].pendingPersonalTaskReleases.remove(task.id)
-            }
-        } else if previousIsPersonal == true
-                    || householdIndex.households[position].personalTaskIDs.contains(task.id) {
-            editHouseholdIndex {
-                $0.households[position].personalTaskIDs.remove(task.id)
-                $0.households[position].pendingPersonalTaskReleases.insert(task.id)
-            }
-        }
-    }
-
-    private func registerPersonalTaskOwnership(for tasks: [HouseholdTask], householdID: UUID) {
-        for task in tasks where task.isPersonal {
-            registerPersonalTaskOwnership(for: task, householdID: householdID)
-        }
-    }
-
-    /// Completion history is global rather than household-scoped. Retain the
-    /// private IDs before removing a household so a later save in another
-    /// household cannot upload those completions to its collaborators.
-    func retainOrphanedPersonalTaskOwnership(from household: Household) {
-        editHouseholdIndex { $0.orphanedPersonalTaskIDs.formUnion(household.allPrivateTaskIDs) }
-    }
-
     func addCustomTask(_ task: HouseholdTask) async {
         let expectedHouseholdID = activeHouseholdId
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
@@ -255,7 +219,6 @@ extension DataStore {
         var normalizedTask = normalizePersonalAssignment(task.withDefaultSchedule())
         normalizedTask.createdBy = normalizedTask.createdBy ?? profile.id
         tasks.append(normalizedTask)
-        registerPersonalTaskOwnership(for: normalizedTask, householdID: activeHouseholdId)
         syncReminder(for: normalizedTask)
         await persistActiveTasksWhileSerialized()
     }
@@ -292,7 +255,7 @@ extension DataStore {
 
     private func deleteTaskWhileSerialized(_ task: HouseholdTask) async {
         tasks.removeAll { $0.id == task.id }
-        await queueCloudDeletion(of: task.id, in: activeHouseholdId)
+        if !task.isPersonal { await queueCloudDeletion(of: [task.id], in: activeHouseholdId) }
         notificationManager?.cancelTaskReminder(for: task)
         await persistActiveTasksWhileSerialized()
     }
@@ -326,14 +289,30 @@ extension DataStore {
                 }
             }
             tasks[idx] = updated
-            registerPersonalTaskOwnership(
-                for: updated,
-                previousIsPersonal: previousIsPersonal,
-                householdID: activeHouseholdId
-            )
             syncReminder(for: updated)
-            await persistActiveTasksWhileSerialized()
+            switch (previousIsPersonal, updated.isPersonal) {
+            case (false, true): await makePersonalWhileSerialized(updated)
+            case (true, false):
+                // Its earlier completions stay personal; from now on it is
+                // pushed like any changed shared task.
+                await cloudSync.cancelDeletion(of: updated.id, in: activeHouseholdId)
+                await persistActiveTasksWhileSerialized()
+            default: await persistActiveTasksWhileSerialized()
+            }
         }
+    }
+
+    /// A shared task made personal leaves the household's zone, with this
+    /// household's completions of it: housemates' devices drop them as
+    /// deleted, and the user's other devices get them back as personal
+    /// through iCloud Documents.
+    private func makePersonalWhileSerialized(_ task: HouseholdTask) async {
+        let householdID = activeHouseholdId
+        let before = completions
+        completions = TaskCompletion.markingPersonal(completions, taskIDs: [task.id], in: householdID)
+        let marked = zip(before, completions).filter { !$0.isPersonal && $1.isPersonal }.map(\.1.id)
+        await queueCloudDeletion(of: Set(marked).union([task.id]), in: householdID)
+        await saveCurrentWorkspaceWhileSerialized(savesProfile: false)
     }
 
     /// Moves `task`'s next occurrence to `date` for this cycle only — the
@@ -432,7 +411,6 @@ extension DataStore {
         guard !selectedTasks.isEmpty else { return }
 
         tasks.append(contentsOf: selectedTasks)
-        registerPersonalTaskOwnership(for: selectedTasks, householdID: activeHouseholdId)
         for task in selectedTasks { syncReminder(for: task) }
         await persistActiveTasksWhileSerialized()
     }

@@ -41,18 +41,22 @@ Every `Household` row maps to a single custom CKRecordZone. Owned
 households live in `privateCloudDatabase`; joined households live in
 `sharedCloudDatabase` and carry `ownerUserRecordName` so the zone
 ID resolves correctly across app restarts. Records in the zone
-(`HouseholdTask`, `PersonalTaskTombstone`, `TaskCompletion`, `MemberProfile`, `HouseholdRoot`)
+(`HouseholdTask`, `TaskCompletion`, `MemberProfile`, `SupplyStock`, `HouseholdRoot`)
 sync cross-device via private-zone subscriptions for owners and one shared-
 database subscription for joined homes. The supported scene delegate captures
 cold-launch `connectionOptions.cloudKitShareMetadata` and warm acceptance
 callbacks. App delegate, user-activity and validated HTTPS iCloud URL paths
 feed the same inbox. CloudKit resumes after loading, foregrounding, and switches.
 
-Tasks marked **Personal** remain in the owner's local workspace and are never
-shared with household members. When an existing shared task changes scope, the
-owner publishes a UUID-only `PersonalTaskTombstone` so other devices remove
-their stale copy; associated completion records are purged as part of the same
-sync.
+Tasks marked **Personal** remain on the user's own devices and are never
+shared with household members. Privacy lives on the record: `HouseholdTask.isPersonal`
+and `TaskCompletion.isPersonal` (set when the completion is recorded). When a
+shared task is made personal, its record and this household's completions of
+it are deleted from the zone, so housemates' devices drop them like any
+deleted record; the completions are marked personal locally. A personal task
+made shared again is pushed as a changed task; its earlier completions stay
+personal. Builds before #110 step 5 wrote UUID-only `PersonalTaskTombstone`
+records; they stay in old zones, unread.
 
 `HouseholdTask.createdAt` and `scheduledOverrideDate` remain local model fields
 and are not uploaded as custom CloudKit fields because the production schema
@@ -89,7 +93,7 @@ device updates.
 
 | File | Role |
 |---|---|
-| `ADultingHD/Storage/CloudKitSync.swift` | `CloudKitSync` singleton: per-household zone+database routing, record push/pull, privacy-preserving `PersonalTaskTombstone` markers, `createOrFetchShare(for:)` that saves the root + CKShare atomically, and `removeHouseholdCloudData(for:)` for owner revocation or participant leave. `uploadInitialShareSnapshot(...)` validates every required record before invite presentation. `acceptShare(from:)` returns `HouseholdShareInfo` including owner and inviter identity |
+| `ADultingHD/Storage/CloudKitSync.swift` | `CloudKitSync` singleton: per-household zone+database routing, record push/pull, `createOrFetchShare(for:)` that saves the root + CKShare atomically, and `removeHouseholdCloudData(for:)` for owner revocation or participant leave. `uploadInitialShareSnapshot(...)` validates every required record before invite presentation. `acceptShare(from:)` returns `HouseholdShareInfo` including owner and inviter identity |
 | `ADultingHD/Storage/DataStore.swift` | `prepareHouseholdShare()` creates the share and awaits a fail-closed initial snapshot upload before returning `PreparedHouseholdShare`. `stagePendingOnboardingShare(...)` previews first-launch metadata without accepting it; `acceptPendingOnboardingShare(...)` commits the chosen invite and display name |
 | `ADultingHD/Models/Household.swift` | `Household` value type with explicit `.owned` / `.joined(ownerUserRecordName:inviterName:)` ownership. `HouseholdIndex.currentSchemaVersion = 5` |
 | `ADultingHD/Views/Household/CloudShareSheet.swift` | Native participant management using `UICloudSharingController` on iOS and `NSSharingService.cloudSharing` on macOS; invite-only read/write access |
@@ -225,18 +229,34 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
 - **One channel per task.** A cloud-backed household's shared tasks reach the
   user's other devices through CloudKit only (the owner's other devices pull
   the zone from the private database). Its iCloud Documents copy holds only
-  its private tasks, in `private_tasks.json` and `private_task_planning.json`
+  its personal tasks, in `private_tasks.json` and `private_task_planning.json`
   (`TaskMirror`), so a whole-file iCloud reload can't undo a CloudKit pull.
-  Shared tasks load from the local copy alone; private ones from whichever of
-  the local copy and the private iCloud copy is newer. The partial copy has its
-  own name so a device that still treats the household as unshared never loads
-  it as the whole list. Completion history follows the same rule: each
-  household keeps its own `households/<id>/completions.json`, and a
-  cloud-backed one mirrors only its private tasks' completions
-  (`private_completions.json`). Supply stock and the profile are still
-  mirrored whole, newest copy wins. A save that changes nothing locally never
-  replaces a newer iCloud copy, so switching households or joining can't
-  roll back XP earned on another device.
+  Shared tasks load from the local copy alone; personal ones from whichever of
+  the local copy and the private iCloud copy is newer, and a personal copy
+  wins over a local shared copy of the same task (it was made personal on
+  another device). The partial copy has its own name so a device that still
+  treats the household as unshared never loads it as the whole list.
+  Completion history follows the same rule: each household keeps its own
+  `households/<id>/completions.json`, and a cloud-backed one mirrors only its
+  personal completions (`private_completions.json`; everything in it loads as
+  personal). Supply stock and the profile are still mirrored whole, newest copy
+  wins. A save that changes nothing locally never replaces a newer iCloud copy,
+  so switching households or joining can't roll back XP earned on another
+  device.
+- **Personal tasks across the user's devices.** Making a shared task personal
+  on device A deletes it from the zone, so device B (same Apple ID) pulls it as
+  deleted and removes it with its completions. B's next save changes its
+  local files but not its personal records, so it leaves A's newer
+  `private_*` iCloud files alone (and keeps its local files' old dates); B's
+  next load takes the task and its completions back from them, as personal.
+  A `.privateOnly` save mirrors only when its personal records changed or the
+  iCloud copy is not newer.
+- **Migration from id sets.** Builds before #110 step 5 kept privacy in
+  `Household.personalTaskIDs`, `cloudPersonalTaskIDs`,
+  `pendingPersonalTaskReleases` and `HouseholdIndex.orphanedPersonalTaskIDs`.
+  They are still decoded; the first load marks those tasks' completions
+  personal, saves them, and drops the sets from `households.json`. Every
+  device and household member needs this build.
 - **Members.** The zone cache keeps the household's `CKShare`. A member
   whose `MemberProfile` was written by someone no longer accepted in the share
   is a former member (`Household.formerMemberIDs`). Former members leave the
@@ -310,13 +330,14 @@ missing field on the following attempt.
 | `MemberProfile` | `name` String; `avatar` String; `totalXP` Int64; `coins` Int64; `currentStreak` Int64; `longestStreak` Int64; `totalTasksCompleted` Int64; `joinDate` Date/Time; `lastActiveDate` Date/Time; `unlockedAchievements` String List; `avatarState` Bytes |
 | `HouseholdRoot` | `title` String |
 | `SupplyStock` | `supply` String; `stock` String (`SupplyStock` raw value). One record per supply, named `supply-<sha256 of the name>` |
-| `PersonalTaskTombstone` | `taskId` String; the UUID-only marker also remains encoded in CloudKit's system record ID and parent relationship |
+| `PersonalTaskTombstone` | `taskId` String. No longer written or read (#110); kept in the schema because records may remain in old zones |
 
 `HouseholdTask`, `MemberProfile`, `PersonalTaskTombstone`, `SupplyStock`, and
-`TaskCompletion` each require a **QUERYABLE** index on system `recordName` (`___recordID`) in
-Production. The record queries used for personal-task cleanup require these indexes
-(pulls and joins use zone-change fetches, which don't);
-missing one causes “Type is not marked indexable.” The first four were
+`TaskCompletion` each have a **QUERYABLE** index on system `recordName` (`___recordID`) in
+Production. The app no longer runs record queries (pulls and joins use
+zone-change fetches, and personal-task cleanup deletes by id); the indexes stay
+deployed for older builds, where a missing one causes “Type is not marked
+indexable.” The first four were
 verified deployed on September 5, 2026. `SupplyStock` (type, fields and index)
 and `TaskCompletion.periodBonuses` were deployed to Production on December 4, 2026.
 
@@ -546,7 +567,7 @@ now carries local `householdId` provenance. New completions use the current
 household; records fetched from CloudKit use the receiving zone's local home.
 Legacy history is attributed only when its task belongs to exactly one known
 home. Ambiguous history stays local. Both normal uploads and initial invitation
-snapshots filter by household provenance and exclude private task IDs.
+snapshots filter by household provenance and leave out personal completions.
 
 Shared task IDs are not a household boundary: catalog chores may have the same
 UUID in several homes. Pulls reject completions unrelated to the fetched tasks.

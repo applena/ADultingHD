@@ -24,7 +24,6 @@ final class CloudMergeTests: XCTestCase {
     ) -> CloudMerge.Local {
         CloudMerge.Local(
             tasks: tasks, completions: completions, supplyStock: supplyStock,
-            persistedPrivateTaskIDs: [], releasedPersonalTaskIDs: [],
             pendingDeletions: pendingDeletions, seenRecordIDs: seen
         )
     }
@@ -32,31 +31,54 @@ final class CloudMergeTests: XCTestCase {
     private func payload(
         tasks: [HouseholdTask] = [],
         completions: [TaskCompletion] = [],
-        personalTaskIDs: Set<UUID> = [],
         recordIDs: Set<UUID>? = nil,
         supplyStock: [String: SupplyStock] = [:]
     ) -> CloudKitPayload {
         CloudKitPayload(
             tasks: tasks, completions: completions, profiles: [], inviterName: nil,
-            personalTaskIDs: personalTaskIDs, recordIDs: recordIDs, supplyStock: supplyStock
+            recordIDs: recordIDs, supplyStock: supplyStock
         )
     }
 
     func testSharedTasksArriveAndPersonalOnesStayLocal() {
         let mine = task("Journal", personal: true)
         let shared = task("Dishes")
-        let staleCopy = task("Diary")
+        // The zone still holds the journal: its deletion hasn't landed.
+        var sharedCopy = mine
+        sharedCopy.isPersonal = false
 
         let result = CloudMerge.apply(
-            payload(tasks: [shared], personalTaskIDs: [staleCopy.id]),
-            to: local(tasks: [mine, staleCopy]),
+            payload(tasks: [shared, sharedCopy]),
+            to: local(tasks: [mine]),
             householdID: household
         )
 
-        XCTAssertEqual(Set(result.tasks.map(\.id)), [mine.id, shared.id], "A personal marker removes a stale shared copy")
+        XCTAssertEqual(Set(result.tasks.map(\.id)), [mine.id, shared.id])
+        XCTAssertEqual(result.tasks.first { $0.id == mine.id }?.isPersonal, true, "The local personal copy wins")
         XCTAssertEqual(result.cloudTaskIDs, [shared.id])
-        XCTAssertEqual(result.localPersonalTaskIDs, [mine.id])
-        XCTAssertEqual(result.cloudPersonalTaskIDs, [staleCopy.id])
+    }
+
+    /// A task made personal on another device left the zone. Here it leaves
+    /// like any deleted task, with its completions; personal records were
+    /// never in the zone, so their absence deletes nothing.
+    func testATaskMadePersonalElsewhereLeavesLikeADeletedOne() {
+        let journal = task("Journal")
+        let dishes = task("Dishes", personal: true)
+        let journalDone = TestFixtures.completion(taskId: journal.id, at: TestFixtures.date(2026, 1, 1), householdId: household)
+        var privateDone = TestFixtures.completion(taskId: dishes.id, at: TestFixtures.date(2026, 1, 2), householdId: household)
+        privateDone.isPersonal = true
+
+        let result = CloudMerge.apply(
+            payload(recordIDs: []),
+            to: local(tasks: [journal, dishes], completions: [journalDone, privateDone],
+                      seen: [journal.id, journalDone.id, dishes.id, privateDone.id]),
+            householdID: household
+        )
+
+        XCTAssertEqual(result.tasks.map(\.id), [dishes.id])
+        XCTAssertEqual(result.completions.map(\.id), [privateDone.id])
+        XCTAssertEqual(result.remotelyDeleted, [journal.id, journalDone.id])
+        XCTAssertEqual(result.removedTasks.map(\.id), [journal.id])
     }
 
     func testNewCompletionsJoinTheHouseholdOnceAndPendingDeletionsStayGone() {

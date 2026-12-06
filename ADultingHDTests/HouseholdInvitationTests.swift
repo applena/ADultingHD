@@ -7,7 +7,7 @@ final class HouseholdInvitationTests: XCTestCase {
 
     @MainActor
     private final class CloudBoundary {
-        var payload = CloudKitPayload(tasks: [], completions: [], profiles: [], inviterName: "Alex", personalTaskIDs: [])
+        var payload = CloudKitPayload(tasks: [], completions: [], profiles: [], inviterName: "Alex")
         var prepareCount = 0
         var acceptCount = 0
         var fetchCount = 0
@@ -142,7 +142,7 @@ final class HouseholdInvitationTests: XCTestCase {
         owner.name = "Alex"
         let remoteCompletion = completion(taskID: invitedTask.id, profileID: owner.id)
         f.cloud.payload = CloudKitPayload(tasks: [invitedTask], completions: [remoteCompletion], profiles: [owner],
-                                         inviterName: owner.name, personalTaskIDs: [])
+                                         inviterName: owner.name)
         let xpBefore = f.data.profile.totalXP
         let id = try stage(f)
         try await f.data.acceptPendingHouseholdInvitation(id: id)
@@ -246,7 +246,7 @@ final class HouseholdInvitationTests: XCTestCase {
         await f.data.addCustomTask(personal)
         let destinationTask = task("Vacuum")
         f.cloud.payload = CloudKitPayload(tasks: [destinationTask], completions: [], profiles: [],
-                                         inviterName: "Alex", personalTaskIDs: [])
+                                         inviterName: "Alex")
         let invitationID = try stage(f)
         try await f.data.acceptPendingHouseholdInvitation(id: invitationID)
         let destinationID = f.data.activeHouseholdId
@@ -324,7 +324,7 @@ final class HouseholdInvitationTests: XCTestCase {
         let coinsBefore = f.data.profile.coins
         let taskCountBefore = f.data.profile.totalTasksCompleted
         f.cloud.payload = CloudKitPayload(tasks: [destinationConflict], completions: [], profiles: [],
-                                         inviterName: "Alex", personalTaskIDs: [])
+                                         inviterName: "Alex")
         let id = try stage(f)
         try await f.data.acceptPendingHouseholdInvitation(id: id, mergeFrom: f.sourceID)
         let joinedID = f.data.activeHouseholdId
@@ -496,9 +496,10 @@ final class HouseholdInvitationTests: XCTestCase {
         let allowed = completion(taskID: catalogTaskID, profileID: UUID(), householdID: householdID)
         let differentHome = completion(taskID: catalogTaskID, profileID: UUID(), householdID: otherHouseholdID)
         let ambiguousLegacy = completion(taskID: catalogTaskID, profileID: nil)
-        let privateCompletion = completion(taskID: privateTaskID, profileID: UUID(), householdID: householdID)
+        var privateCompletion = completion(taskID: privateTaskID, profileID: UUID(), householdID: householdID)
+        privateCompletion.isPersonal = true
         let shared = DataStore.completionsForSharing([allowed, differentHome, ambiguousLegacy, privateCompletion],
-                                                     householdID: householdID, privateTaskIDs: [privateTaskID])
+                                                     householdID: householdID)
         XCTAssertEqual(shared.map(\.id), [allowed.id])
     }
 

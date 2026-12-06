@@ -283,15 +283,13 @@ final class CloudKitRecordTests: XCTestCase {
         XCTAssertEqual(task.toCKRecord(zoneID: zone.zoneID).recordID.recordName, id.uuidString)
     }
 
-    func testPersonalTaskTombstoneRoundTrip() {
-        let id = UUID()
-        let record = PersonalTaskTombstone(taskID: id).toCKRecord(zoneID: zone.zoneID)
-
-        XCTAssertEqual(record.recordType, RecordType.personalTaskTombstone)
-        XCTAssertNotEqual(record.recordID.recordName, id.uuidString)
-        XCTAssertEqual(record["taskId"] as? String, id.uuidString)
-        XCTAssertEqual(PersonalTaskTombstone.taskID(from: record), id)
-        XCTAssertNil(PersonalTaskTombstone.taskID(from: CKRecord(recordType: RecordType.task)))
+    /// Personal completions never go to the zone, so the flag has no field.
+    func testCompletionRecordCarriesNoPersonalField() {
+        var completion = TestFixtures.completion()
+        completion.isPersonal = true
+        let record = completion.toCKRecord(zoneID: zone.zoneID)
+        XCTAssertFalse(record.allKeys().contains("isPersonal"))
+        XCTAssertEqual(TaskCompletion(from: record)?.isPersonal, false)
     }
 
     func testTaskRecord_omitsUndeployedRecurrenceFields() {

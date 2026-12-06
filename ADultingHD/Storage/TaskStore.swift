@@ -128,7 +128,7 @@ actor TaskStore {
         local: URL,
         cloud: URL?,
         validate: (Value) -> Bool = { _ in true }
-    ) -> (value: Value, data: Data, recovered: Bool)? {
+    ) -> (value: Value, data: Data, recovered: Bool, url: URL)? {
         let candidates = ([local] + (cloud.map { [$0] } ?? []))
             .filter { fileManager.fileExists(atPath: $0.path) }
             .sorted { modificationDate(of: $0) > modificationDate(of: $1) }
@@ -139,7 +139,7 @@ actor TaskStore {
                 let value = try decoder.decode(type, from: data)
                 guard validate(value) else { throw StorageError.invalidData }
                 unreadableFiles.remove(url)
-                return (value, data, recovered)
+                return (value, data, recovered, url)
             } catch {
                 recovered = true
                 unreadableFiles.insert(url)
@@ -210,11 +210,11 @@ actor TaskStore {
         mirrorToCloud(data, at: cloud)
     }
 
-    /// Writes `data` locally and `cloudData` (default: the same bytes) to iCloud.
-    private func dualWriteAt(_ data: Data, local: URL, cloud: URL?, cloudData: Data? = nil) {
+    /// Writes `data` locally and to iCloud.
+    private func dualWriteAt(_ data: Data, local: URL, cloud: URL?) {
         do {
             let changed = try writeLocal(data, to: local)
-            mirrorToCloud(cloudData ?? data, at: cloud, after: local, changed: changed)
+            mirrorToCloud(data, at: cloud, after: local, changed: changed)
         } catch {
             logger.error("Could not save \(local.lastPathComponent, privacy: .public): \(error.localizedDescription)")
         }
@@ -380,48 +380,105 @@ actor TaskStore {
     }
 
     /// One household's records under `mirror`. `read(includeCloud)` loads the
-    /// newest readable copy, considering the iCloud one only when asked.
+    /// newest readable copy, considering the iCloud one only when asked, and
+    /// says whether it was the iCloud one.
     /// With `.privateOnly`, shared records come from the local copy alone:
     /// CloudKit delivers them, and a full iCloud copy left from before
     /// sharing must not override that. Private records come from whichever
-    /// of the local copy and the private iCloud copy is newer. Nil when no
-    /// copy could be read.
+    /// of the local copy and the private iCloud copy is newer, and win over
+    /// a shared local copy of the same record: the user made it personal on
+    /// another device. Everything in the private iCloud copy is private, so
+    /// `fromPrivateCopy` may mark it so (older builds chose those records by
+    /// id). Nil when no copy could be read.
     private func loadMirrored<Value: Identifiable>(
         mirror: TaskMirror,
         isPrivate: (Value) -> Bool,
-        read: (_ includeCloud: Bool) -> [Value]?
+        fromPrivateCopy: (Value) -> Value = { $0 },
+        read: (_ includeCloud: Bool) -> (values: [Value], fromCloud: Bool)?
     ) -> [Value]? where Value.ID == UUID {
-        guard mirror != .all else { return read(true) }
-        let local = read(false)
-        guard let newest = read(true) ?? local else { return nil }
-        let shared = (local ?? []).filter { !isPrivate($0) }
-        let sharedIDs = Set(shared.map(\.id))
-        return shared + newest.filter { isPrivate($0) && !sharedIDs.contains($0.id) }
+        guard mirror != .all else { return read(true)?.values }
+        let local = read(false)?.values
+        guard let newest = read(true) ?? local.map({ ($0, false) }) else { return nil }
+        let privateRecords = (newest.fromCloud ? newest.values.map(fromPrivateCopy) : newest.values).filter(isPrivate)
+        let privateIDs = Set(privateRecords.map(\.id))
+        return (local ?? []).filter { !isPrivate($0) && !privateIDs.contains($0.id) } + privateRecords
+    }
+
+    /// Whether `current`'s private records are the ones the previous local
+    /// copy held (both already narrowed to private records). Compared
+    /// re-encoded, in id order, so a reordering or a save's date rounding is
+    /// no change.
+    private func samePrivateRecords<Value: Codable & Identifiable>(
+        _ current: [Value], asIn previous: [Value]?
+    ) -> Bool where Value.ID == UUID {
+        guard let previous else { return false }
+        let fingerprint = { (values: [Value]) in try? self.compactEncoder.encode(values.sorted { $0.id.uuidString < $1.id.uuidString }) }
+        let old = fingerprint(previous)
+        return old != nil && old == fingerprint(current)
+    }
+
+    /// Writes one household's `files` locally and their `mirror` share to
+    /// iCloud (under `cloudFilename`). A `.privateOnly` save whose private
+    /// records are unchanged (`samePrivate`) leaves a newer private iCloud
+    /// copy alone, even when its shared records changed: another device on
+    /// this Apple ID wrote that copy, say by making a task personal, which a
+    /// CloudKit pull here then removed as a deleted shared task. Mirroring
+    /// would replace the other device's private records with stale ones.
+    /// The local copy then keeps its old date, so the next load still takes
+    /// the newer iCloud private records.
+    private func writeHouseholdFiles(
+        _ files: [(name: String, local: Data, cloud: Data)],
+        householdId: UUID, mirror: TaskMirror, samePrivate: () -> Bool
+    ) throws {
+        let urls = files.map {
+            (local: scopedLocal($0.name, householdId: householdId),
+             cloud: scopedCloud(Self.cloudFilename($0.name, mirror: mirror), householdId: householdId))
+        }
+        let defersToCloud = mirror == .privateOnly && urls.first.map { first in
+            first.cloud.map { modificationDate(of: $0) > modificationDate(of: first.local) } ?? false
+        } == true && samePrivate()
+        for (file, url) in zip(files, urls) {
+            if defersToCloud {
+                let date = modificationDate(of: url.local)
+                if try writeLocal(file.local, to: url.local) {
+                    try fileManager.setAttributes([.modificationDate: date], ofItemAtPath: url.local.path)
+                }
+            } else {
+                let changed = try writeLocal(file.local, to: url.local)
+                mirrorToCloud(file.cloud, at: url.cloud, after: url.local, changed: changed)
+            }
+        }
     }
 
     func loadTasks(for householdId: UUID, mirror: TaskMirror) -> [HouseholdTask] {
-        let local = (tasks: scopedLocal("tasks.json", householdId: householdId),
-                     planning: scopedLocal("task_planning.json", householdId: householdId))
+        let local = localTaskFiles(householdId)
         let cloud = scopedCloud(Self.cloudFilename("tasks.json", mirror: mirror), householdId: householdId).map {
             (tasks: $0, planning: scopedCloud(Self.cloudFilename("task_planning.json", mirror: mirror),
                                               householdId: householdId) ?? $0)
         }
-        let loaded = loadMirrored(mirror: mirror, isPrivate: mirror.carries) {
-            loadTaskFiles(local, cloud: $0 ? cloud : nil)
+        let loaded = loadMirrored(mirror: mirror, isPrivate: mirror.carries) { includeCloud in
+            loadTaskFiles(local, cloud: includeCloud ? cloud : nil).map { ($0.tasks, $0.url != local.tasks) }
         } ?? []
         logger.info("Loaded \(loaded.count) tasks for household \(householdId.uuidString, privacy: .public)")
         return loaded
     }
 
-    /// The newest readable copy of `tasks.json`, with its planning sidecar restored.
-    private func loadTaskFiles(_ local: (tasks: URL, planning: URL), cloud: (tasks: URL, planning: URL)?) -> [HouseholdTask]? {
+    /// The newest readable copy of `tasks.json`, with its planning sidecar
+    /// restored, and where it was read from.
+    private func loadTaskFiles(
+        _ local: (tasks: URL, planning: URL), cloud: (tasks: URL, planning: URL)?
+    ) -> (tasks: [HouseholdTask], url: URL)? {
         guard let loaded = loadValid([HouseholdTask].self, local: local.tasks, cloud: cloud?.tasks,
                                      validate: { Set($0.map(\.id)).count == $0.count }) else {
             return nil
         }
         let sourceFields = (try? decoder.decode([StoredTaskPlanningFields].self, from: loaded.data)) ?? []
         let metadata = loadValid([TaskPlanningMetadata].self, local: local.planning, cloud: cloud?.planning)?.value ?? []
-        return Self.restoringPlanningMetadata(loaded.value, sourceFields: sourceFields, metadata: metadata)
+        return (Self.restoringPlanningMetadata(loaded.value, sourceFields: sourceFields, metadata: metadata), loaded.url)
+    }
+
+    private func localTaskFiles(_ householdId: UUID) -> (tasks: URL, planning: URL) {
+        (scopedLocal("tasks.json", householdId: householdId), scopedLocal("task_planning.json", householdId: householdId))
     }
 
     private func encodedTaskFiles(_ tasks: [HouseholdTask]) throws -> (tasks: Data, planning: Data) {
@@ -449,20 +506,20 @@ actor TaskStore {
         return [("tasks.json", local.tasks, cloud.tasks), ("task_planning.json", local.planning, cloud.planning)]
     }
 
-    /// Writes a household file locally, and its `mirror` share to iCloud
-    /// (under `cloudFilename`).
-    private func writeMirrored(_ file: (name: String, local: Data, cloud: Data), householdId: UUID, mirror: TaskMirror) {
-        dualWriteAt(file.local, local: scopedLocal(file.name, householdId: householdId),
-                    cloud: scopedCloud(Self.cloudFilename(file.name, mirror: mirror), householdId: householdId),
-                    cloudData: file.cloud)
+    func saveTasks(_ tasks: [HouseholdTask], for householdId: UUID, mirror: TaskMirror) {
+        do {
+            try writeTaskFiles(tasks, for: householdId, mirror: mirror)
+            logger.info("Saved \(tasks.count) tasks for household \(householdId.uuidString, privacy: .public)")
+        } catch {
+            logger.error("Could not save tasks for household \(householdId.uuidString, privacy: .public): \(error.localizedDescription)")
+        }
     }
 
-    func saveTasks(_ tasks: [HouseholdTask], for householdId: UUID, mirror: TaskMirror) {
-        guard let files = try? taskFileWrites(tasks, mirror: mirror) else { return }
-        for file in files {
-            writeMirrored(file, householdId: householdId, mirror: mirror)
+    private func writeTaskFiles(_ tasks: [HouseholdTask], for householdId: UUID, mirror: TaskMirror) throws {
+        try writeHouseholdFiles(taskFileWrites(tasks, mirror: mirror), householdId: householdId, mirror: mirror) {
+            samePrivateRecords(tasks.filter(mirror.carries),
+                               asIn: loadTaskFiles(localTaskFiles(householdId), cloud: nil)?.tasks.filter(mirror.carries))
         }
-        logger.info("Saved \(tasks.count) tasks for household \(householdId.uuidString, privacy: .public)")
     }
 
     /// Joining/merging may only retire a source after every destination file
@@ -474,14 +531,10 @@ actor TaskStore {
         mirror: TaskMirror
     ) throws {
         let stock = try encoder.encode(supplyStock)
-        let files = try taskFileWrites(tasks, mirror: mirror)
-            .map { (name: $0.name, cloudName: Self.cloudFilename($0.name, mirror: mirror), local: $0.local, cloud: $0.cloud) }
-            + [(name: "supply_stock.json", cloudName: "supply_stock.json", local: stock, cloud: stock)]
-        let changed = try files.map { try writeLocal($0.local, to: scopedLocal($0.name, householdId: householdId)) }
-        for (file, changed) in zip(files, changed) {
-            mirrorToCloud(file.cloud, at: scopedCloud(file.cloudName, householdId: householdId),
-                          after: scopedLocal(file.name, householdId: householdId), changed: changed)
-        }
+        try writeTaskFiles(tasks, for: householdId, mirror: mirror)
+        let stockURL = scopedLocal("supply_stock.json", householdId: householdId)
+        let changed = try writeLocal(stock, to: stockURL)
+        mirrorToCloud(stock, at: scopedCloud("supply_stock.json", householdId: householdId), after: stockURL, changed: changed)
     }
 
     static func restoringPlanningMetadata(
@@ -563,9 +616,11 @@ actor TaskStore {
     private func loadHouseholdCompletions(_ householdId: UUID, mirror: TaskMirror) -> [TaskCompletion]? {
         let local = scopedLocal(Self.completionsFilename, householdId: householdId)
         let cloud = scopedCloud(Self.cloudFilename(Self.completionsFilename, mirror: mirror), householdId: householdId)
-        return loadMirrored(mirror: mirror, isPrivate: mirror.carries) {
-            loadValid([TaskCompletion].self, local: local, cloud: $0 ? cloud : nil, validate: Self.uniqueIDs)?.value
+        return loadMirrored(mirror: mirror, isPrivate: mirror.carries, fromPrivateCopy: \.asPersonal) {
+            loadValid([TaskCompletion].self, local: local, cloud: $0 ? cloud : nil, validate: Self.uniqueIDs)
+                .map { ($0.value, $0.url != local) }
         }
+
     }
 
     /// A household whose history iCloud holds but has not downloaded yet.
@@ -611,7 +666,16 @@ actor TaskStore {
                 continue
             }
             let cloud = mirror == .all ? data : (try? compactEncoder.encode(own.filter(mirror.carries))) ?? data
-            writeMirrored((Self.completionsFilename, data, cloud), householdId: householdId, mirror: mirror)
+            let local = scopedLocal(Self.completionsFilename, householdId: householdId)
+            do {
+                try writeHouseholdFiles([(Self.completionsFilename, data, cloud)], householdId: householdId, mirror: mirror) {
+                    samePrivateRecords(own.filter(mirror.carries),
+                                       asIn: loadValid([TaskCompletion].self, local: local, cloud: nil)?.value.filter(mirror.carries))
+                }
+            } catch {
+                logger.error("Could not save completions for household \(householdId.uuidString, privacy: .public): \(error.localizedDescription)")
+                continue
+            }
             writtenCompletions[householdId] = data
         }
         let global = completions.filter { $0.householdId.map { writable[$0] == nil } ?? true }

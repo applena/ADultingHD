@@ -12,7 +12,7 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     private let lock = NSLock()
     private var _requests: [Request] = []
     private var _savedRecords: [CKRecord] = []
-    /// Records each query returns, by record type.
+    /// The zone's records, by record type.
     var stored: [String: [CKRecord]] = [:]
     private var _zoneError: Error?
     /// Thrown by every zone-change fetch when set.
@@ -65,12 +65,6 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
         }
         let deletes = Dictionary(uniqueKeysWithValues: recordIDsToDelete.map { ($0, Result<Void, any Error>.success(())) })
         return (saves, deletes)
-    }
-
-    func recordsPage(
-        matching query: CKQuery, in zoneID: CKRecordZone.ID, continuingFrom cursor: CKQueryOperation.Cursor?
-    ) async throws -> (records: [CKRecord], cursor: CKQueryOperation.Cursor?) {
-        (stored[query.recordType] ?? [], nil)
     }
 
     func zoneChanges(in zoneID: CKRecordZone.ID, since token: Data?) async throws -> CloudKitZoneChanges {
@@ -198,7 +192,7 @@ final class CloudKitPushTests: XCTestCase {
 
     // MARK: - CloudKitSync
 
-    func testPushTasksSendsSharedTasksAndPersonalMarkersOnly() async {
+    func testPushTasksSendsSharedTasksOnly() async {
         let shared = task("Dishes")
         var personal = task("Journal")
         personal.isPersonal = true
@@ -206,10 +200,8 @@ final class CloudKitPushTests: XCTestCase {
         let ok = await sync.pushTasks([shared, personal], household: sharedHousehold())
 
         XCTAssertTrue(ok)
-        let saved = owned.requests.flatMap(\.saved)
-        XCTAssertTrue(saved.contains(shared.id.uuidString))
-        XCTAssertFalse(saved.contains(personal.id.uuidString), "A personal task never leaves the device")
-        XCTAssertEqual(owned.savedRecords.filter { $0.recordType == RecordType.personalTaskTombstone }.count, 1)
+        XCTAssertEqual(owned.requests, [.init(saved: [shared.id.uuidString], deleted: [])],
+                       "A personal task never leaves the device, and needs no marker")
     }
 
     func testCompletionsGoInOneRequest() async {
@@ -310,6 +302,144 @@ final class CloudKitPushTests: XCTestCase {
         await data.waitForCloudPushes()
 
         XCTAssertEqual(owned.requests, [.init(saved: [], deleted: [dishes.id.uuidString])])
+    }
+
+    // MARK: - Personal tasks
+
+    func testMakingATaskPersonalDeletesItAndItsCompletionsFromTheZone() async throws {
+        let data = try await sharedStore()
+        await data.completeTask(try XCTUnwrap(data.tasks.first))
+        await data.waitForCloudPushes()
+        let completion = try XCTUnwrap(data.completions.first)
+        owned.reset()
+
+        var dishes = try XCTUnwrap(data.tasks.first)
+        dishes.isPersonal = true
+        await data.updateTask(dishes)
+        await data.waitForCloudPushes()
+
+        XCTAssertEqual(owned.requests, [.init(saved: [], deleted: [dishes.id.uuidString, completion.id.uuidString].sorted())])
+        XCTAssertEqual(data.completions.map(\.isPersonal), [true])
+        let state = await data.cloudSync.syncState(for: data.activeHouseholdId)
+        XCTAssertTrue(state.pendingDeletions.isEmpty, "The deletion landed")
+    }
+
+    func testAPersonalTasksCompletionsNeverUpload() async throws {
+        let data = try await sharedStore()
+        var journal = task("Journal")
+        journal.isPersonal = true
+        await data.addCustomTask(journal)
+        await data.completeTask(journal)
+        await data.waitForCloudPushes()
+
+        XCTAssertEqual(data.completions.map(\.isPersonal), [true])
+        XCTAssertEqual(owned.savedRecords.map(\.recordType), [RecordType.profile], "Only the XP change goes out")
+    }
+
+    func testMakingAPersonalTaskSharedAgainSendsItInFull() async throws {
+        let data = try await sharedStore()
+        var dishes = try XCTUnwrap(data.tasks.first)
+        dishes.isPersonal = true
+        await data.updateTask(dishes)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        dishes.isPersonal = false
+        await data.updateTask(dishes)
+        await data.waitForCloudPushes()
+
+        XCTAssertEqual(owned.requests, [.init(saved: [dishes.id.uuidString], deleted: [])])
+    }
+
+    /// A housemate's device sees the task and its completion leave the zone
+    /// and drops them like any deleted record.
+    func testAHousematesDeviceDropsATaskMadePersonal() async throws {
+        let housemate = try await sharedStore()
+        let zone = zoneID(housemate.activeHousehold)
+        let journal = task("Journal")
+        let done = TestFixtures.completion(taskId: journal.id, taskName: "Journal", profileId: UUID())
+        owned.stored[RecordType.task] = [journal.toCKRecord(zoneID: zone)]
+        owned.stored[RecordType.completion] = [done.toCKRecord(zoneID: zone)]
+        await housemate.pullFromCloudKit()
+        XCTAssertTrue(housemate.tasks.contains { $0.id == journal.id })
+        XCTAssertTrue(housemate.completions.contains { $0.id == done.id })
+
+        // The owner made it personal: both records left the zone.
+        owned.stored = [:]
+        await housemate.pullFromCloudKit()
+
+        XCTAssertFalse(housemate.tasks.contains { $0.id == journal.id })
+        XCTAssertFalse(housemate.completions.contains { $0.id == done.id })
+    }
+
+    /// The hazard that gated #110 step 5. Devices A and B share an Apple ID.
+    /// A makes a shared task personal; B's pull sees the task deleted and
+    /// removes it and its completion. B's next save must not overwrite A's
+    /// newer private iCloud files, and B's next load brings the task and its
+    /// history back as personal.
+    func testTheUsersOtherDeviceGetsATaskMadePersonalBackAsPersonal() async throws {
+        let root = try temporaryDirectory()
+        let cloud = root.appendingPathComponent("cloud")
+        let defaults = TestFixtures.defaults
+        let sharingWasEnabled = defaults.bool(forKey: PrefKey.householdSharingEnabled)
+        defaults.set(true, forKey: PrefKey.householdSharingEnabled)
+        addTeardownBlock { defaults.set(sharingWasEnabled, forKey: PrefKey.householdSharingEnabled) }
+
+        let filesA = TaskStore(directory: root.appendingPathComponent("a"), cloudDirectory: cloud)
+        await DataStore.isolated(store: filesA).load()
+        await filesA.finishCloudReconciliationIfRemoteEmpty()
+        let loadedIndex = await filesA.loadHouseholdIndex()
+        var index = try XCTUnwrap(loadedIndex)
+        index.households[0].shareRecordName = "cloudkit.share"
+        await filesA.saveHouseholdIndex(index)
+        let householdID = index.activeHouseholdId
+        let zoneID = CKRecordZone.ID(zoneName: index.households[0].zoneName)
+
+        let deviceA = DataStore.isolated(store: filesA, ckSync: sync)
+        await deviceA.load()
+        await deviceA.addCustomTask(task("Journal"))
+        let journal = try XCTUnwrap(deviceA.tasks.first)
+        await deviceA.completeTask(journal)
+        await deviceA.waitForCloudPushes()
+        let done = try XCTUnwrap(deviceA.completions.first)
+        owned.stored[RecordType.task] = [journal.toCKRecord(zoneID: zoneID)]
+        owned.stored[RecordType.completion] = [done.toCKRecord(zoneID: zoneID)]
+
+        let filesB = TaskStore(directory: root.appendingPathComponent("b"), cloudDirectory: cloud)
+        let deviceB = DataStore.isolated(store: filesB, ckSync: CloudKitSync(owned: owned, joined: FakeRecordDatabase()))
+        await deviceB.load()
+        await deviceB.pullFromCloudKit()
+        XCTAssertEqual(deviceB.tasks.map(\.id), [journal.id])
+        XCTAssertEqual(deviceB.completions.map(\.id), [done.id])
+        // B's files are older than anything A writes from here on.
+        let folderB = root.appendingPathComponent("b/households/\(householdID.uuidString)")
+        for name in try FileManager.default.contentsOfDirectory(atPath: folderB.path) {
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-120)],
+                                                  ofItemAtPath: folderB.appendingPathComponent(name).path)
+        }
+
+        var personal = journal
+        personal.isPersonal = true
+        await deviceA.updateTask(personal)
+        await deviceA.waitForCloudPushes()
+        owned.stored = [:]
+
+        await deviceB.pullFromCloudKit()
+        XCTAssertTrue(deviceB.tasks.isEmpty, "B's pull removed the task as deleted")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let folder = cloud.appendingPathComponent("households/\(householdID.uuidString)")
+        let privateTasks = try decoder.decode([HouseholdTask].self,
+                                              from: Data(contentsOf: folder.appendingPathComponent("private_tasks.json")))
+        let privateHistory = try decoder.decode([TaskCompletion].self,
+                                                from: Data(contentsOf: folder.appendingPathComponent("private_completions.json")))
+        XCTAssertEqual(privateTasks.map(\.id), [journal.id], "B's save left A's private tasks alone")
+        XCTAssertEqual(privateHistory.map(\.id), [done.id], "B's save left A's private history alone")
+
+        await deviceB.load()
+        XCTAssertEqual(deviceB.tasks.map(\.id), [journal.id])
+        XCTAssertEqual(deviceB.tasks.first?.isPersonal, true)
+        XCTAssertEqual(deviceB.completions.map(\.isPersonal), [true])
     }
 
     // MARK: - Supply stock

@@ -58,21 +58,12 @@ final class CloudKitLifecycleTests: XCTestCase {
     func testShareRecordNamePersistsForCleanup() throws {
         var household = Household.newLocal(name: "Shared", members: [])
         household.shareRecordName = "cloudkit.share.record"
-        let personalTaskID = UUID()
-        let releasedTaskID = UUID()
-        let cloudTaskID = UUID()
-        household.personalTaskIDs = [personalTaskID]
-        household.cloudPersonalTaskIDs = [cloudTaskID]
-        household.pendingPersonalTaskReleases = [releasedTaskID]
 
         let encoded = try JSONEncoder().encode(household)
         let decoded = try JSONDecoder().decode(Household.self, from: encoded)
 
         XCTAssertEqual(decoded.shareRecordName, household.shareRecordName)
         XCTAssertEqual(decoded.zoneName, household.zoneName)
-        XCTAssertEqual(decoded.personalTaskIDs, Set([personalTaskID]))
-        XCTAssertEqual(decoded.cloudPersonalTaskIDs, Set([cloudTaskID]))
-        XCTAssertEqual(decoded.pendingPersonalTaskReleases, Set([releasedTaskID]))
     }
 
     func testJoinedHouseholdPersistsInviterName() throws {
@@ -116,25 +107,37 @@ final class CloudKitLifecycleTests: XCTestCase {
         XCTAssertNil(decoded.inviterName)
         XCTAssertFalse(decoded.ownerIsCurrentUser)
         XCTAssertEqual(decoded.ownerUserRecordName, "owner")
-        XCTAssertTrue(decoded.personalTaskIDs.isEmpty)
-        XCTAssertTrue(decoded.cloudPersonalTaskIDs.isEmpty)
-        XCTAssertTrue(decoded.pendingPersonalTaskReleases.isEmpty)
+        XCTAssertTrue(decoded.legacyPrivateTaskIDs.isEmpty)
     }
 
-    func testHouseholdIndexPersistsOrphanedPersonalTaskIDs() throws {
-        let taskID = UUID()
+    /// Older builds kept private task ids in four sets. They still decode,
+    /// for the one-time completion migration, but are never written again.
+    func testLegacyPrivateTaskIDsDecodeButAreNeverWritten() throws {
+        let (personal, cloud, released, orphaned) = (UUID(), UUID(), UUID(), UUID())
         let household = Household.newLocal(name: "Maple House", members: [])
-        let index = HouseholdIndex(
-            households: [household],
-            activeHouseholdId: household.id,
-            schemaVersion: HouseholdIndex.currentSchemaVersion,
-            orphanedPersonalTaskIDs: [taskID]
+        var householdObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(household)) as? [String: Any]
         )
+        householdObject["personalTaskIDs"] = [personal.uuidString]
+        householdObject["cloudPersonalTaskIDs"] = [cloud.uuidString]
+        householdObject["pendingPersonalTaskReleases"] = [released.uuidString]
+        let legacyPayload = try JSONSerialization.data(withJSONObject: [
+            "households": [householdObject],
+            "activeHouseholdId": household.id.uuidString,
+            "schemaVersion": 5,
+            "orphanedPersonalTaskIDs": [orphaned.uuidString],
+        ])
 
-        let encoded = try JSONEncoder().encode(index)
-        let decoded = try JSONDecoder().decode(HouseholdIndex.self, from: encoded)
+        var decoded = try JSONDecoder().decode(HouseholdIndex.self, from: legacyPayload)
+        XCTAssertEqual(decoded.legacyPrivateTaskIDs, [personal, cloud, released, orphaned])
+        XCTAssertEqual(decoded.households.first?.legacyPrivateTaskIDs, [personal, cloud, released])
 
-        XCTAssertEqual(decoded.orphanedPersonalTaskIDs, [taskID])
+        let written = try XCTUnwrap(String(data: JSONEncoder().encode(decoded), encoding: .utf8))
+        for key in ["personalTaskIDs", "cloudPersonalTaskIDs", "pendingPersonalTaskReleases", "orphanedPersonalTaskIDs"] {
+            XCTAssertFalse(written.contains(key), "\(key) is no longer written")
+        }
+        decoded.dropLegacyPrivateTaskIDs()
+        XCTAssertTrue(decoded.legacyPrivateTaskIDs.isEmpty)
     }
 
     func testHouseholdIndexDecodesWithoutOrphanedPersonalTaskIDs() throws {
@@ -150,6 +153,6 @@ final class CloudKitLifecycleTests: XCTestCase {
 
         let decoded = try JSONDecoder().decode(HouseholdIndex.self, from: legacyPayload)
 
-        XCTAssertTrue(decoded.orphanedPersonalTaskIDs.isEmpty)
+        XCTAssertTrue(decoded.legacyPrivateTaskIDs.isEmpty)
     }
 }
