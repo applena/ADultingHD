@@ -8,6 +8,8 @@ final class StorageRecoveryTests: XCTestCase {
     private func encode<Value: Encodable>(_ value: Value) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        // Unsorted keys can come out in a different order on each call.
+        encoder.outputFormatting = .sortedKeys
         return try encoder.encode(value)
     }
 
@@ -237,10 +239,11 @@ final class StorageRecoveryTests: XCTestCase {
         var theirs = mine
         theirs.totalXP = 140
         let cloudURL = cloud.appendingPathComponent("profile.json")
-        try write(encode(theirs), at: cloudURL, modified: newer)
+        let theirData = try encode(theirs)
+        try write(theirData, at: cloudURL, modified: newer)
 
         await store.saveProfile(mine)
-        XCTAssertEqual(try Data(contentsOf: cloudURL), try encode(theirs))
+        XCTAssertEqual(try Data(contentsOf: cloudURL), theirData, "The newer iCloud copy is left untouched")
 
         mine.totalXP = 120
         await store.saveProfile(mine)

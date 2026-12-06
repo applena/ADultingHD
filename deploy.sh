@@ -71,29 +71,31 @@ verify_deploy_checkout() {
 verify_delivery_processing() {
     local platform="$1"
     local delivery_id="$2"
-    local status_log="$BUILD_DIR/${platform}_processing_status.json"
+    local status_log="$BUILD_DIR/${platform}_processing_status.txt"
 
     echo "⏳ Waiting for Apple to finish processing $platform delivery $delivery_id..."
+    # Plain-text output, not --output-format json: Xcode 26.3's altool aborts
+    # with "Invalid type in JSON write (NSError)" whenever the status carries a
+    # processing warning (the iOS SDK notice does). The plain report has lines
+    # like "=   BUILD-STATUS: VALID" and "=   IS-ON-APP-STORE-CONNECT: true".
     if ! xcrun altool --build-status \
         --delivery-id "$delivery_id" \
         --apiKey "$APPSTORE_API_KEY_ID" \
-        --apiIssuer "$APPSTORE_ISSUER_ID" \
-        --output-format json 2>&1 | tee "$status_log"; then
+        --apiIssuer "$APPSTORE_ISSUER_ID" 2>&1 | tee "$status_log"; then
         echo "❌ Apple build processing check failed"
         exit 1
     fi
 
-    if ! grep -Eq '"build-status"[[:space:]]*:[[:space:]]*"VALID"' "$status_log"; then
+    if ! grep -Eq 'BUILD-STATUS:[[:space:]]*VALID$' "$status_log"; then
         echo "❌ Apple did not report a valid App Store Connect build"
         exit 1
     fi
 
-    # Xcode 26.3's altool output contains only delivery-uuid + build-status;
-    # other versions also include is-on-app-store-connect. Treat an omitted
-    # optional field as compatible, but fail closed if Apple explicitly reports
-    # that the valid delivery is not on App Store Connect.
-    if grep -q '"is-on-app-store-connect"' "$status_log" \
-        && ! grep -Eq '"is-on-app-store-connect"[[:space:]]*:[[:space:]]*true' "$status_log"; then
+    # Treat an omitted is-on-app-store-connect field as compatible, but fail
+    # closed if Apple explicitly reports the valid delivery is not on App Store
+    # Connect.
+    if grep -q 'IS-ON-APP-STORE-CONNECT:' "$status_log" \
+        && ! grep -Eq 'IS-ON-APP-STORE-CONNECT:[[:space:]]*true$' "$status_log"; then
         echo "❌ Apple processed the delivery but did not place it on App Store Connect"
         exit 1
     fi
