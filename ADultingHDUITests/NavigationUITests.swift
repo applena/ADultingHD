@@ -82,6 +82,29 @@ final class NavigationUITests: XCTestCase {
         XCTAssertTrue(app.element("task-assignees").waitForExistence(timeout: 5))
     }
 
+    // TestFlight build 84 crashed (UICollectionView invalid item count) when
+    // a task row was swipe-deleted from the unfiltered Tasks list.
+    func testSwipeDeletingAnActiveTaskKeepsTheAppRunning() throws {
+        let row = taskRow("Do dishes")
+        row.swipeLeft()
+        tapButton("Delete")
+        confirmDeleteKeepsAppRunning("Do dishes")
+    }
+
+    func testSwipeDeletingAPausedTaskKeepsTheAppRunning() throws {
+        let row = pausedTaskRow("Do dishes")
+        row.swipeLeft()
+        tapButton("Delete")
+        confirmDeleteKeepsAppRunning("Do dishes")
+    }
+
+    func testFullSwipeDeletingAPausedTaskKeepsTheAppRunning() throws {
+        let row = pausedTaskRow("Do dishes")
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: -0.3, dy: 0.5)))
+        confirmDeleteKeepsAppRunning("Do dishes")
+    }
+
     func testSuppliesNavigationAndShoppingList() throws {
         XCTAssertTrue(app.open(tab: "Tasks", header: "tasks-root-header"))
         let suppliesLink = app.buttons["tasks-supplies-link"]
@@ -103,5 +126,33 @@ final class NavigationUITests: XCTestCase {
         XCTAssertTrue(app.reveal(statsLink), "Detailed Stats should remain reachable from Profile")
         statsLink.tap()
         XCTAssertTrue(app.element("stats-root-header").waitForExistence(timeout: 3), "Profile should navigate to Detailed Stats")
+    }
+
+    private func taskRow(_ name: String) -> XCUIElement {
+        XCTAssertTrue(app.open(tab: "Tasks", header: "tasks-root-header"))
+        let row = app.cells.containing(.staticText, identifier: name).firstMatch
+        XCTAssertTrue(app.reveal(row), "Missing \(name) row")
+        return row
+    }
+
+    private func pausedTaskRow(_ name: String) -> XCUIElement {
+        let row = taskRow(name)
+        row.swipeLeft()
+        tapButton("Pause")
+        return row
+    }
+
+    private func tapButton(_ label: String) {
+        let button = app.buttons[label].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "Missing \(label) button")
+        button.tap()
+    }
+
+    private func confirmDeleteKeepsAppRunning(_ name: String) {
+        tapButton("Delete \(name)")
+        XCTAssertTrue(app.staticTexts[name].firstMatch.waitForNonExistence(timeout: 5))
+        // The crash came from the List's batch update after the delete animation.
+        sleep(1)
+        XCTAssertEqual(app.state, .runningForeground, "Deleting \(name) should not crash the app")
     }
 }

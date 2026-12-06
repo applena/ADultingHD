@@ -106,9 +106,13 @@ private struct TaskRowActions: ViewModifier {
     func body(content: Content) -> some View {
         content
             .swipeActions(edge: .trailing) {
-                Button(role: .destructive, action: onDelete) {
+                // No destructive role: List would remove the row before the
+                // confirmation dialog, and the real delete then crashes UIKit
+                // with an invalid item count (TestFlight build 84).
+                Button(action: onDelete) {
                     Label("Delete", systemImage: "trash")
                 }
+                .tint(.red)
                 PauseTaskButton(task: task)
                     .tint(.gray)
             }
