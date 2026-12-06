@@ -166,9 +166,6 @@ final class DataStore {
             }
         }
         cloudSync.onPushFinished = { [weak self] failed in self?.cloudPushFinished(failed: failed) }
-        cloudSync.onReleasesSynced = { [weak self] householdID, taskIDs in
-            await self?.personalTaskReleasesSynced(taskIDs, in: householdID)
-        }
     }
 
     @ObservationIgnored
@@ -267,10 +264,9 @@ final class DataStore {
 
     /// Unknown legacy provenance stays local unless migration can attribute it
     /// to exactly one workspace. Catalog task IDs alone are not ownership.
-    static func completionsForSharing(
-        _ completions: [TaskCompletion], householdID: UUID, privateTaskIDs: Set<UUID>
-    ) -> [TaskCompletion] {
-        completions.filter { $0.householdId == householdID && !privateTaskIDs.contains($0.taskId) }
+    /// Personal completions never leave the user's devices.
+    static func completionsForSharing(_ completions: [TaskCompletion], householdID: UUID) -> [TaskCompletion] {
+        completions.filter { $0.householdId == householdID && !$0.isPersonal }
     }
 
     /// Optional spatial organization for screens that explicitly opt into a
@@ -341,10 +337,7 @@ final class DataStore {
 
     /// Shared completion history belonging to the active household only.
     var householdContributions: [TaskCompletion] {
-        Self.completionsForSharing(
-            completions, householdID: activeHouseholdId,
-            privateTaskIDs: privateTaskIDsForCompletionSync()
-        )
+        Self.completionsForSharing(completions, householdID: activeHouseholdId)
     }
 
     /// Current-week task XP, scoped to shared household contributions.
@@ -450,12 +443,22 @@ final class DataStore {
             if finalIndex.households[householdPosition].upsertMember(loadedProfile) {
                 indexNeedsSave = true
             }
-
-            let localPersonalTaskIDs = Set(loadedWorkspace.0.filter(\.isPersonal).map(\.id))
-            if !localPersonalTaskIDs.isSubset(of: finalIndex.households[householdPosition].personalTaskIDs) {
-                finalIndex.households[householdPosition].personalTaskIDs.formUnion(localPersonalTaskIDs)
-                indexNeedsSave = true
-            }
+        }
+        // A task's privacy lives on the task and its completions. Older
+        // builds kept it in id sets in the index: mark those tasks'
+        // completions once, then drop the sets.
+        let legacyPrivateTaskIDs = finalIndex.legacyPrivateTaskIDs
+        let marked = TaskCompletion.markingPersonal(
+            TaskCompletion.markingPersonal(scopedCompletions, taskIDs: legacyPrivateTaskIDs),
+            taskIDs: Set(loadedWorkspace.0.filter(\.isPersonal).map(\.id)), in: activeId
+        )
+        if !marked.elementsEqual(scopedCompletions, by: { $0.isPersonal == $1.isPersonal }) {
+            scopedCompletions = marked
+            await store.saveCompletions(scopedCompletions, mirrors: mirrors)
+        }
+        if !legacyPrivateTaskIDs.isEmpty {
+            finalIndex.dropLegacyPrivateTaskIDs()
+            indexNeedsSave = true
         }
         if indexNeedsSave { await store.saveHouseholdIndex(finalIndex) }
 

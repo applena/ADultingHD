@@ -63,14 +63,56 @@ final class CompletionFilesTests: XCTestCase {
         let store = TaskStore(directory: local, cloudDirectory: cloud)
         let journal = UUID()
         let shared = completion("Dishes", household: home)
-        let personal = completion("Journal", task: journal, household: home)
+        var personal = completion("Journal", task: journal, household: home)
+        personal.isPersonal = true
 
-        await store.saveCompletions([shared, personal], mirrors: [home: .privateOnly([journal])])
+        await store.saveCompletions([shared, personal], mirrors: [home: .privateOnly])
 
         XCTAssertEqual(try decoded(householdFile("private_completions.json", in: cloud)).map(\.id), [personal.id])
         XCTAssertFalse(FileManager.default.fileExists(atPath: householdFile("completions.json", in: cloud).path))
-        let loaded = await store.loadCompletions(mirrors: [home: .privateOnly([journal])])
+        let loaded = await store.loadCompletions(mirrors: [home: .privateOnly])
         XCTAssertEqual(Set(loaded.map(\.id)), [shared.id, personal.id])
+    }
+
+    /// The completions-file half of the same-Apple-ID hazard: device B's
+    /// pull removed completions device A made personal, and B's save must
+    /// not replace A's newer private history.
+    func testASaveWithUnchangedPrivateHistoryKeepsANewerPrivateCopy() async throws {
+        let (local, cloud) = try roots()
+        let deviceB = TaskStore(directory: local, cloudDirectory: cloud)
+        let dishes = completion("Dishes", household: home)
+        var journal = completion("Journal", household: home)
+        await deviceB.saveCompletions([dishes, journal], mirrors: [home: .privateOnly])
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-120)],
+                                              ofItemAtPath: householdFile("completions.json", in: local).path)
+
+        journal.isPersonal = true
+        await TaskStore(directory: local.deletingLastPathComponent().appendingPathComponent("a"), cloudDirectory: cloud)
+            .saveCompletions([dishes, journal], mirrors: [home: .privateOnly])
+        await deviceB.saveCompletions([dishes], mirrors: [home: .privateOnly])
+
+        XCTAssertEqual(try decoded(householdFile("private_completions.json", in: cloud)).map(\.id), [journal.id])
+        let loaded = await deviceB.loadCompletions(mirrors: [home: .privateOnly])
+        XCTAssertEqual(Set(loaded.map(\.id)), [dishes.id, journal.id])
+        XCTAssertEqual(loaded.first { $0.id == journal.id }?.isPersonal, true)
+    }
+
+    /// Before completions carried `isPersonal`, the private iCloud copy held
+    /// the history of tasks kept private by id. Everything in it is private.
+    func testAnOlderPrivateCopysHistoryLoadsAsPersonal() async throws {
+        let (local, cloud) = try roots()
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        let journal = completion("Journal", household: home)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let file = householdFile("private_completions.json", in: cloud)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try encoder.encode([journal]).write(to: file)
+
+        let loaded = await store.loadCompletions(mirrors: [home: .privateOnly])
+
+        XCTAssertEqual(loaded.map(\.id), [journal.id])
+        XCTAssertEqual(loaded.first?.isPersonal, true)
     }
 
     func testHistoryStillDownloadingStaysInTheGlobalFile() async throws {

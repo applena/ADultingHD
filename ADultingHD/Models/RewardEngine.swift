@@ -69,7 +69,8 @@ enum RewardEngine {
             householdId: householdID,
             // Any one-time date or reschedule this completion clears, so undo
             // can put the task back where it was.
-            oneTimeDueDate: task.scheduledOverrideDate
+            oneTimeDueDate: task.scheduledOverrideDate,
+            isPersonal: task.isPersonal
         )
 
         // A completion resolves any manual reschedule — the next occurrence

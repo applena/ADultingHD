@@ -12,13 +12,12 @@ struct HouseholdMerge {
         sourceStock: [String: SupplyStock],
         destinationTasks: [HouseholdTask],
         destinationStock: [String: SupplyStock],
-        destinationMemberIDs: Set<UUID>,
-        privateTaskIDs: Set<UUID> = []
+        destinationMemberIDs: Set<UUID>
     ) {
         var knownIDs = Set(destinationTasks.map(\.id))
         var knownChores = Set(destinationTasks.map { TaskDuplicates.key(for: $0) })
         var additions: [HouseholdTask] = []
-        for var task in sourceTasks where !task.isPersonal && !privateTaskIDs.contains(task.id) {
+        for var task in sourceTasks where !task.isPersonal {
             guard knownIDs.insert(task.id).inserted else { continue }
             guard knownChores.insert(TaskDuplicates.key(for: task)).inserted else { continue }
             if let assignee = task.defaultAssigneeId, !destinationMemberIDs.contains(assignee) {
@@ -28,9 +27,7 @@ struct HouseholdMerge {
         }
         addedTasks = additions
         tasks = destinationTasks + additions
-        let sharedSupplies = Set(sourceTasks.filter {
-            !$0.isPersonal && !privateTaskIDs.contains($0.id)
-        }.flatMap(\.supplies))
+        let sharedSupplies = Set(sourceTasks.filter { !$0.isPersonal }.flatMap(\.supplies))
         supplyStock = destinationStock.merging(sourceStock.filter { sharedSupplies.contains($0.key) }) {
             destination, _ in destination
         }

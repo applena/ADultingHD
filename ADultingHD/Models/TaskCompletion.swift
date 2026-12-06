@@ -34,6 +34,12 @@ struct TaskCompletion: Codable, Identifiable {
     /// restore an unscheduled task to the exact planning state it had before.
     var oneTimeDueDate: Date? = nil
 
+    /// A completion of a personal task, set when it is recorded (or when its
+    /// task is made personal). It never goes to a CloudKit zone, so this
+    /// field needs no CK schema change; iCloud Documents carries it to the
+    /// user's other devices.
+    var isPersonal = false
+
     /// XP this completion contributed, including any streak bonus. Excludes
     /// `periodBonuses` (those are added straight to `profile.totalXP`, not
     /// attributed to a single task) — the canonical sum wherever a single
@@ -41,6 +47,27 @@ struct TaskCompletion: Codable, Identifiable {
     var totalXP: Int { xpEarned + streakBonus }
     /// The consistency bonuses this completion earned.
     var periodBonusTotal: Int { periodBonuses?.values.reduce(0, +) ?? 0 }
+
+    /// `completions` with those of `taskIDs` marked personal. With a
+    /// `householdID`, only that household's (and unattributed legacy) ones;
+    /// the same catalog task id can belong to several homes.
+    static func markingPersonal(
+        _ completions: [TaskCompletion], taskIDs: Set<UUID>, in householdID: UUID? = nil
+    ) -> [TaskCompletion] {
+        guard !taskIDs.isEmpty else { return completions }
+        return completions.map { completion in
+            guard !completion.isPersonal, taskIDs.contains(completion.taskId),
+                  householdID == nil || completion.householdId == nil || completion.householdId == householdID
+            else { return completion }
+            return completion.asPersonal
+        }
+    }
+
+    var asPersonal: TaskCompletion {
+        var marked = self
+        marked.isPersonal = true
+        return marked
+    }
 }
 
 // MARK: - Tolerant decoding
@@ -64,5 +91,6 @@ extension TaskCompletion {
         householdId = try c.decodeIfPresent(UUID.self, forKey: .householdId)
         periodBonuses = try c.decodeIfPresent([String: Int].self, forKey: .periodBonuses)
         oneTimeDueDate = try c.decodeIfPresent(Date.self, forKey: .oneTimeDueDate)
+        isPersonal = try c.decodeIfPresent(Bool.self, forKey: .isPersonal) ?? false
     }
 }

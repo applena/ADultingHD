@@ -12,7 +12,8 @@ private let logger = Logger(subsystem: "net.shadowpuppet.ADultingHD", category: 
 
 enum RecordType {
     static let task       = "HouseholdTask"
-    static let personalTaskTombstone = "PersonalTaskTombstone"
+    // "PersonalTaskTombstone" records written by older builds may remain
+    // in a zone; nothing reads or writes them any more.
     static let completion = "TaskCompletion"
     static let profile    = "MemberProfile"
     /// Needs the Production schema deployed before a build that writes it
@@ -55,28 +56,12 @@ protocol CloudKitRecordDatabase: Sendable {
         deleteResults: [CKRecord.ID: Result<Void, any Error>]
     )
 
-    /// One page of `query` in `zoneID`, or the page after `cursor`.
-    func recordsPage(
-        matching query: CKQuery, in zoneID: CKRecordZone.ID, continuingFrom cursor: CKQueryOperation.Cursor?
-    ) async throws -> (records: [CKRecord], cursor: CKQueryOperation.Cursor?)
-
     /// What changed in `zoneID` since `token` (an archived
     /// `CKServerChangeToken`), or everything when `token` is nil.
     func zoneChanges(in zoneID: CKRecordZone.ID, since token: Data?) async throws -> CloudKitZoneChanges
 }
 
 extension CKDatabase: CloudKitRecordDatabase {
-    func recordsPage(
-        matching query: CKQuery, in zoneID: CKRecordZone.ID, continuingFrom cursor: CKQueryOperation.Cursor?
-    ) async throws -> (records: [CKRecord], cursor: CKQueryOperation.Cursor?) {
-        let page = if let cursor {
-            try await records(continuingMatchFrom: cursor, resultsLimit: CKQueryOperation.maximumResults)
-        } else {
-            try await records(matching: query, inZoneWith: zoneID, resultsLimit: CKQueryOperation.maximumResults)
-        }
-        return (try page.matchResults.map { try $0.1.get() }, page.queryCursor)
-    }
-
     func zoneChanges(in zoneID: CKRecordZone.ID, since token: Data?) async throws -> CloudKitZoneChanges {
         let since = try token.flatMap {
             try NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0)
@@ -338,42 +323,15 @@ final class CloudKitSync {
 
     // MARK: - Push (local → CloudKit)
 
+    /// Saves changed shared tasks. A personal task never goes to the zone:
+    /// making one personal deletes its record instead (`queueDeletion`).
     @discardableResult
-    func pushTasks(
-        _ tasks: [HouseholdTask],
-        personalTaskIDs: Set<UUID> = [],
-        deletingPersonalTaskIDs: Set<UUID> = [],
-        personalCompletionCleanupHouseholds: [Household] = [],
-        household: Household
-    ) async -> Bool {
+    func pushTasks(_ tasks: [HouseholdTask], household: Household) async -> Bool {
         guard isAvailable else { return false }
         let zoneID = zoneID(for: household)
         let rootID = rootRecordID(for: household)
-        let db = recordDatabase(for: household)
-        let personalIDs = personalTaskIDs.union(tasks.filter(\.isPersonal).map(\.id))
-        let sharedTasks = tasks.filter { !$0.isPersonal && !personalIDs.contains($0.id) }
-        let records = sharedTasks.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
-            + personalIDs.map {
-                PersonalTaskTombstone(taskID: $0).toCKRecord(zoneID: zoneID, parentRecordID: rootID)
-            }
-        let cleanup: PersonalTaskCleanup
-        do {
-            cleanup = try await personalTaskCleanup(
-                personalIDs: personalIDs, releasedIDs: deletingPersonalTaskIDs, in: db, zoneID: zoneID
-            )
-        } catch {
-            logger.error("☁️ Could not enumerate personal cleanup records: \(error.localizedDescription)")
-            syncError = error.localizedDescription
-            return false
-        }
-        guard await saveRecords([], deleting: cleanup.releasedTaskRecords, in: db) else { return false }
-        let saved = await saveRecords(records, deleting: cleanup.recordsToDelete, in: db)
-        guard saved else { return false }
-        return await purgePersonalCompletions(
-            for: personalIDs,
-            from: personalCompletionCleanupHouseholds,
-            excluding: household
-        )
+        let records = tasks.filter { !$0.isPersonal }.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
+        return await saveRecords(records, in: recordDatabase(for: household))
     }
 
     func pushProfile(_ profile: UserProfile, household: Household) async -> Bool {
@@ -412,14 +370,15 @@ final class CloudKitSync {
     /// sheet is presented. Unlike ordinary best-effort sync, this path is
     /// fail-closed: every per-record result must succeed or invite preparation
     /// throws and the user can retry without sending an incomplete household.
+    /// `deleting` lists task and completion ids that must not be in the zone
+    /// (personal ones): a household shared before may still hold their
+    /// records. A record already gone counts as deleted.
     func uploadInitialShareSnapshot(
         tasks: [HouseholdTask],
         profile: UserProfile,
         completions: [TaskCompletion],
         supplyStock: [String: SupplyStock] = [:],
-        personalTaskIDs: Set<UUID> = [],
-        deletingPersonalTaskIDs: Set<UUID> = [],
-        personalCompletionCleanupHouseholds: [Household] = [],
+        deleting deletedIDs: Set<UUID> = [],
         household: Household
     ) async throws {
         guard isAvailable else {
@@ -429,33 +388,15 @@ final class CloudKitSync {
         let zoneID = zoneID(for: household)
         let rootID = rootRecordID(for: household)
         let db = recordDatabase(for: household)
-        // Personal tasks stay in the owner's local workspace and are not part
-        // of the household snapshot presented to a new participant.
-        let personalIDs = personalTaskIDs.union(tasks.filter(\.isPersonal).map(\.id))
-        let sharedTasks = tasks.filter { !$0.isPersonal && !personalIDs.contains($0.id) }
-        let sharedCompletions = completions.filter { !personalIDs.contains($0.taskId) }
-        let records = sharedTasks.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
-            + personalIDs.map {
-                PersonalTaskTombstone(taskID: $0).toCKRecord(zoneID: zoneID, parentRecordID: rootID)
-            }
-            + sharedCompletions.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
+        // Personal tasks and their completions stay on the user's devices
+        // and are not part of the snapshot a new participant receives.
+        let records = tasks.filter { !$0.isPersonal }.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
+            + completions.filter { !$0.isPersonal }.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
             + SupplyStockRecord.records(supplyStock, zoneID: zoneID, parentRecordID: rootID)
             // Other members' cached profiles may be stale. Only their own
             // devices can authoritatively publish their profile changes.
             + [profile.toCKRecord(zoneID: zoneID, parentRecordID: rootID)]
-
-        let cleanup: PersonalTaskCleanup
-        do {
-            cleanup = try await personalTaskCleanup(
-                personalIDs: personalIDs, releasedIDs: deletingPersonalTaskIDs, in: db, zoneID: zoneID
-            )
-        } catch {
-            throw CloudKitSyncError.shareCreationFailed(
-                detail: "could not enumerate personal cleanup records: \(error.localizedDescription)"
-            )
-        }
-        try await saveRequiredRecords([], deleting: cleanup.releasedTaskRecords, in: db)
-        let recordsToDelete = cleanup.recordsToDelete
+        let recordsToDelete = deletedIDs.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) }
 
         // Keep the combined save + delete count within CloudKit's operation
         // limit while retaining exact per-record validation for every batch.
@@ -474,53 +415,7 @@ final class CloudKitSync {
             saveOffset += savesInBatch
             deleteOffset += deletesInBatch
         }
-        guard await purgePersonalCompletions(
-            for: personalIDs,
-            from: personalCompletionCleanupHouseholds,
-            excluding: household
-        ) else {
-            throw CloudKitSyncError.shareCreationFailed(
-                detail: "could not purge personal completions from every household zone"
-            )
-        }
         logger.info("☁️ Initial share snapshot uploaded: \(records.count) records")
-    }
-
-    /// Remote records to remove when tasks become personal or stop being
-    /// personal.
-    private struct PersonalTaskCleanup {
-        /// Task records of tasks leaving personal mode. They may still carry
-        /// `isPersonal = 1`, which a `.changedKeys` save that omits the field
-        /// does not clear, so they are deleted before the replacement is saved.
-        var releasedTaskRecords: [CKRecord.ID]
-        /// Personal tasks' shared records and completions, and the released
-        /// tasks' tombstones.
-        var recordsToDelete: [CKRecord.ID]
-    }
-
-    private func personalTaskCleanup(
-        personalIDs: Set<UUID>,
-        releasedIDs: Set<UUID>,
-        in db: any CloudKitRecordDatabase,
-        zoneID: CKRecordZone.ID
-    ) async throws -> PersonalTaskCleanup {
-        let personalTaskRecords = try await existingRecordIDs(
-            ofType: RecordType.task, recordNames: Set(personalIDs.map(\.uuidString)), from: db, zoneID: zoneID
-        )
-        let releasedTaskRecords = try await existingRecordIDs(
-            ofType: RecordType.task, recordNames: Set(releasedIDs.map(\.uuidString)), from: db, zoneID: zoneID
-        )
-        let personalCompletions = try await remoteCompletionIDs(for: personalIDs, from: db, zoneID: zoneID)
-        let releasedTombstones = try await existingRecordIDs(
-            ofType: RecordType.personalTaskTombstone,
-            recordNames: Set(releasedIDs.map { PersonalTaskTombstone.recordID(for: $0, zoneID: zoneID).recordName }),
-            from: db,
-            zoneID: zoneID
-        )
-        return PersonalTaskCleanup(
-            releasedTaskRecords: Array(releasedTaskRecords),
-            recordsToDelete: Array(personalTaskRecords) + personalCompletions + Array(releasedTombstones)
-        )
     }
 
     /// One `modifyRecords` call. When CloudKit fails the batch atomically,
@@ -582,7 +477,7 @@ final class CloudKitSync {
         if recordIDs.isEmpty {
             logger.info("☁️ Pushed \(records.count) records")
         } else {
-            logger.info("☁️ Pushed \(records.count) records and removed \(recordIDs.count) personal-scope records")
+            logger.info("☁️ Pushed \(records.count) records and deleted \(recordIDs.count)")
         }
         return true
     }
@@ -748,15 +643,9 @@ final class CloudKitSync {
         do {
             let zone = Dictionary(grouping: try await fetchZone(of: household), by: \.recordType)
             let t = zone[RecordType.task] ?? []
-            let tombstones = zone[RecordType.personalTaskTombstone] ?? []
             let c = zone[RecordType.completion] ?? []
             let p = zone[RecordType.profile] ?? []
             let s = zone[RecordType.supplyStock] ?? []
-            let personalTaskIDs = Set(tombstones.compactMap(PersonalTaskTombstone.taskID(from:)))
-                .union(t.compactMap { task in
-                    guard (task["isPersonal"] as? Int ?? 0) == 1 else { return nil }
-                    return UUID(uuidString: task.recordID.recordName)
-                })
             let profilePairs = p.compactMap { record in
                 UserProfile(from: record).map { (profile: $0, creator: record.creatorUserRecordID?.recordName) }
             }
@@ -777,12 +666,11 @@ final class CloudKitSync {
                 completions: c.compactMap { TaskCompletion(from: $0) },
                 profiles:    decodedProfiles,
                 inviterName: inviterName,
-                personalTaskIDs: personalTaskIDs,
                 recordIDs: Set((t + c).compactMap { UUID(uuidString: $0.recordID.recordName) }),
                 formerMemberIDs: formerMemberIDs,
                 supplyStock: Dictionary(s.compactMap(SupplyStockRecord.decode), uniquingKeysWith: { _, last in last })
             )
-            logger.info("☁️ Pulled \(payload.tasks.count) tasks, \(payload.completions.count) completions, \(payload.profiles.count) profiles, \(payload.personalTaskIDs.count) personal task markers and \(payload.supplyStock.count) supply levels from \(household.zoneName, privacy: .private)")
+            logger.info("☁️ Pulled \(payload.tasks.count) tasks, \(payload.completions.count) completions, \(payload.profiles.count) profiles and \(payload.supplyStock.count) supply levels from \(household.zoneName, privacy: .private)")
             return payload
         } catch {
             logger.error("☁️ Pull failed: \(error.localizedDescription)")
@@ -864,91 +752,6 @@ final class CloudKitSync {
         }
         logger.info("☁️ Zone \(household.zoneName, privacy: .private): \(changedCount) changed, \(deletedCount) deleted since the last pull")
         return Array(zone.records.values)
-    }
-
-    private func fetchRecords(ofType type: String, from db: any CloudKitRecordDatabase, zoneID: CKRecordZone.ID) async throws -> [CKRecord] {
-        let query = CKQuery(recordType: type, predicate: NSPredicate(value: true))
-        var results: [CKRecord] = []
-        var cursor: CKQueryOperation.Cursor? = nil
-
-        repeat {
-            let page = try await db.recordsPage(matching: query, in: zoneID, continuingFrom: cursor)
-            results += page.records
-            cursor = page.cursor
-        } while cursor != nil
-
-        return results
-    }
-
-    /// Completion records are copied into whichever household zone was active
-    /// when a save occurred. When a task becomes personal, enumerate every
-    /// known zone so old copies cannot remain visible to collaborators in a
-    /// different household.
-    private func purgePersonalCompletions(
-        for personalTaskIDs: Set<UUID>,
-        from households: [Household],
-        excluding excludedHousehold: Household
-    ) async -> Bool {
-        guard !personalTaskIDs.isEmpty else { return true }
-
-        let excludedZoneKey = zoneKey(for: excludedHousehold)
-        var seenZoneKeys: Set<String> = []
-        var succeeded = true
-        for household in households {
-            // An owned household without a share has no custom zone to query;
-            // restricting the sweep avoids turning every ordinary local
-            // household into a needless zone-not-found request.
-            guard household.isCloudBacked else { continue }
-            let key = zoneKey(for: household)
-            guard key != excludedZoneKey, seenZoneKeys.insert(key).inserted else { continue }
-
-            let db = recordDatabase(for: household)
-            let zoneID = zoneID(for: household)
-            do {
-                let completionIDs = try await remoteCompletionIDs(
-                    for: personalTaskIDs,
-                    from: db,
-                    zoneID: zoneID
-                )
-                guard !completionIDs.isEmpty else { continue }
-                if !(await saveRecords([], deleting: completionIDs, in: db)) {
-                    succeeded = false
-                }
-            } catch {
-                if isMissingCloudKitObject(error) { continue }
-                logger.error("☁️ Could not purge personal completions from \(household.zoneName, privacy: .private): \(error.localizedDescription)")
-                syncError = error.localizedDescription
-                succeeded = false
-            }
-        }
-        return succeeded
-    }
-
-    private func remoteCompletionIDs(
-        for personalTaskIDs: Set<UUID>,
-        from db: any CloudKitRecordDatabase,
-        zoneID: CKRecordZone.ID
-    ) async throws -> [CKRecord.ID] {
-        guard !personalTaskIDs.isEmpty else { return [] }
-        let records = try await fetchRecords(ofType: RecordType.completion, from: db, zoneID: zoneID)
-        return records.compactMap { record in
-            guard let taskID = (record["taskId"] as? String).flatMap(UUID.init),
-                  personalTaskIDs.contains(taskID) else { return nil }
-            return record.recordID
-        }
-    }
-
-    private func existingRecordIDs(
-        ofType type: String,
-        recordNames: Set<String>,
-        from db: any CloudKitRecordDatabase,
-        zoneID: CKRecordZone.ID
-    ) async throws -> Set<CKRecord.ID> {
-        guard !recordNames.isEmpty else { return [] }
-        let records = try await fetchRecords(ofType: type, from: db, zoneID: zoneID)
-        return Set(records.compactMap { record in
-            recordNames.contains(record.recordID.recordName) ? record.recordID : nil
-        })
     }
 
     // MARK: - Sharing (household invite)
@@ -1175,7 +978,6 @@ struct CloudKitPayload {
     let completions: [TaskCompletion]
     let profiles: [UserProfile]
     let inviterName: String?
-    let personalTaskIDs: Set<UUID>
     /// Every task and completion record in the zone, decodable or not, from
     /// a complete fetch. A record this device saw before that is missing
     /// here was deleted. Nil when the payload isn't a full zone fetch.

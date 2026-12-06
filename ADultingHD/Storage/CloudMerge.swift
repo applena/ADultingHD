@@ -9,10 +9,6 @@ enum CloudMerge {
         var tasks: [HouseholdTask]
         var completions: [TaskCompletion]
         var supplyStock: [String: SupplyStock]
-        /// Tasks this device keeps private, from the household index.
-        var persistedPrivateTaskIDs: Set<UUID>
-        /// Personal tasks being made shared again.
-        var releasedPersonalTaskIDs: Set<UUID>
         /// Records this device deleted that CloudKit hasn't confirmed yet.
         var pendingDeletions: Set<UUID>
         /// Records this device saw in the zone on earlier pulls.
@@ -24,8 +20,6 @@ enum CloudMerge {
         var completions: [TaskCompletion]
         /// The merged levels, or nil when the zone changed none of them.
         var supplyStock: [String: SupplyStock]?
-        var localPersonalTaskIDs: Set<UUID>
-        var cloudPersonalTaskIDs: Set<UUID>
         /// Shared tasks the zone holds, after filtering out private ones.
         var cloudTaskIDs: Set<UUID>
         /// Records someone else deleted.
@@ -35,42 +29,33 @@ enum CloudMerge {
     }
 
     static func apply(_ payload: CloudKitPayload, to local: Local, householdID: UUID) -> Result {
-        // Personal tasks are intentionally local-only. Keep a local personal
-        // copy, while a UUID-only CloudKit marker removes any stale shared
-        // copy from this device without exposing the task's private details.
+        // Personal tasks and completions live only on the user's devices;
+        // the zone never holds them. A task made personal elsewhere left the
+        // zone, so it leaves here like any deleted task (this user's other
+        // devices get it back, as personal, through iCloud Documents). A
+        // local personal task keeps winning over a shared copy of the same
+        // id: its record deletion may not have landed yet.
         let localPersonalTaskIDs = Set(local.tasks.filter(\.isPersonal).map(\.id))
-        let cloudPersonalTaskIDs = payload.personalTaskIDs
-            .union(payload.tasks.filter(\.isPersonal).map(\.id))
         let sharedCloudTasks = payload.tasks.filter {
             !local.pendingDeletions.contains($0.id)
                 && !$0.isPersonal
                 && !localPersonalTaskIDs.contains($0.id)
-                && !cloudPersonalTaskIDs.contains($0.id)
-                && !local.persistedPrivateTaskIDs.contains($0.id)
         }
         // Merge tasks: union by ID, keeping local custom and personal tasks
         // that are not part of the shared CloudKit snapshot.
         let cloudTaskIDs = Set(sharedCloudTasks.map(\.id))
-        let localOnly = local.tasks.filter { task in
-            !cloudTaskIDs.contains(task.id)
-                && (!cloudPersonalTaskIDs.contains(task.id)
-                    || task.isPersonal
-                    || local.releasedPersonalTaskIDs.contains(task.id))
-        }
-        let personalTaskIDs = localPersonalTaskIDs
-            .union(cloudPersonalTaskIDs)
-            .union(local.persistedPrivateTaskIDs)
+        let localOnly = local.tasks.filter { !cloudTaskIDs.contains($0.id) }
         // Records someone else deleted (a task removed, a completion undone)
         // leave this device too, so they can't come back or be undone twice.
         let remotelyDeleted = remotelyDeletedIDs(
             seen: local.seenRecordIDs,
             fetched: payload.recordIDs,
-            privateTaskIDs: personalTaskIDs
+            personal: localPersonalTaskIDs.union(local.completions.filter(\.isPersonal).map(\.id))
         )
         // Merge completions: union by ID.
         let localCompletionIDs = Set(local.completions.map(\.id))
         let newCompletions = payload.completions.filter {
-            cloudTaskIDs.contains($0.taskId) && !personalTaskIDs.contains($0.taskId)
+            cloudTaskIDs.contains($0.taskId)
                 && !localCompletionIDs.contains($0.id)
                 && !local.pendingDeletions.contains($0.id)
         }.map { completion in
@@ -96,8 +81,6 @@ enum CloudMerge {
             tasks: tasks,
             completions: completions,
             supplyStock: supplyStock,
-            localPersonalTaskIDs: localPersonalTaskIDs,
-            cloudPersonalTaskIDs: cloudPersonalTaskIDs,
             cloudTaskIDs: cloudTaskIDs,
             remotelyDeleted: remotelyDeleted,
             removedTasks: localOnly.filter { remotelyDeleted.contains($0.id) }
@@ -106,12 +89,13 @@ enum CloudMerge {
 
     /// Ids this device saw in the zone before that a complete fetch no
     /// longer has: someone deleted them. A partial or missing fetch proves
-    /// nothing, and private tasks are never in the zone to begin with.
+    /// nothing, and `personal` tasks and completions are never in the zone
+    /// to begin with.
     static func remotelyDeletedIDs(
-        seen: Set<UUID>, fetched: Set<UUID>?, privateTaskIDs: Set<UUID>
+        seen: Set<UUID>, fetched: Set<UUID>?, personal: Set<UUID>
     ) -> Set<UUID> {
         guard let fetched else { return [] }
-        return seen.subtracting(fetched).subtracting(privateTaskIDs)
+        return seen.subtracting(fetched).subtracting(personal)
     }
 
     /// CloudKit's production schema predates the local-only recurrence fields.

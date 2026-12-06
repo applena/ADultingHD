@@ -34,9 +34,9 @@ final class TaskMirrorTests: XCTestCase {
         let id = UUID()
         let dishes = makeTask("Dishes")
         let journal = makeTask("Journal", personal: true)
-        let marked = makeTask("Gift shopping")
+        let marked = makeTask("Gift shopping", personal: true)
 
-        await store.saveTasks([dishes, journal, marked], for: id, mirror: .privateOnly([marked.id]))
+        await store.saveTasks([dishes, journal, marked], for: id, mirror: .privateOnly)
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -58,10 +58,10 @@ final class TaskMirrorTests: XCTestCase {
         let deleted = makeTask("Deleted through CloudKit")
         // Before sharing, iCloud held the full list.
         await store.saveTasks([dishes, deleted], for: id, mirror: .all)
-        await store.saveTasks([dishes], for: id, mirror: .privateOnly([]))
+        await store.saveTasks([dishes], for: id, mirror: .privateOnly)
         try touch(file("tasks.json", in: cloud, household: id), secondsAgo: -60)
 
-        let loaded = await store.loadTasks(for: id, mirror: .privateOnly([]))
+        let loaded = await store.loadTasks(for: id, mirror: .privateOnly)
 
         XCTAssertEqual(names(loaded), ["Dishes"])
     }
@@ -72,16 +72,16 @@ final class TaskMirrorTests: XCTestCase {
         let dishes = makeTask("Dishes")
         let journal = makeTask("Journal", personal: true)
         let removedElsewhere = makeTask("Stretch", personal: true)
-        await device.saveTasks([dishes, journal, removedElsewhere], for: id, mirror: .privateOnly([]))
+        await device.saveTasks([dishes, journal, removedElsewhere], for: id, mirror: .privateOnly)
         try touch(file("tasks.json", in: local, household: id), secondsAgo: 120)
 
         // The user's other device adds one private task and deletes another.
         let other = TaskStore(directory: local.deletingLastPathComponent().appendingPathComponent("other"),
                               cloudDirectory: cloud)
         let added = makeTask("Read", personal: true)
-        await other.saveTasks([journal, added], for: id, mirror: .privateOnly([]))
+        await other.saveTasks([journal, added], for: id, mirror: .privateOnly)
 
-        let loaded = await device.loadTasks(for: id, mirror: .privateOnly([]))
+        let loaded = await device.loadTasks(for: id, mirror: .privateOnly)
 
         XCTAssertEqual(names(loaded), ["Dishes", "Journal", "Read"])
     }
@@ -90,10 +90,10 @@ final class TaskMirrorTests: XCTestCase {
         let (store, _, cloud) = try stores()
         let id = UUID()
         let journal = makeTask("Journal", personal: true)
-        await store.saveTasks([makeTask("Dishes"), journal], for: id, mirror: .privateOnly([]))
+        await store.saveTasks([makeTask("Dishes"), journal], for: id, mirror: .privateOnly)
         try touch(file("private_tasks.json", in: cloud, household: id), secondsAgo: 120)
 
-        let loaded = await store.loadTasks(for: id, mirror: .privateOnly([]))
+        let loaded = await store.loadTasks(for: id, mirror: .privateOnly)
 
         XCTAssertEqual(names(loaded), ["Dishes", "Journal"])
     }
@@ -102,7 +102,7 @@ final class TaskMirrorTests: XCTestCase {
         let (store, local, cloud) = try stores()
         let id = UUID()
         await store.saveTasks([makeTask("Dishes"), makeTask("Journal", personal: true)], for: id,
-                              mirror: .privateOnly([]))
+                              mirror: .privateOnly)
         try touch(file("tasks.json", in: local, household: id), secondsAgo: 120)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file("private_tasks.json", in: cloud, household: id).path))
 
@@ -111,12 +111,74 @@ final class TaskMirrorTests: XCTestCase {
         XCTAssertEqual(names(loaded), ["Dishes", "Journal"])
     }
 
+    /// Device B (same Apple ID) still has "Journal" as a shared task when
+    /// device A makes it personal. B's CloudKit pull then removes it as a
+    /// deleted shared task. B's save changes its local file but not its
+    /// private tasks, so A's newer private copy must survive it, and B's
+    /// next load must bring "Journal" back as personal.
+    func testASaveWithUnchangedPrivateTasksKeepsANewerPrivateCopy() async throws {
+        let (deviceB, local, cloud) = try stores()
+        let id = UUID()
+        let dishes = makeTask("Dishes")
+        var journal = makeTask("Journal")
+        await deviceB.saveTasks([dishes, journal], for: id, mirror: .privateOnly)
+        try touch(file("tasks.json", in: local, household: id), secondsAgo: 120)
+        try touch(file("task_planning.json", in: local, household: id), secondsAgo: 120)
+
+        let deviceA = TaskStore(directory: local.deletingLastPathComponent().appendingPathComponent("a"),
+                                cloudDirectory: cloud)
+        journal.isPersonal = true
+        await deviceA.saveTasks([dishes, journal], for: id, mirror: .privateOnly)
+
+        // B's pull removed the task; B saves.
+        await deviceB.saveTasks([dishes], for: id, mirror: .privateOnly)
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let mirrored = try decoder.decode([HouseholdTask].self,
+                                          from: Data(contentsOf: file("private_tasks.json", in: cloud, household: id)))
+        XCTAssertEqual(names(mirrored), ["Journal"], "B's stale private list did not replace A's")
+        let loaded = await deviceB.loadTasks(for: id, mirror: .privateOnly)
+        XCTAssertEqual(names(loaded), ["Dishes", "Journal"])
+        XCTAssertEqual(loaded.first { $0.id == journal.id }?.isPersonal, true)
+    }
+
+    func testASaveThatChangesPrivateTasksStillReplacesTheICloudCopy() async throws {
+        let (store, local, cloud) = try stores()
+        let id = UUID()
+        let journal = makeTask("Journal", personal: true)
+        await store.saveTasks([journal], for: id, mirror: .privateOnly)
+        try touch(file("tasks.json", in: local, household: id), secondsAgo: 120)
+
+        let read = makeTask("Read", personal: true)
+        await store.saveTasks([journal, read], for: id, mirror: .privateOnly)
+
+        let loaded = await TaskStore(directory: local.deletingLastPathComponent().appendingPathComponent("other"),
+                                     cloudDirectory: cloud).loadTasks(for: id, mirror: .privateOnly)
+        XCTAssertEqual(names(loaded), ["Journal", "Read"])
+    }
+
+    /// The other device made a shared task personal before this one loaded
+    /// it: the newer private copy wins over the local shared copy.
+    func testANewerPrivateCopyWinsOverASharedLocalCopy() async throws {
+        let (device, local, cloud) = try stores()
+        let id = UUID()
+        var journal = makeTask("Journal")
+        await device.saveTasks([journal], for: id, mirror: .privateOnly)
+        try touch(file("tasks.json", in: local, household: id), secondsAgo: 120)
+
+        journal.isPersonal = true
+        await TaskStore(directory: local.deletingLastPathComponent().appendingPathComponent("other"), cloudDirectory: cloud)
+            .saveTasks([journal], for: id, mirror: .privateOnly)
+
+        let loaded = await device.loadTasks(for: id, mirror: .privateOnly)
+        XCTAssertEqual(loaded.map(\.isPersonal), [true])
+    }
+
     func testOnlyCloudBackedHouseholdsNarrowTheMirror() {
         var household = Household.newLocal(name: "Home", members: [], zoneName: ZoneName.household)
         XCTAssertEqual(household.taskMirror, .all)
-        let personal = UUID()
-        household.personalTaskIDs = [personal]
         household.shareRecordName = "share"
-        XCTAssertEqual(household.taskMirror, .privateOnly([personal]))
+        XCTAssertEqual(household.taskMirror, .privateOnly)
     }
 }

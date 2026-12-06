@@ -300,17 +300,14 @@ extension DataStore {
             let payload = try await invitationClient.fetch(joined)
             let savedTasks = await store.loadTasks(for: joined.id, mirror: joined.taskMirror)
             let savedStock = await store.loadSupplyStock(for: joined.id)
-            let destinationPrivateIDs = Set(savedTasks.filter(\.isPersonal).map(\.id))
-                .union(joined.allPrivateTaskIDs).union(payload.personalTaskIDs)
-                .union(payload.tasks.filter(\.isPersonal).map(\.id))
-                .union(householdIndex.orphanedPersonalTaskIDs)
-            let cloudTasks = payload.tasks.filter { !$0.isPersonal && !destinationPrivateIDs.contains($0.id) }
+            let savedPersonalIDs = Set(savedTasks.filter(\.isPersonal).map(\.id))
+            let cloudTasks = payload.tasks.filter { !$0.isPersonal && !savedPersonalIDs.contains($0.id) }
             let cloudIDs = Set(cloudTasks.map(\.id))
             let savedCompletions = completions.filter { $0.householdId == joined.id }
             let destinationTasks = CloudMerge.mergeCloudTasks(
                 cloudTasks, preserving: savedTasks, completions: savedCompletions + payload.completions
             )
-                + savedTasks.filter { !cloudIDs.contains($0.id) && (!payload.personalTaskIDs.contains($0.id) || $0.isPersonal) }
+                + savedTasks.filter { !cloudIDs.contains($0.id) }
             var mergedTasks = destinationTasks
             var mergedStock = savedStock
             if let source {
@@ -319,8 +316,7 @@ extension DataStore {
                 let merge = HouseholdMerge(
                     sourceTasks: sourceTasks, sourceStock: sourceStock,
                     destinationTasks: destinationTasks, destinationStock: savedStock,
-                    destinationMemberIDs: Set(payload.profiles.map(\.id)).union([profile.id]),
-                    privateTaskIDs: source.allPrivateTaskIDs.union(destinationPrivateIDs)
+                    destinationMemberIDs: Set(payload.profiles.map(\.id)).union([profile.id])
                 )
                 mergedTasks = merge.tasks
                 mergedStock = merge.supplyStock
@@ -329,7 +325,7 @@ extension DataStore {
                 try await invitationClient.upload(merge.addedTasks, profile, joined)
             }
             try await store.saveWorkspaceReliably(tasks: mergedTasks, supplyStock: mergedStock, for: joined.id,
-                                                  mirror: .privateOnly(destinationPrivateIDs))
+                                                  mirror: .privateOnly)
             let registration = try await commitAcceptedShareWhileSerialized(
                 accepted, commit: commit, preparedHousehold: joined,
                 tasks: mergedTasks, supplyStock: mergedStock

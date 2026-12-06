@@ -13,13 +13,12 @@ final class HouseholdMergeTests: XCTestCase {
         shared.defaultAssigneeId = memberID
         var personal = task("Personal chore", supplies: ["Private medicine"])
         personal.isPersonal = true
-        let tombstoned = task("Formerly shared chore", supplies: ["Private journal"])
         let result = HouseholdMerge(
-            sourceTasks: [shared, personal, tombstoned, shared],
-            sourceStock: ["Soap": .out, "Sponges": .low, "Private medicine": .out, "Private journal": .low, "Unused": .out],
+            sourceTasks: [shared, personal, shared],
+            sourceStock: ["Soap": .out, "Sponges": .low, "Private medicine": .out, "Unused": .out],
             destinationTasks: [],
             destinationStock: ["Soap": .inStock, "Destination supply": .low],
-            destinationMemberIDs: [memberID], privateTaskIDs: [tombstoned.id]
+            destinationMemberIDs: [memberID]
         )
 
         XCTAssertEqual(result.tasks.map(\.id), [shared.id])
@@ -27,7 +26,6 @@ final class HouseholdMergeTests: XCTestCase {
         XCTAssertEqual(result.tasks.first?.defaultAssigneeId, memberID)
         XCTAssertEqual(result.supplyStock, ["Soap": .inStock, "Sponges": .low, "Destination supply": .low])
         XCTAssertNil(result.supplyStock["Private medicine"])
-        XCTAssertNil(result.supplyStock["Private journal"])
         XCTAssertNil(result.supplyStock["Unused"])
     }
 

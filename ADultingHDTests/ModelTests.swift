@@ -525,12 +525,10 @@ final class ModelTests: XCTestCase {
         let personal = TaskCompletion(
             id: UUID(), taskId: privateTask, taskName: "Private",
             completedAt: Date(), xpEarned: 100, streakBonus: 0, notes: nil,
-            profileId: member.id, householdId: home
+            profileId: member.id, householdId: home, isPersonal: true
         )
         let legacy = makeCompletion(profileId: member.id, xp: 100)
-        let filtered = DataStore.completionsForSharing(
-            [shared, foreign, personal, legacy], householdID: home, privateTaskIDs: [privateTask]
-        )
+        let filtered = DataStore.completionsForSharing([shared, foreign, personal, legacy], householdID: home)
         XCTAssertEqual(filtered.map(\.id), [shared.id])
     }
 
