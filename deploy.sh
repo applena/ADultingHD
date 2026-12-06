@@ -79,11 +79,20 @@ verify_delivery_processing() {
         --apiKey "$APPSTORE_API_KEY_ID" \
         --apiIssuer "$APPSTORE_ISSUER_ID" \
         --output-format json 2>&1 | tee "$status_log"; then
-        echo "❌ Apple build processing check failed"
-        exit 1
+        # Xcode 26.3's altool aborts with "Invalid type in JSON write
+        # (NSError)" when the status carries an upload warning (the iOS SDK
+        # notice does). Its plain-text output has no JSON writer to crash.
+        if ! grep -q "Invalid type in JSON write" "$status_log" \
+            || ! xcrun altool --build-status \
+                --delivery-id "$delivery_id" \
+                --apiKey "$APPSTORE_API_KEY_ID" \
+                --apiIssuer "$APPSTORE_ISSUER_ID" 2>&1 | tee "$status_log"; then
+            echo "❌ Apple build processing check failed"
+            exit 1
+        fi
     fi
 
-    if ! grep -Eq '"build-status"[[:space:]]*:[[:space:]]*"VALID"' "$status_log"; then
+    if ! grep -Eiq 'build[-_ ]?status"?[[:space:]]*[:=][[:space:]]*"?VALID([^A-Za-z]|$)' "$status_log"; then
         echo "❌ Apple did not report a valid App Store Connect build"
         exit 1
     fi
@@ -92,8 +101,8 @@ verify_delivery_processing() {
     # other versions also include is-on-app-store-connect. Treat an omitted
     # optional field as compatible, but fail closed if Apple explicitly reports
     # that the valid delivery is not on App Store Connect.
-    if grep -q '"is-on-app-store-connect"' "$status_log" \
-        && ! grep -Eq '"is-on-app-store-connect"[[:space:]]*:[[:space:]]*true' "$status_log"; then
+    if grep -Eiq 'is[-_ ]?on[-_ ]?app[-_ ]?store[-_ ]?connect' "$status_log" \
+        && ! grep -Eiq 'is[-_ ]?on[-_ ]?app[-_ ]?store[-_ ]?connect"?[[:space:]]*[:=][[:space:]]*"?(true|yes)' "$status_log"; then
         echo "❌ Apple processed the delivery but did not place it on App Store Connect"
         exit 1
     fi
