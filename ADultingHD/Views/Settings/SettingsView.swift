@@ -18,6 +18,8 @@ struct SettingsView: View {
     @State private var showImportPicker = false
     @State private var importOutcome: ImportOutcome?
     @State private var pendingImport: PendingImport?
+    @State private var importReader: Task<Void, Never>?
+    @State private var isRestoring = false
     @State private var exportError: String?
     @State private var isExporting = false
     @State private var showProUpgrade = false
@@ -129,6 +131,7 @@ struct SettingsView: View {
         .fileImporter(isPresented: $showImportPicker, allowedContentTypes: [.json]) { result in
             handleImport(result)
         }
+        .onDisappear { cancelImportRead() }
         .confirmationDialog(
             "Replace your data with this backup?",
             isPresented: Binding(isPresent: $pendingImport),
@@ -142,7 +145,7 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) { pendingImport = nil }
         } message: { pending in
-            Text(importConfirmationMessage(pending.backup))
+            Text(importConfirmationMessage(pending))
         }
         .alert("Couldn't export backup", isPresented: Binding(isPresent: $exportError)) {
             Button("OK", role: .cancel) { exportError = nil }
@@ -289,8 +292,16 @@ struct SettingsView: View {
                 }
                 .disabled(isExporting)
                 .accessibilityIdentifier("export-backup")
-                Button { showImportPicker = true } label: {
-                    Label("Import Backup", systemImage: "square.and.arrow.down")
+                if importReader != nil {
+                    Button("Cancel Reading Backup", role: .cancel) { cancelImportRead() }
+                } else {
+                    Button {
+                        importOutcome = nil
+                        showImportPicker = true
+                    } label: {
+                        Label(isRestoring ? "Restoring Backup…" : "Import Backup", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(isRestoring)
                 }
                 if let importOutcome {
                     Label(importOutcome.message, systemImage: importOutcome.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -542,47 +553,58 @@ struct SettingsView: View {
     }
     #endif
 
+    private func cancelImportRead() {
+        importReader?.cancel()
+        importReader = nil
+    }
+
     private func handleImport(_ result: Result<URL, Error>) {
-        importOutcome = nil
-        switch result {
-        case .success(let url):
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                importOutcome = .unreadable("The file could not be read.")
-                return
-            }
-            // Decode off the main actor; nothing is written until the user
-            // confirms the dialog.
-            Task {
-                guard let backup = await Task.detached(priority: .userInitiated, operation: { TaskStore.decodeBackup(data) }).value else {
-                    importOutcome = .invalidFile
-                    return
+        cancelImportRead()
+        let destination = dataStore.activeHousehold
+        importReader = Task {
+            // A cancelled file provider may finish after a newer selection.
+            defer { if !Task.isCancelled { importReader = nil } }
+            do {
+                let url = try result.get()
+                let decoded = try await TaskStore.readBackup(from: url)
+                try Task.checkCancellation()
+                guard let backup = decoded else {
+                    throw BackupImportError.invalidFile
                 }
-                pendingImport = PendingImport(backup: backup)
+                pendingImport = PendingImport(backup: backup, destination: destination)
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError),
+                      (error as? CocoaError)?.code != .userCancelled,
+                      (error as? URLError)?.code != .cancelled else { return }
+                importOutcome = .failure(error.localizedDescription)
             }
-        case .failure(let error):
-            importOutcome = .unreadable(error.localizedDescription)
         }
     }
 
     private func confirmImport(_ pending: PendingImport) {
         pendingImport = nil
+        isRestoring = true
         Task {
-            await dataStore.importData(pending.backup)
-            importOutcome = .success(taskCount: pending.backup.tasks.count)
+            defer { isRestoring = false }
+            do {
+                try await dataStore.importData(pending.backup, into: pending.destination)
+                importOutcome = .success(taskCount: pending.backup.tasks.count)
+            } catch {
+                importOutcome = .failure(error.localizedDescription)
+            }
         }
     }
 
-    private func importConfirmationMessage(_ backup: TaskStore.AppBackup) -> String {
+    private func importConfirmationMessage(_ pending: PendingImport) -> String {
+        let backup = pending.backup
+        let household = pending.destination
         var message = String(localized: "It contains ^[\(backup.tasks.count) task](inflect: true) and ^[\(backup.completions.count) completion](inflect: true)")
         if let date = backup.exportedAt {
             message += ", saved on \(date.formatted(date: .abbreviated, time: .shortened))"
         }
-        message += ". Your current tasks, XP, and completion history will be replaced."
-        let household = dataStore.activeHousehold
+        message += ". This replaces the tasks in “\(household.name)” and your profile, XP, and completion history across all households."
         if household.isCloudBacked {
-            message += " \(household.name) is shared, so its tasks will be replaced for everyone in it."
+            message += " Changes to shared tasks affect everyone in this household."
         }
         return message
     }
@@ -590,12 +612,12 @@ struct SettingsView: View {
 
 private struct PendingImport {
     let backup: TaskStore.AppBackup
+    let destination: Household
 }
 
 private enum ImportOutcome {
     case success(taskCount: Int)
-    case invalidFile
-    case unreadable(String)
+    case failure(String)
 
     var isSuccess: Bool {
         if case .success = self { return true }
@@ -605,8 +627,7 @@ private enum ImportOutcome {
     var message: String {
         switch self {
         case .success(let count): String(localized: "Imported ^[\(count) task](inflect: true).")
-        case .invalidFile: "That file isn't a valid ADultingHD backup. Nothing was changed."
-        case .unreadable(let reason): "Couldn't open the backup: \(reason)"
+        case .failure(let reason): reason
         }
     }
 }
