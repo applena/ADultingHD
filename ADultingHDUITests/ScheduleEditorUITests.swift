@@ -12,13 +12,14 @@ final class ScheduleEditorUITests: XCTestCase {
         XCTAssertTrue(app.reveal(addTask), "The Home Add task button should be tappable")
         addTask.tap()
 
-        // Select the frequency before focusing the name field so the keyboard can't move the menu.
-        let schedule = app.buttons["task-form-schedule"]
+        let schedule = app.element("task-form-schedule")
         XCTAssertTrue(schedule.waitForExistence(timeout: 5), "The New Task form should show the schedule picker")
         schedule.tap()
+        let frequencyList = app.navigationBars["Schedule"]
+        XCTAssertTrue(frequencyList.waitForExistence(timeout: 5), "The picker should open the Schedule choices")
         let twiceWeekly = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", "Twice Weekly")).firstMatch
-        XCTAssertTrue(twiceWeekly.waitForExistence(timeout: 5), "The schedule picker should offer Twice Weekly")
+        XCTAssertTrue(twiceWeekly.waitForExistence(timeout: 5), "The Schedule choices should include Twice Weekly")
         twiceWeekly.tap()
 
         let weekdays = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "schedule-weekday-"))

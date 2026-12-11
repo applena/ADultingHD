@@ -278,9 +278,20 @@ struct ScheduleEditorSection: View {
 
     var body: some View {
         Section("Schedule") {
-            frequencyControl
-                .accessibilityIdentifier("task-form-schedule")
-                .onChange(of: selection.frequency) { _, _ in selection.applyDefaults() }
+            Picker("Schedule", selection: $selection.frequency) {
+                ForEach(TaskFrequency.allCases) { option in
+                    if showsFrequencyIcons {
+                        Label(option.displayName, systemImage: option.icon).tag(option)
+                    } else {
+                        Text(option.displayName).tag(option)
+                    }
+                }
+            }
+            #if os(iOS)
+            .pickerStyle(.navigationLink)
+            #endif
+            .accessibilityIdentifier("task-form-schedule")
+            .onChange(of: selection.frequency) { _, _ in selection.applyDefaults() }
 
             if frequency == .unscheduled {
                 Toggle("Set a one-time due date", isOn: $selection.hasOneTimeDueDate)
@@ -305,44 +316,6 @@ struct ScheduleEditorSection: View {
                 Stepper("Day \(selection.dayOfMonth) of the month", value: $selection.dayOfMonth, in: 1...28)
             }
         }
-    }
-
-    private var frequencyPicker: some View {
-        Picker("Schedule", selection: $selection.frequency) {
-            ForEach(TaskFrequency.allCases) { option in
-                if showsFrequencyIcons {
-                    Label(option.displayName, systemImage: option.icon).tag(option)
-                } else {
-                    Text(option.displayName).tag(option)
-                }
-            }
-        }
-    }
-
-    private var frequencyControl: some View {
-        #if os(iOS)
-        Menu {
-            frequencyPicker.pickerStyle(.inline)
-        } label: {
-            HStack {
-                Text("Schedule")
-                Spacer()
-                HStack(spacing: 4) {
-                    if showsFrequencyIcons { Image(systemName: frequency.icon) }
-                    Text(frequency.displayName)
-                    Image(systemName: "chevron.up.chevron.down").imageScale(.small)
-                }
-                .foregroundStyle(.tint)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .accessibilityLabel("Schedule")
-        .accessibilityValue(frequency.displayName)
-        #else
-        frequencyPicker
-        #endif
     }
 
     private var weekdayChips: some View {
