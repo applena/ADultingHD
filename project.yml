@@ -38,6 +38,23 @@ schemes:
       config: Debug
     archive:
       config: Release
+  # Xcode can compile every testable in a scheme even with -only-testing.
+  ADultingHD_iOS_UnitTests:
+    build:
+      targets:
+        ADultingHD_iOS: [test]
+    test:
+      config: Debug
+      targets:
+        - ADultingHDTests_iOS
+  ADultingHD_iOS_UITests:
+    build:
+      targets:
+        ADultingHD_iOS: [test]
+    test:
+      config: Debug
+      targets:
+        - ADultingHDUITests
   ADultingHD_macOS:
     build:
       targets:

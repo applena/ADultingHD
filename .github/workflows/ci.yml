@@ -41,6 +41,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && matrix.platform == 'ios' && 2 || 1 }}
 
       - name: Setup Xcode
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -63,9 +65,20 @@ jobs:
 
       - name: Build iOS tests (simulator boots meanwhile)
         if: matrix.platform == 'ios'
+        id: build_ios
         timeout-minutes: 20
         run: |
           set -euo pipefail
+          scheme=ADultingHD_iOS_UnitTests
+          # Compare the PR merge commit to its first parent. A missing base
+          # also selects the developer scheme so UI compile coverage is kept.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
+            ! git diff --quiet HEAD^1 HEAD -- ADultingHDUITests/ project.yml
+          then
+            scheme=ADultingHD_iOS
+          fi
+          echo "scheme=$scheme" >> "$GITHUB_OUTPUT"
+
           device_id="${{ steps.sim.outputs.device_id }}"
           # Boot in the background within this step so it overlaps with
           # compilation, then wait for it before the step ends.
@@ -73,8 +86,7 @@ jobs:
           boot_pid=$!
           xcodebuild build-for-testing \
             -project ADultingHD.xcodeproj \
-            -scheme ADultingHD_iOS \
-            -only-testing:ADultingHDTests_iOS \
+            -scheme "$scheme" \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.device_id }}" \
             -configuration Debug \
             -derivedDataPath build-ios \
@@ -93,7 +105,7 @@ jobs:
           set -euo pipefail
           xcodebuild test-without-building \
             -project ADultingHD.xcodeproj \
-            -scheme ADultingHD_iOS \
+            -scheme "${{ steps.build_ios.outputs.scheme }}" \
             -only-testing:ADultingHDTests_iOS \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.device_id }}" \
             -configuration Debug \
