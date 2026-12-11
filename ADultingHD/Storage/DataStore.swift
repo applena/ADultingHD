@@ -207,10 +207,11 @@ final class DataStore {
 
     func configure(notificationManager: NotificationManager) {
         self.notificationManager = notificationManager
-        notificationManager.onTaskDueAlertsEnabled = { [weak self, weak notificationManager] in
-            guard let self, let notificationManager else { return }
-            for task in self.activeTasks { notificationManager.scheduleTaskReminder(for: task) }
+        notificationManager.reminderTasks = { [weak self] in
+            guard let self, self.isLoaded else { return nil }
+            return self.tasks
         }
+        if isLoaded { notificationManager.reconcileTaskReminders() }
     }
 
     // MARK: - Derived State
@@ -356,6 +357,7 @@ final class DataStore {
     }
 
     private func loadSerializedWorkspace() async {
+        defer { notificationManager?.reconcileTaskReminders() }
         #if DEBUG
         if LaunchArgument.demo {
             // `-onboarding` walks setup from a first launch's empty workspace.
@@ -696,9 +698,7 @@ final class DataStore {
             // yesterday's flame count until the next full load().
             refreshStreakState()
             updateWidgetData()
-            for task in activeTasks {
-                notificationManager?.scheduleTaskReminder(for: task)
-            }
+            notificationManager?.reconcileTaskReminders()
             logger.info("🌅 Rolled over to new day, recomputed due/overdue state")
         }
     }

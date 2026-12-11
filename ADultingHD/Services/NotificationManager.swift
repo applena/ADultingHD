@@ -12,12 +12,13 @@ final class NotificationManager {
     /// `DataStore.load()` already synced while this was stale-false) and
     /// the user granting permission from Settings mid-session.
     /// The full system status, so "denied" (iOS won't ask again) can be told
-    /// apart from "not asked yet".
-    private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined {
+    /// apart from "not asked yet". Nil until the first check so startup
+    /// doesn't remove valid task alerts before permission is known.
+    private(set) var authorizationStatus: UNAuthorizationStatus? {
         didSet {
+            if oldValue != authorizationStatus { reconcileTaskReminders() }
             guard isAuthorized != Self.isAuthorized(oldValue) else { return }
             rescheduleStreakReminderFromSnapshot()
-            if isAuthorized && taskDueAlertsEnabled { onTaskDueAlertsEnabled?() }
         }
     }
     var isAuthorized: Bool { Self.isAuthorized(authorizationStatus) }
@@ -31,16 +32,12 @@ final class NotificationManager {
         didSet {
             guard taskDueAlertsEnabled != oldValue else { return }
             UserDefaults.standard.set(taskDueAlertsEnabled, forKey: PrefKey.taskDueAlertsEnabled)
-            if taskDueAlertsEnabled {
-                onTaskDueAlertsEnabled?()
-            } else {
-                cancelAllTaskReminders()
-            }
+            reconcileTaskReminders()
         }
     }
-    /// Set by `DataStore` to schedule alerts for every active task when
-    /// per-task alerts become possible.
-    var onTaskDueAlertsEnabled: (() -> Void)?
+    /// A nil result means the workspace hasn't loaded yet, not an empty home.
+    @ObservationIgnored var reminderTasks: (() -> [HouseholdTask]?)?
+    @ObservationIgnored private var taskReminderSync: Task<Void, Never>?
 
     static func initialTaskDueAlertsEnabled(defaults: UserDefaults = .standard) -> Bool {
         if let stored = defaults.object(forKey: PrefKey.taskDueAlertsEnabled) as? Bool { return stored }
@@ -69,7 +66,7 @@ final class NotificationManager {
             guard reminderHour != oldValue else { return }
             UserDefaults.standard.set(reminderHour, forKey: "reminderHour")
             if dailyReminderEnabled { scheduleDailyReminder() }
-            if taskDueAlertsEnabled { onTaskDueAlertsEnabled?() }
+            if taskDueAlertsEnabled { reconcileTaskReminders() }
         }
     }
     var reminderMinute: Int = UserDefaults.standard.object(forKey: "reminderMinute") as? Int ?? 0 {
@@ -77,7 +74,7 @@ final class NotificationManager {
             guard reminderMinute != oldValue else { return }
             UserDefaults.standard.set(reminderMinute, forKey: "reminderMinute")
             if dailyReminderEnabled { scheduleDailyReminder() }
-            if taskDueAlertsEnabled { onTaskDueAlertsEnabled?() }
+            if taskDueAlertsEnabled { reconcileTaskReminders() }
         }
     }
     /// Streak protection defaults ON (unlike the opt-in daily reminder):
@@ -131,10 +128,11 @@ final class NotificationManager {
     }
 
     func checkAuthorizationStatus() async {
+        guard !ProcessInfo.processInfo.isRunningUnitTests else { return }
         authorizationStatus = await center.notificationSettings().authorizationStatus
     }
 
-    private static func isAuthorized(_ status: UNAuthorizationStatus) -> Bool {
+    private static func isAuthorized(_ status: UNAuthorizationStatus?) -> Bool {
         switch status {
         case .authorized, .provisional: return true
         #if os(iOS)
@@ -202,23 +200,24 @@ final class NotificationManager {
         )
     }
 
-    /// Schedules a one-shot reminder for `task`'s current occurrence
-    /// (`task.dueDate`, from the same recurrence engine that drives due-task
-    /// sorting and Schedule bucketing). Re-adding with the same identifier
-    /// replaces any existing pending request for this task, so callers can
-    /// call this again whenever the occurrence might have changed —
-    /// on completion, on edit, and on day rollover — without needing to
-    /// cancel first.
+    /// Routine edits stay targeted. An outstanding full sync already covers
+    /// edits made while it waits for the notification center.
     func scheduleTaskReminder(for task: HouseholdTask) {
-        guard isAuthorized else { return }
-        guard let components = Self.taskReminderComponents(
-            dueDate: task.dueDate, alertsEnabled: taskDueAlertsEnabled,
-            hour: reminderHour, minute: reminderMinute
+        guard taskReminderSync == nil, isAuthorized else { return }
+        guard let request = Self.taskRequest(
+            for: task, enabled: taskDueAlertsEnabled, hour: reminderHour, minute: reminderMinute
         ) else {
             cancelTaskReminder(for: task)
             return
         }
-        schedule(
+        add(request)
+    }
+
+    private static func taskRequest(for task: HouseholdTask, enabled: Bool, hour: Int, minute: Int) -> UNNotificationRequest? {
+        guard let components = taskReminderComponents(
+            dueDate: task.dueDate, alertsEnabled: enabled, hour: hour, minute: minute
+        ), let fireDate = Calendar.current.date(from: components), fireDate > Date() else { return nil }
+        return request(
             identifier: "task_\(task.id.uuidString)",
             title: "\(task.name) is due!",
             body: task.room.map { "\($0) task — \(task.estimatedMinutes) min, +\(task.xpReward) XP" }
@@ -238,17 +237,58 @@ final class NotificationManager {
     }
 
     func cancelTaskReminder(for task: HouseholdTask) {
+        guard taskReminderSync == nil else { return }
         center.removePendingNotificationRequests(withIdentifiers: ["task_\(task.id.uuidString)"])
     }
 
-    private func cancelAllTaskReminders() {
-        Task {
-            let ids = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("task_") }
-            center.removePendingNotificationRequests(withIdentifiers: ids)
+    /// Enqueue only, so storage transactions never wait on the center. Read
+    /// the current home and preferences *after* the single pending lookup.
+    /// No suspension between planning and applying can resurrect an old plan.
+    func reconcileTaskReminders() {
+        guard taskReminderSync == nil, authorizationStatus != nil else { return }
+        taskReminderSync = Task {
+            let pending = await center.pendingNotificationRequests()
+            guard !Task.isCancelled else { return }
+            taskReminderSync = nil
+            guard let tasks = reminderTasks?() else { return }
+            let changes = Self.taskReminderChanges(
+                pending: pending, tasks: tasks, authorized: isAuthorized,
+                enabled: taskDueAlertsEnabled, hour: reminderHour, minute: reminderMinute
+            )
+            if !changes.remove.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers: changes.remove)
+            }
+            for request in changes.add { add(request) }
         }
     }
 
+    static func taskReminderChanges(
+        pending: [UNNotificationRequest], tasks: [HouseholdTask], authorized: Bool,
+        enabled: Bool, hour: Int, minute: Int
+    ) -> (remove: [String], add: [UNNotificationRequest]) {
+        var existing = [String: UNNotificationRequest]()
+        for request in pending where request.identifier.hasPrefix("task_") {
+            existing[request.identifier] = request
+        }
+        var additions = [UNNotificationRequest]()
+        if enabled && authorized {
+            for task in tasks {
+                guard let request = taskRequest(for: task, enabled: enabled, hour: hour, minute: minute) else { continue }
+                if let old = existing.removeValue(forKey: request.identifier),
+                   old.content.title == request.content.title, old.content.body == request.content.body,
+                   let trigger = old.trigger as? UNCalendarNotificationTrigger, !trigger.repeats,
+                   trigger.dateComponents == (request.trigger as? UNCalendarNotificationTrigger)?.dateComponents {
+                    continue
+                }
+                additions.append(request)
+            }
+        }
+        return (Array(existing.keys), additions)
+    }
+
     func cancelAll() {
+        taskReminderSync?.cancel()
+        taskReminderSync = nil
         center.removeAllPendingNotificationRequests()
     }
 
@@ -266,11 +306,19 @@ final class NotificationManager {
     /// schedules. Adding with an identifier that's already pending replaces
     /// it, so callers never need a paired cancel first.
     private func schedule(identifier: String, title: String, body: String, trigger: UNNotificationTrigger?) {
+        add(Self.request(identifier: identifier, title: title, body: body, trigger: trigger))
+    }
+
+    private static func request(identifier: String, title: String, body: String, trigger: UNNotificationTrigger?) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+        return UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+    }
+
+    private func add(_ request: UNNotificationRequest) {
+        let identifier = request.identifier
         center.add(request) { error in
             if let error {
                 logger.error("Failed to schedule \(identifier): \(error.localizedDescription)")

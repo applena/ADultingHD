@@ -253,9 +253,6 @@ extension DataStore {
             pendingDeletions: pendingDeletions,
             seenRecordIDs: syncState.seenRecordIDs
         ), householdID: target.id)
-        for task in merge.removedTasks {
-            notificationManager?.cancelTaskReminder(for: task)
-        }
         completions = merge.completions
         tasks = merge.tasks
         if let mergedStock = merge.supplyStock {
@@ -305,6 +302,7 @@ extension DataStore {
 
         detectHouseholdChanges(preProfiles: preProfiles, preCompletionIDs: preCompletionIDs, preRank: preRank)
         detectNameClashInJoinedHouseholds()
+        notificationManager?.reconcileTaskReminders()
     }
 
     func detectHouseholdChanges(preProfiles: [UserProfile], preCompletionIDs: Set<UUID>, preRank: Int?) {
