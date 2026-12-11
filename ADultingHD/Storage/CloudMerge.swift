@@ -64,11 +64,13 @@ enum CloudMerge {
             return scoped
         }
         let keptCompletions = local.completions.filter {
-            !(remotelyDeleted.contains($0.id) && ($0.householdId == nil || $0.householdId == householdID))
+            !(remotelyDeleted.contains($0.id) && $0.matchesHouseholdOrLegacy(householdID))
         }
         let completions = (keptCompletions + newCompletions).sorted { $0.completedAt > $1.completedAt }
-        let tasks = mergeCloudTasks(sharedCloudTasks, preserving: local.tasks, completions: completions)
-            + localOnly.filter { !remotelyDeleted.contains($0.id) }
+        let tasks = mergeCloudTasks(
+            sharedCloudTasks, preserving: local.tasks,
+            completions: completions.lazy.filter { $0.matchesHouseholdOrLegacy(householdID) }
+        ) + localOnly.filter { !remotelyDeleted.contains($0.id) }
 
         // Queued pushes landed before this pull, so the zone's levels are
         // the newest anyone set.
@@ -104,14 +106,14 @@ enum CloudMerge {
     /// A newly joined device has no local anchor and therefore uses the
     /// server-managed record creation date from `HouseholdTask.init(from:)`.
     ///
-    /// `lastCompleted` comes from the merged completion history when the task
-    /// has any (so undo still moves it back), else from the cloud record. A
+    /// `lastCompleted` comes from the household's merged completion history
+    /// when the task has any (so undo still moves it back), else from the cloud record. A
     /// local reschedule or one-time due date is dropped once that date is
     /// newer than what this device knew: a housemate already did the chore.
     static func mergeCloudTasks(
         _ cloudTasks: [HouseholdTask],
         preserving localTasks: [HouseholdTask],
-        completions: [TaskCompletion]
+        completions: some Sequence<TaskCompletion>
     ) -> [HouseholdTask] {
         let localByID = Dictionary(localTasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let latestCompletion = latestCompletionDates(completions)
@@ -133,7 +135,7 @@ enum CloudMerge {
     }
 
     /// Each task's most recent completion: the source of `lastCompleted`.
-    static func latestCompletionDates(_ completions: [TaskCompletion]) -> [UUID: Date] {
+    static func latestCompletionDates(_ completions: some Sequence<TaskCompletion>) -> [UUID: Date] {
         completions.reduce(into: [:]) { result, completion in
             result[completion.taskId] = max(result[completion.taskId] ?? .distantPast, completion.completedAt)
         }
