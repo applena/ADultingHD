@@ -98,6 +98,29 @@ final class CloudMergeTests: XCTestCase {
         XCTAssertEqual(result.tasks.first?.lastCompleted, fresh.completedAt)
     }
 
+    func testTaskDatesUseThisHouseholdsHistoryWhileKeepingOtherHouseholdsCompletions() {
+        var dishes = task("Dishes")
+        let prior = TestFixtures.completion(taskId: dishes.id, at: TestFixtures.date(2026, 1, 1), householdId: household)
+        let legacy = TestFixtures.completion(taskId: dishes.id, at: TestFixtures.date(2026, 1, 2))
+        let otherHome = TestFixtures.completion(taskId: dishes.id, at: TestFixtures.date(2026, 1, 3), householdId: UUID())
+        dishes.lastCompleted = legacy.completedAt
+        dishes.scheduledOverrideDate = TestFixtures.date(2026, 1, 4)
+        var cloudTask = dishes
+        cloudTask.lastCompleted = prior.completedAt
+        cloudTask.scheduledOverrideDate = nil
+
+        let result = CloudMerge.apply(
+            payload(tasks: [cloudTask]),
+            to: local(tasks: [dishes], completions: [prior, otherHome, legacy]),
+            householdID: household
+        )
+
+        XCTAssertEqual(result.tasks.first?.lastCompleted, legacy.completedAt)
+        XCTAssertEqual(result.tasks.first?.scheduledOverrideDate, dishes.scheduledOverrideDate)
+        XCTAssertEqual(result.completions.map(\.id), [otherHome.id, legacy.id, prior.id])
+        XCTAssertEqual(result.completions.first?.householdId, otherHome.householdId)
+    }
+
     func testRecordsSomeoneElseDeletedLeaveThisDevice() {
         let kept = task("Dishes")
         let deleted = task("Laundry")

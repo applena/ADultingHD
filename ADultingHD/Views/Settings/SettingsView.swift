@@ -219,6 +219,7 @@ struct SettingsView: View {
                     } label: {
                         Label("Enable Notifications", systemImage: "bell.badge")
                     }
+                    .disabled(LaunchArgument.usesFixture)
                     Text("Get daily reminders about due tasks")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

@@ -8,6 +8,12 @@ struct TaskCompletion: Codable, Identifiable {
         profileId == nil || profileId == profileID
     }
 
+    /// When looking up a known task in this household, include its legacy
+    /// completions without recorded household provenance.
+    func matchesHouseholdOrLegacy(_ householdID: UUID) -> Bool {
+        householdId == nil || householdId == householdID
+    }
+
     let id: UUID
     let taskId: UUID
     let taskName: String

@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor
 enum HouseholdInvitationPreview {
     static var isEnabled: Bool {
-        ProcessInfo.processInfo.arguments.contains("-household-invitation-preview")
+        LaunchArgument.fixture.previewsInvitation
     }
 
     private static var didStage = false
@@ -18,18 +18,13 @@ enum HouseholdInvitationPreview {
         inviterName: "Alex"
     )
 
-    static func makeDataStore() -> DataStore {
-        guard isEnabled else { return DataStore() }
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("HouseholdInvitationPreview", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let session = Session(failOnce: ProcessInfo.processInfo.arguments.contains("-household-invitation-fail-once"))
-        let client = HouseholdInvitationClient(
+    static func makeClient(failOnce: Bool) -> HouseholdInvitationClient {
+        let session = Session(failOnce: failOnce)
+        return HouseholdInvitationClient(
             prepare: {},
             fetch: { _ in try session.fetch() },
             upload: { tasks, _, _ in session.add(tasks) }
         )
-        return DataStore(store: TaskStore(directory: directory), invitationClient: client)
     }
 
     static func stageIfRequested(in dataStore: DataStore) {

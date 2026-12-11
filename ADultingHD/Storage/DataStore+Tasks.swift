@@ -25,9 +25,29 @@ extension DataStore {
         let expectedHouseholdID = activeHouseholdId
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
             guard let currentTask = tasks.first(where: { $0.id == task.id }),
-                  !Self.isDuplicateCompletion(of: task.id, by: profile.id, at: Date(), in: completions) else { return }
+                  !Self.isDuplicateCompletion(
+                      of: currentTask.id, by: profile.id, in: expectedHouseholdID,
+                      at: Date(), among: completions
+                  ) else { return }
             await completeTaskWhileSerialized(currentTask, notes: notes)
         }
+    }
+
+    func recentCompletions(for taskID: UUID) -> [TaskCompletion] {
+        guard tasks.contains(where: { $0.id == taskID }) else { return [] }
+        let householdID = activeHouseholdId
+        let limit = 20
+        var recent: [TaskCompletion] = []
+        // Workspace and legacy completion files are loaded separately, so
+        // their combined history may be out of order. Keep only the newest rows.
+        for completion in completions
+            where completion.taskId == taskID && completion.matchesHouseholdOrLegacy(householdID) {
+            let position = recent.firstIndex { $0.completedAt < completion.completedAt } ?? recent.endIndex
+            guard position < limit else { continue }
+            if recent.count == limit { recent.removeLast() }
+            recent.insert(completion, at: position)
+        }
+        return recent
     }
 
     /// Completion is not idempotent (each one records XP and coins), so a
@@ -36,10 +56,12 @@ extension DataStore {
     static let duplicateCompletionWindow: TimeInterval = 2
 
     static func isDuplicateCompletion(
-        of taskID: UUID, by profileID: UUID, at date: Date, in completions: [TaskCompletion]
+        of taskID: UUID, by profileID: UUID, in householdID: UUID, at date: Date,
+        among completions: [TaskCompletion]
     ) -> Bool {
         completions.contains {
             $0.taskId == taskID
+                && $0.matchesHouseholdOrLegacy(householdID)
                 && $0.isBy(profileID)
                 && abs(date.timeIntervalSince($0.completedAt)) < duplicateCompletionWindow
         }
@@ -142,7 +164,11 @@ extension DataStore {
         profile.totalTasksCompleted = max(0, profile.totalTasksCompleted - 1)
 
         if let taskIdx = tasks.firstIndex(where: { $0.id == completion.taskId }) {
-            let lastRemaining = completions.lazy.filter { $0.taskId == completion.taskId }.map(\.completedAt).max()
+            let householdID = activeHouseholdId
+            let lastRemaining = completions.lazy
+                .filter { $0.taskId == completion.taskId && $0.matchesHouseholdOrLegacy(householdID) }
+                .map(\.completedAt)
+                .max()
             tasks[taskIdx].lastCompleted = lastRemaining
             let hasLaterCompletion = lastRemaining.map { $0 > completion.completedAt } ?? false
             if tasks[taskIdx].scheduledOverrideDate == nil,
