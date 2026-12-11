@@ -94,7 +94,8 @@ device updates.
 | File | Role |
 |---|---|
 | `ADultingHD/Storage/CloudKitSync.swift` | `CloudKitSync` singleton: per-household zone+database routing, record push/pull, `createOrFetchShare(for:)` that saves the root + CKShare atomically, and `removeHouseholdCloudData(for:)` for owner revocation or participant leave. `uploadInitialShareSnapshot(...)` validates every required record before invite presentation. `acceptShare(from:)` returns `HouseholdShareInfo` including owner and inviter identity |
-| `ADultingHD/Storage/DataStore.swift` | `prepareHouseholdShare()` creates the share and awaits a fail-closed initial snapshot upload before returning `PreparedHouseholdShare`. `stagePendingOnboardingShare(...)` previews first-launch metadata without accepting it; `acceptPendingOnboardingShare(...)` commits the chosen invite and display name |
+| `ADultingHD/Storage/DataStore+CloudSync.swift` | `prepareHouseholdShare()` creates the share and awaits a fail-closed initial snapshot upload before returning `PreparedHouseholdShare` |
+| `ADultingHD/Storage/DataStore+Invitations.swift` | `stagePendingOnboardingShare(...)` previews first-launch metadata without accepting it; `acceptPendingOnboardingShare(...)` commits the chosen invite and display name |
 | `ADultingHD/Models/Household.swift` | `Household` value type with explicit `.owned` / `.joined(ownerUserRecordName:inviterName:)` ownership. `HouseholdIndex.currentSchemaVersion = 5` |
 | `ADultingHD/Views/Household/CloudShareSheet.swift` | Native participant management using `UICloudSharingController` on iOS and `NSSharingService.cloudSharing` on macOS; invite-only read/write access |
 | `ADultingHD/Views/Household/HouseholdScreen.swift` | Settings path: "Invite someone" button → presents `CloudShareSheet` |
@@ -276,6 +277,22 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   anyone set because queued pushes land first.
 - **Active household is per device**, stored in a local-only
   `device_state.json`, so switching homes on one device doesn't switch others.
+
+### iCloud Documents recovery
+
+On first launch, `TaskStore` keeps a new household index local while
+`.cloud-reconciliation-pending` exists and iCloud is configured. The profile
+and global completion history also stay local. A downloaded remote index
+takes precedence over the bootstrap. If the first metadata scan finds no
+remote index or placeholder, the app can mirror the local files.
+
+When iCloud Drive stalls, `CloudPathProbe` limits the first folder probe
+to two seconds. The app uses local copies until the folder responds, then
+reloads. Loads prefer the newest valid copy and preserve unreadable bytes
+before overwriting them. `ICloudMonitor` debounces changes and defers reloads
+past recent local writes so a simultaneous remote edit still gets picked up.
+See [StorageRecoveryTests](../ADultingHDTests/StorageRecoveryTests.swift)
+and [CloudPathProbeTests](../ADultingHDTests/CloudPathProbeTests.swift).
 
 ### Legacy task fields
 

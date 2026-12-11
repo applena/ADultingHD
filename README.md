@@ -50,7 +50,23 @@ xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_iOS \
 xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
   -destination 'platform=macOS' \
   -configuration Debug CODE_SIGNING_ALLOWED=NO -quiet
+
+# Run the isolated unit-test suites (unsigned; separate derived data)
+xcodebuild test -project ADultingHD.xcodeproj -scheme ADultingHD_iOS \
+  -only-testing:ADultingHDTests_iOS \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+  -configuration Debug -derivedDataPath build/ios-tests \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -quiet
+xcodebuild test -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
+  -only-testing:ADultingHDTests_macOS -destination 'platform=macOS' \
+  -configuration Debug -derivedDataPath build/macos-tests \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -quiet
 ```
+
+If the named simulator is unavailable, list installed devices with
+`xcrun simctl list devices available` and substitute an available iPhone name
+or replace `name=iPhone 17 Pro` with `id=<UDID>`. The [CI workflow](.github/workflows/ci.yml) runs these unit
+targets independently with separate derived-data directories.
 
 ## Deploy to TestFlight
 
@@ -98,11 +114,14 @@ iOS and macOS TestFlight trains; the two platforms' Apple processing waits run
 concurrently. A superseded push is skipped so an older queued workflow cannot
 deploy after newer code, and an in-flight deploy is never cancelled.
 
-The unit suites above gate every merge. The functional UI tests
+For code changes, CI runs the iOS and macOS unit suites described above as the
+expected checks before merging. Functional UI tests
 (`ADultingHDUITests`, minus `ScreenshotTests`) run nightly and on demand in
-`ui-tests.yml`, which uploads the `.xcresult` when they fail. `ScreenshotTests`
-only captures App Store images and never runs in CI. Run the UI tests locally
-with:
+[`ui-tests.yml`](.github/workflows/ui-tests.yml), which uploads the `.xcresult`
+when they fail. Run those tests locally with the command below. Screenshot
+coverage is separate: `ScreenshotTests` captures App Store images and is
+excluded from functional UI runs and CI; use [Screenshots](#screenshots) to
+regenerate them. There is no macOS UI test target.
 
 ```bash
 xcodebuild test -project ADultingHD.xcodeproj -scheme ADultingHD_iOS \
@@ -138,17 +157,27 @@ macOS screenshots are captured by hand; there is no macOS UI test target.
 
 ## Architecture
 
-- **Models** (`ADultingHD/Models/`): Data types — `HouseholdTask`,
-  `TaskCompletion`, `UserProfile`, `Achievement`, `Household`
-- **Data** (`ADultingHD/Data/`): Built-in template library with suggested
-  rooms, supplies, schedules, and difficulty
-- **Storage** (`ADultingHD/Storage/`): JSON file persistence with
-  iCloud Documents sync (`ICloudMonitor` + `TaskStore` dual-writes,
-  `newerOf(cloud:local:)` merge). `CloudKitSync` handles cross-user
-  sharing via CKShare
-- **Views** (`ADultingHD/Views/`): Platform-adaptive UI — `NavigationSplitView`
-  on macOS, `TabView` on iOS
-- **Theme** (`ADultingHD/Theme/`): Adaptive colors for light/dark
+- **App and navigation**: [`ADultingHDApp`](ADultingHD/App/ADultingHDApp.swift)
+  wires app state; [`ContentView`](ADultingHD/Views/ContentView.swift) selects
+  platform navigation and screens.
+- **Views and shared controls**: [`ADultingHD/Views/`](ADultingHD/Views/)
+  contains feature screens and reusable controls in `Views/Shared/`.
+- **Models and templates**: [`Models/`](ADultingHD/Models/) defines persisted
+  and derived types; [`Data/`](ADultingHD/Data/) provides task templates.
+- **State and persistence**: [`DataStore.swift`](ADultingHD/Storage/DataStore.swift)
+  coordinates state, with task, household, invitation, and cloud-sync
+  operations in its [`DataStore` extensions](ADultingHD/Storage/). [`TaskStore`](ADultingHD/Storage/TaskStore.swift)
+  owns JSON persistence and iCloud Documents mirroring. See the detailed
+  [CloudKit and sync guide](docs/cloudkit-sharing.md) for sync boundaries.
+- **Coordinators and services**: [`Storage/`](ADultingHD/Storage/) includes
+  household sync and invitation coordinators; [`Services/`](ADultingHD/Services/)
+  contains StoreKit, notification, and feedback managers.
+- **Theme**: [`ADultingHD/Theme/`](ADultingHD/Theme/) provides adaptive colors.
+- **Widget and tests**: [`ADultingHDWidget/`](ADultingHDWidget/) is the widget target;
+  [`ADultingHDTests/`](ADultingHDTests/) holds unit tests and fixtures, and
+  [`ADultingHDUITests/`](ADultingHDUITests/) covers iOS flows and screenshots.
+  `project.yml` defines targets and schemes. See the [unit workflow](.github/workflows/ci.yml)
+  and [UI workflow](.github/workflows/ui-tests.yml) for exact CI coverage.
 
 Engine/model functions are pure — no state mutation, no I/O. Platform-specific
 code is guarded with `#if os(macOS)` / `#if os(iOS)`.
