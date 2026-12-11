@@ -16,7 +16,8 @@ final class ScheduleEditorUITests: XCTestCase {
         let schedule = app.buttons["task-form-schedule"]
         XCTAssertTrue(schedule.waitForExistence(timeout: 5), "The New Task form should show the schedule picker")
         schedule.tap()
-        let twiceWeekly = app.buttons["Twice Weekly"]
+        let twiceWeekly = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Twice Weekly")).firstMatch
         XCTAssertTrue(twiceWeekly.waitForExistence(timeout: 5), "The schedule picker should offer Twice Weekly")
         twiceWeekly.tap()
 
