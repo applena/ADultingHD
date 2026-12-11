@@ -86,7 +86,7 @@ struct Celebration: Identifiable, Equatable {
 struct CelebrationOverlay: View {
     let type: CelebrationType
     var announces = true
-    let onDismiss: () -> Void
+    let onDismiss: @MainActor @Sendable () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var particles: [ConfettiPiece] = []

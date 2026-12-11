@@ -147,6 +147,7 @@ struct MacContentView: View {
 }
 
 extension MacContentView.SidebarTab {
+    @MainActor
     @ViewBuilder
     var rootView: some View {
         switch self {

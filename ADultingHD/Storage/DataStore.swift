@@ -144,12 +144,14 @@ final class DataStore {
     let defaults: UserDefaults
     /// Where the widget's summary is written; nil skips it.
     private let widgetDefaults: UserDefaults?
+    private let reloadWidgetTimelines: @MainActor () -> Void
 
     init(
         store: TaskStore = TaskStore(),
         invitationClient: HouseholdInvitationClient = .live,
         defaults: UserDefaults = .standard,
-        widgetDefaults: UserDefaults? = SharedDefaults.appGroup,
+        widgetDefaults: UserDefaults? = ProcessInfo.processInfo.isRunningUnitTests ? nil : SharedDefaults.appGroup,
+        reloadWidgetTimelines: @escaping @MainActor () -> Void = { WidgetCenter.shared.reloadAllTimelines() },
         ckSync: CloudKitSync = .shared
     ) {
         self.store = store
@@ -157,6 +159,7 @@ final class DataStore {
         self.invitationClient = invitationClient
         self.defaults = defaults
         self.widgetDefaults = widgetDefaults
+        self.reloadWidgetTimelines = reloadWidgetTimelines
         householdWorkspaceStore = HouseholdWorkspaceStore(store: store)
         cloudSync = HouseholdSyncCoordinator(ckSync: ckSync, store: store)
         reloads.rerun = { [weak self] kind in
@@ -207,10 +210,11 @@ final class DataStore {
 
     func configure(notificationManager: NotificationManager) {
         self.notificationManager = notificationManager
-        notificationManager.onTaskDueAlertsEnabled = { [weak self, weak notificationManager] in
-            guard let self, let notificationManager else { return }
-            for task in self.activeTasks { notificationManager.scheduleTaskReminder(for: task) }
+        notificationManager.reminderTasks = { [weak self] in
+            guard let self, self.isLoaded else { return nil }
+            return self.tasks
         }
+        if isLoaded { notificationManager.reconcileTaskReminders() }
     }
 
     // MARK: - Derived State
@@ -356,6 +360,7 @@ final class DataStore {
     }
 
     private func loadSerializedWorkspace() async {
+        defer { notificationManager?.reconcileTaskReminders() }
         #if DEBUG
         if LaunchArgument.demo {
             // `-onboarding` walks setup from a first launch's empty workspace.
@@ -469,8 +474,11 @@ final class DataStore {
         profile = loadedWorkspace.1
         completions = scopedCompletions
         supplyStock = loadedWorkspace.3
+        let today = Calendar.current.startOfDay(for: Date())
+        if today != currentDay { currentDay = today }
         refreshStreakState()
         isLoaded = true
+        updateWidgetData()
         logger.info("DataStore loaded: \(self.tasks.count) tasks, level \(self.profile.level), household '\(self.activeHousehold.name, privacy: .private)'")
 
         if wasLoaded && previousHouseholdID == activeHouseholdId {
@@ -584,7 +592,7 @@ final class DataStore {
 
     func updateWidgetData() {
         guard let widgetDefaults else { return }
-        SharedDefaults.updateWidgetData(
+        let changed = SharedDefaults.updateWidgetData(
             in: widgetDefaults,
             dueTasks: dueTasks.count,
             streak: profile.currentStreak,
@@ -595,7 +603,7 @@ final class DataStore {
             todayCompleted: todayCompletions.count,
             nextTaskName: dueTasks.first?.name
         )
-        WidgetCenter.shared.reloadAllTimelines()
+        if changed { reloadWidgetTimelines() }
     }
 
     // MARK: - Persistence
@@ -696,9 +704,7 @@ final class DataStore {
             // yesterday's flame count until the next full load().
             refreshStreakState()
             updateWidgetData()
-            for task in activeTasks {
-                notificationManager?.scheduleTaskReminder(for: task)
-            }
+            notificationManager?.reconcileTaskReminders()
             logger.info("🌅 Rolled over to new day, recomputed due/overdue state")
         }
     }

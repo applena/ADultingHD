@@ -24,8 +24,6 @@ enum CloudMerge {
         var cloudTaskIDs: Set<UUID>
         /// Records someone else deleted.
         var remotelyDeleted: Set<UUID>
-        /// Local tasks that left because someone else deleted them.
-        var removedTasks: [HouseholdTask]
     }
 
     static func apply(_ payload: CloudKitPayload, to local: Local, householdID: UUID) -> Result {
@@ -84,8 +82,7 @@ enum CloudMerge {
             completions: completions,
             supplyStock: supplyStock,
             cloudTaskIDs: cloudTaskIDs,
-            remotelyDeleted: remotelyDeleted,
-            removedTasks: localOnly.filter { remotelyDeleted.contains($0.id) }
+            remotelyDeleted: remotelyDeleted
         )
     }
 

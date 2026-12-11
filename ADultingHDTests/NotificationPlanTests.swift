@@ -1,4 +1,5 @@
 import XCTest
+import UserNotifications
 @testable import ADultingHD
 
 final class NotificationPlanTests: XCTestCase {
@@ -19,6 +20,91 @@ final class NotificationPlanTests: XCTestCase {
         XCTAssertEqual(components?.day, utc.component(.day, from: due))
         XCTAssertEqual(components?.hour, 7)
         XCTAssertEqual(components?.minute, 30)
+    }
+
+    private func task(_ name: String) -> HouseholdTask {
+        HouseholdTask(
+            id: UUID(), name: name, description: "", frequency: .unscheduled,
+            estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true,
+            scheduledOverrideDate: TestFixtures.date(2099, 2, 10)
+        )
+    }
+
+    @MainActor
+    private func changes(
+        _ tasks: [HouseholdTask], pending: [UNNotificationRequest] = [],
+        authorized: Bool = true, enabled: Bool = true, hour: Int = 9, minute: Int = 0
+    ) -> (remove: [String], add: [UNNotificationRequest]) {
+        NotificationManager.taskReminderChanges(
+            pending: pending, tasks: tasks, authorized: authorized, enabled: enabled, hour: hour, minute: minute
+        )
+    }
+
+    @MainActor
+    func testSwitchingHomesReplacesOnlyTaskAlerts() {
+        let old = task("Dishes"), new = task("Groceries")
+        let unrelated = ["daily_reminder", "streak_reminder", "household_123"].map {
+            UNNotificationRequest(identifier: $0, content: UNMutableNotificationContent(), trigger: nil)
+        }
+        let pending = changes([old]).add + unrelated
+        let switched = changes([new], pending: pending)
+        XCTAssertEqual(switched.remove, ["task_\(old.id.uuidString)"])
+        XCTAssertEqual(switched.add.map(\.identifier), ["task_\(new.id.uuidString)"])
+        XCTAssertEqual(changes([], pending: pending).remove, switched.remove)
+    }
+
+    @MainActor
+    func testReloadRemovesPausedDeletedAndUnscheduledTasksAndKeepsMatchingRequests() {
+        let kept = task("Dishes"), deleted = task("Groceries")
+        var paused = task("Laundry"), unscheduled = task("Journal")
+        let pending = changes([kept, deleted, paused, unscheduled]).add
+        paused.isActive = false
+        unscheduled.scheduledOverrideDate = nil
+        let reload = changes([kept, paused, unscheduled], pending: pending)
+        XCTAssertTrue(reload.add.isEmpty)
+        XCTAssertEqual(Set(reload.remove), Set([deleted, paused, unscheduled].map { "task_\($0.id.uuidString)" }))
+    }
+
+    @MainActor
+    func testReloadDoesNotResubmitAnAlreadyElapsedOccurrence() {
+        var chore = task("Dishes")
+        chore.scheduledOverrideDate = due
+        XCTAssertTrue(changes([chore]).add.isEmpty)
+    }
+
+    @MainActor
+    func testSameIDReplacesChangedTextAndTriggerWithoutCancellingFirst() throws {
+        var chore = task("Dishes")
+        let pending = changes([chore]).add
+        chore.name = "Unload dishwasher"
+        let renamed = changes([chore], pending: pending)
+        XCTAssertTrue(renamed.remove.isEmpty)
+        XCTAssertEqual(renamed.add.first?.content.title, "Unload dishwasher is due!")
+        chore.room = "Kitchen"
+        let edited = changes([chore], pending: renamed.add)
+        XCTAssertTrue(try XCTUnwrap(edited.add.first).content.body.hasPrefix("Kitchen task"))
+        chore.scheduledOverrideDate = TestFixtures.date(2099, 2, 11)
+        let moved = changes([chore], pending: edited.add)
+        XCTAssertEqual(moved.add.count, 1)
+        let retimed = changes([chore], pending: moved.add, hour: 11, minute: 45)
+        let trigger = try XCTUnwrap(retimed.add.first?.trigger as? UNCalendarNotificationTrigger)
+        XCTAssertFalse(trigger.repeats)
+        XCTAssertEqual(trigger.dateComponents.hour, 11)
+        XCTAssertEqual(trigger.dateComponents.minute, 45)
+    }
+
+    @MainActor
+    func testPermissionAndOptInEachGateSchedulingAndCleanup() {
+        let tasks = [task("Dishes")]
+        let pending = changes(tasks).add
+        for off in [changes(tasks, pending: pending, authorized: false), changes(tasks, pending: pending, enabled: false)] {
+            XCTAssertTrue(off.add.isEmpty)
+            XCTAssertEqual(off.remove, ["task_\(tasks[0].id.uuidString)"])
+        }
+        let stillPending = changes(tasks, pending: pending)
+        XCTAssertTrue(stillPending.remove.isEmpty)
+        XCTAssertTrue(stillPending.add.isEmpty)
+        XCTAssertEqual(changes(tasks).add.count, 1)
     }
 
     @MainActor
