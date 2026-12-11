@@ -204,6 +204,7 @@ extension DataStore {
         let snapshot = tasks
         guard let household = householdIndex.households.first(where: { $0.id == householdID }) else { return }
         await store.saveTasks(snapshot, for: householdID, mirror: household.taskMirror)
+        updateWidgetData()
         enqueueCloudPush(for: householdID)
     }
 
