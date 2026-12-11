@@ -436,19 +436,44 @@ final class DataStoreTests: XCTestCase {
 
     func testDoubleTapCompletesOnceEvenWithMatchingTaskInAnotherHousehold() async throws {
         let dataStore = DataStore.isolated()
-        let task = makeTask(frequency: .daily)
+        let tapTime = TestFixtures.date(2024, 3, 4)
+        let task = makeTask(frequency: .daily, createdAt: tapTime)
         dataStore.tasks = [task]
         let otherHome = TestFixtures.completion(
-            taskId: task.id, profileId: dataStore.profile.id, householdId: UUID()
+            taskId: task.id, at: tapTime, profileId: dataStore.profile.id, householdId: UUID()
         )
         dataStore.completions = [otherHome]
 
-        async let first: Void = dataStore.completeTask(task)
-        async let second: Void = dataStore.completeTask(task)
+        async let first: Void = dataStore.completeTask(task, at: tapTime)
+        async let second: Void = dataStore.completeTask(task, at: tapTime)
         _ = await (first, second)
 
         XCTAssertEqual(dataStore.activeHouseholdCompletions.count, 1)
         XCTAssertEqual(dataStore.completions.filter { $0.householdId == otherHome.householdId }.map(\.id), [otherHome.id])
+    }
+
+    func testCompletionUsesTapTimeForDuplicateWindowAndRewards() async {
+        let dataStore = DataStore.isolated()
+        // The actions happened before processing. The second tap is inside the
+        // window, and the third is exactly at its boundary from the first tap.
+        let firstTap = TestFixtures.date(2024, 3, 4)
+        let laterTap = firstTap.addingTimeInterval(2)
+        let task = makeTask(frequency: .unscheduled, scheduledWeekdays: [], createdAt: firstTap)
+        dataStore.tasks = [task]
+
+        await dataStore.completeTask(task, at: firstTap)
+        await dataStore.completeTask(task, at: firstTap.addingTimeInterval(1))
+
+        XCTAssertEqual(dataStore.activeHouseholdCompletions.map(\.completedAt), [firstTap])
+        XCTAssertEqual(dataStore.profile.totalTasksCompleted, 1)
+        XCTAssertEqual(dataStore.profile.totalXP, task.xpReward)
+
+        await dataStore.completeTask(task, at: laterTap)
+
+        XCTAssertEqual(dataStore.activeHouseholdCompletions.map(\.completedAt), [laterTap, firstTap])
+        XCTAssertEqual(dataStore.tasks.first?.lastCompleted, laterTap)
+        XCTAssertEqual(dataStore.profile.totalTasksCompleted, 2)
+        XCTAssertEqual(dataStore.profile.totalXP, task.xpReward + RewardEngine.repeatCompletionXP)
     }
 
     func testDuplicateCompletionWindowIsPerTaskPersonAndHousehold() {
