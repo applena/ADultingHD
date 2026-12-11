@@ -94,7 +94,8 @@ device updates.
 | File | Role |
 |---|---|
 | `ADultingHD/Storage/CloudKitSync.swift` | `CloudKitSync` singleton: per-household zone+database routing, record push/pull, `createOrFetchShare(for:)` that saves the root + CKShare atomically, and `removeHouseholdCloudData(for:)` for owner revocation or participant leave. `uploadInitialShareSnapshot(...)` validates every required record before invite presentation. `acceptShare(from:)` returns `HouseholdShareInfo` including owner and inviter identity |
-| `ADultingHD/Storage/DataStore.swift` | `prepareHouseholdShare()` creates the share and awaits a fail-closed initial snapshot upload before returning `PreparedHouseholdShare`. `stagePendingOnboardingShare(...)` previews first-launch metadata without accepting it; `acceptPendingOnboardingShare(...)` commits the chosen invite and display name |
+| `ADultingHD/Storage/DataStore+CloudSync.swift` | `prepareHouseholdShare()` creates the share and awaits a fail-closed initial snapshot upload before returning `PreparedHouseholdShare` |
+| `ADultingHD/Storage/DataStore+Invitations.swift` | `stagePendingOnboardingShare(...)` previews first-launch metadata without accepting it; `acceptPendingOnboardingShare(...)` commits the chosen invite and display name |
 | `ADultingHD/Models/Household.swift` | `Household` value type with explicit `.owned` / `.joined(ownerUserRecordName:inviterName:)` ownership. `HouseholdIndex.currentSchemaVersion = 5` |
 | `ADultingHD/Views/Household/CloudShareSheet.swift` | Native participant management using `UICloudSharingController` on iOS and `NSSharingService.cloudSharing` on macOS; invite-only read/write access |
 | `ADultingHD/Views/Household/HouseholdScreen.swift` | Settings path: "Invite someone" button → presents `CloudShareSheet` |

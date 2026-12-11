@@ -27,7 +27,7 @@ xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
 
 - **Models** (`ADultingHD/Models/`): All data types — HouseholdTask, TaskCompletion, UserProfile, Achievement
 - **Data** (`ADultingHD/Data/`): Built-in task-template library with 50+ suggested rooms, supplies, schedules, and difficulty values
-- **Storage** (`ADultingHD/Storage/`): JSON file persistence with iCloud Documents sync (`ICloudMonitor` + `TaskStore` dual-writes)
+- **Storage and sync** (`ADultingHD/Storage/`): `DataStore` coordinates app state; task, household, invitation, and cloud operations live in `DataStore+*.swift` extensions. `TaskStore` owns JSON persistence and iCloud Documents mirroring. See [`docs/cloudkit-sharing.md`](docs/cloudkit-sharing.md) for sync boundaries and the full CloudKit design.
 - **Views** (`ADultingHD/Views/`): Platform-adaptive — `NavigationSplitView` on macOS, `TabView` on iOS
 - **Theme** (`ADultingHD/Theme/`): Adaptive colors for light/dark mode
 
@@ -44,15 +44,12 @@ xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
 - Never rename a stored raw value (`TaskFrequency`, `SupplyStock`, …). Change `displayName` instead; `PersistedModelFixtureTests` pins the raw values.
 - When the on-disk shape changes, add a new `ADultingHDTests/Fixtures/vN/` folder with files named `<name>_vN.json` (the test bundle flattens folders). Never edit an existing fixture.
 
-## iCloud Sync Pattern
+## iCloud and CloudKit Sync
 
-All files in `TaskStore` are dual-written: once to the local Documents directory (`~/Documents/ADultingHD/`), once to the iCloud ubiquity container (`iCloud.net.shadowpuppet.ADultingHD/Documents/ADultingHD/`). Loads prefer the newest valid copy, falling back when a newer copy is unreadable. Unreadable bytes are retained before a later save replaces them. On a fresh install, the first-launch bootstrap index is written locally only (marker file `.cloud-reconciliation-pending`) and the shared files (`households.json`, `profile.json`, `completions.json`) are not mirrored until iCloud's first metadata gather shows no remote index; a remote index always wins over an unmirrored bootstrap. Unit tests use isolated temporary directories with no system iCloud access. iCloud Drive can stall file access for minutes while it first indexes a large Drive; `CloudPathProbe` gives each iCloud folder's first touch 2s, after which `TaskStore` uses local copies until the folder answers and then reloads.
-
-A cloud-backed (shared or joined) household is the exception for tasks: its shared tasks travel through CloudKit only, and its iCloud copies hold just its personal tasks and completions (`private_tasks.json`, `private_completions.json`). Privacy lives on the record (`HouseholdTask.isPersonal`, `TaskCompletion.isPersonal`); making a shared task personal deletes it and this household's completions of it from the zone. A `.privateOnly` save whose personal records are unchanged never replaces a newer private iCloud copy, so another device's "made personal" survives this device's CloudKit pull removing the shared copy. Completion history is per household (`households/<id>/completions.json`); the global `completions.json` keeps only history with no listed household (see `TaskMirror` and "Sync model" in `docs/cloudkit-sharing.md`).
-
-The active household is per device: it lives in a local-only `device_state.json` and is applied over the synced `households.json` (falling back to the synced value when missing or stale). For shared households, CloudKit sync pushes only changed records; see "Sync model" in `docs/cloudkit-sharing.md`.
-
-`ICloudMonitor` (Storage/ICloudMonitor.swift) watches the iCloud container via `NSMetadataQuery` for `*.json` changes from other devices. On detection it debounces 2s, checks a 5s write-suppression window (to ignore our own iCloud writes), then posts `.dataDidSync` which `DataStore.startSyncObserver()` handles by calling `load()`.
+`TaskStore` owns local JSON persistence and iCloud Documents mirroring;
+CloudKit carries shared household records. Sync behavior, storage boundaries,
+and recovery details are maintained in the [CloudKit sharing guide](docs/cloudkit-sharing.md).
+Unit tests use isolated temporary directories and do not access system iCloud.
 
 ## CloudKit Household Sharing
 
@@ -61,7 +58,7 @@ Cross-Apple-ID household sharing via `CKShare` + `UICloudSharingController`. See
 Quick map:
 - `CloudKitSync.runtimeSupportsCloudKit` — keeps unsigned/test builds away from `CKContainer(identifier:)`, which traps if entitlements aren't in the signed profile
 - `CloudKitSync.shared` — zone + share management
-- `DataStore.prepareHouseholdShare()` — entry point for the invite UI
+- `DataStore+CloudSync.prepareHouseholdShare()` — entry point for the invite UI
 - `Views/Household/CloudShareSheet.swift` — native iOS share sheet wrapper
 - `deploy.sh` — post-export `codesign` re-sign to reinject entitlements the archive/export dance strips
 
