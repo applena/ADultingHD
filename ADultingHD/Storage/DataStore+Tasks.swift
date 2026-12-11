@@ -21,15 +21,16 @@ extension DataStore {
         }
     }
 
-    func completeTask(_ task: HouseholdTask, notes: String? = nil) async {
+    // Capture the action time before waiting for serialized workspace access.
+    func completeTask(_ task: HouseholdTask, notes: String? = nil, at actionTime: Date = Date()) async {
         let expectedHouseholdID = activeHouseholdId
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
             guard let currentTask = tasks.first(where: { $0.id == task.id }),
                   !Self.isDuplicateCompletion(
                       of: currentTask.id, by: profile.id, in: expectedHouseholdID,
-                      at: Date(), among: completions
+                      at: actionTime, among: completions
                   ) else { return }
-            await completeTaskWhileSerialized(currentTask, notes: notes)
+            await completeTaskWhileSerialized(currentTask, notes: notes, at: actionTime)
         }
     }
 
@@ -67,8 +68,8 @@ extension DataStore {
         }
     }
 
-    private func completeTaskWhileSerialized(_ task: HouseholdTask, notes: String?) async {
-        refreshStreakState()
+    private func completeTaskWhileSerialized(_ task: HouseholdTask, notes: String?, at actionTime: Date) async {
+        refreshStreakState(asOf: actionTime)
         let previousLevel = profile.level
         let previousStreak = profile.currentStreak
 
@@ -81,7 +82,7 @@ extension DataStore {
             tasks: tasks,
             householdCompletions: activeHouseholdCompletions,
             ownCompletions: personalCompletions,
-            now: Date(),
+            now: actionTime,
             calendar: .current
         )
         let completion = result.record
