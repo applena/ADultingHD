@@ -278,6 +278,22 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
 - **Active household is per device**, stored in a local-only
   `device_state.json`, so switching homes on one device doesn't switch others.
 
+### iCloud Documents recovery
+
+On first launch, `TaskStore` keeps a new household index local while
+`.cloud-reconciliation-pending` exists and iCloud is configured. The profile
+and global completion history also stay local. A downloaded remote index
+takes precedence over the bootstrap. If the first metadata scan finds no
+remote index or placeholder, the app can mirror the local files.
+
+When iCloud Drive stalls, `CloudPathProbe` limits the first folder probe
+to two seconds. The app uses local copies until the folder responds, then
+reloads. Loads prefer the newest valid copy and preserve unreadable bytes
+before overwriting them. `ICloudMonitor` debounces changes and defers reloads
+past recent local writes so a simultaneous remote edit still gets picked up.
+See [StorageRecoveryTests](../ADultingHDTests/StorageRecoveryTests.swift)
+and [CloudPathProbeTests](../ADultingHDTests/CloudPathProbeTests.swift).
+
 ### Legacy task fields
 
 Task records still carry `planningSchemaVersion` and the pre-#54 `category` / `frequency` fields so older builds can read them. They can be dropped once every build older than the first one containing #54 has expired (see `HouseholdTask+LegacyCategory.swift` and #124). Never drop the decode fallbacks.

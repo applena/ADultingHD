@@ -65,7 +65,7 @@ xcodebuild test -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
 
 If the named simulator is unavailable, list installed devices with
 `xcrun simctl list devices available` and substitute an available iPhone name
-or device ID. The [CI workflow](.github/workflows/ci.yml) runs these unit
+or replace `name=iPhone 17 Pro` with `id=<UDID>`. The [CI workflow](.github/workflows/ci.yml) runs these unit
 targets independently with separate derived-data directories.
 
 ## Deploy to TestFlight

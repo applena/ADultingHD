@@ -28,7 +28,7 @@ xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
 - **Models** (`ADultingHD/Models/`): All data types — HouseholdTask, TaskCompletion, UserProfile, Achievement
 - **Data** (`ADultingHD/Data/`): Built-in task-template library with 50+ suggested rooms, supplies, schedules, and difficulty values
 - **Storage and sync** (`ADultingHD/Storage/`): `DataStore` coordinates app state; task, household, invitation, and cloud operations live in `DataStore+*.swift` extensions. `TaskStore` owns JSON persistence and iCloud Documents mirroring. See [`docs/cloudkit-sharing.md`](docs/cloudkit-sharing.md) for sync boundaries and the full CloudKit design.
-- **Views** (`ADultingHD/Views/`): Platform-adaptive — `NavigationSplitView` on macOS, `TabView` on iOS
+- **Views** (`ADultingHD/Views/`) use `TabView` on iOS, sidebar-adaptable tabs on macOS 15+, and `NavigationSplitView` on macOS 14.
 - **Theme** (`ADultingHD/Theme/`): Adaptive colors for light/dark mode
 
 ## Key Conventions
@@ -58,7 +58,7 @@ Cross-Apple-ID household sharing via `CKShare` + `UICloudSharingController`. See
 Quick map:
 - `CloudKitSync.runtimeSupportsCloudKit` — keeps unsigned/test builds away from `CKContainer(identifier:)`, which traps if entitlements aren't in the signed profile
 - `CloudKitSync.shared` — zone + share management
-- `DataStore+CloudSync.prepareHouseholdShare()` — entry point for the invite UI
+- `DataStore.prepareHouseholdShare()` in [DataStore+CloudSync.swift](ADultingHD/Storage/DataStore+CloudSync.swift) starts the invite flow.
 - `Views/Household/CloudShareSheet.swift` — native iOS share sheet wrapper
 - `deploy.sh` — post-export `codesign` re-sign to reinject entitlements the archive/export dance strips
 
