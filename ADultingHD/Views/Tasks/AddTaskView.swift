@@ -279,14 +279,17 @@ struct ScheduleEditorSection: View {
     var body: some View {
         Section("Schedule") {
             Picker("Schedule", selection: $selection.frequency) {
-                ForEach(TaskFrequency.allCases) { freq in
+                ForEach(TaskFrequency.allCases) { option in
                     if showsFrequencyIcons {
-                        Label(freq.displayName, systemImage: freq.icon).tag(freq)
+                        Label(option.displayName, systemImage: option.icon).tag(option)
                     } else {
-                        Text(freq.displayName).tag(freq)
+                        Text(option.displayName).tag(option)
                     }
                 }
             }
+            #if os(iOS)
+            .pickerStyle(.navigationLink)
+            #endif
             .accessibilityIdentifier("task-form-schedule")
             .onChange(of: selection.frequency) { _, _ in selection.applyDefaults() }
 

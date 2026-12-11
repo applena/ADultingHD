@@ -30,6 +30,7 @@ struct FilterChip: View {
             .background(background, in: Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var foreground: Color {
