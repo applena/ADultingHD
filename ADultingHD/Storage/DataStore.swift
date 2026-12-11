@@ -711,16 +711,25 @@ final class DataStore {
         }
     }
 
-    /// Replaces the active household's tasks, the profile, and completion
-    /// history with an already-decoded backup. Taking the decoded value (from
-    /// `TaskStore.decodeBackup`) means callers decode, show what the file
-    /// contains, and confirm before anything is written.
-    func importData(_ backup: TaskStore.AppBackup) async {
-        let householdID = activeHouseholdId
-        await householdWorkspaceStore.withSerializedAccess {
-            await store.importBackup(backup, householdId: householdID, mirrors: householdIndex.taskMirrors)
+    /// Recheck the destination and sharing warning the user saw after any
+    /// queued household transitions, then publish before releasing the workspace.
+    func importData(_ backup: TaskStore.AppBackup, into destination: Household) async throws {
+        try await householdWorkspaceStore.withSerializedAccess {
+            guard let current = householdIndex.activeHousehold,
+                  current.id == destination.id, current.name == destination.name,
+                  current.isCloudBacked == destination.isCloudBacked else {
+                throw BackupImportError.staleHousehold
+            }
+            do {
+                try await store.importBackup(backup, householdId: destination.id, mirrors: householdIndex.taskMirrors)
+            } catch BackupImportError.saveFailed {
+                // Atomic writes protect individual files, not the whole set.
+                // Publish any partial changes before another mutation saves.
+                await loadSerializedWorkspace()
+                throw BackupImportError.saveFailed
+            }
+            await loadSerializedWorkspace()
         }
-        await load()
     }
 
     func resetAll() async throws {

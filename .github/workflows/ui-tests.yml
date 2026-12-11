@@ -48,8 +48,7 @@ jobs:
           xcrun simctl boot "${{ steps.sim.outputs.device_id }}" || true
           xcodebuild test \
             -project ADultingHD.xcodeproj \
-            -scheme ADultingHD_iOS \
-            -only-testing:ADultingHDUITests \
+            -scheme ADultingHD_iOS_UITests \
             -skip-testing:ADultingHDUITests/ScreenshotTests \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.device_id }}" \
             -configuration Debug \

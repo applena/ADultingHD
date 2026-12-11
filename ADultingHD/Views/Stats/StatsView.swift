@@ -1,39 +1,11 @@
 import SwiftUI
 import Charts
 
-/// Aggregated stats pre-computed once per body evaluation. Previously each
-/// chart re-ran `Dictionary(grouping: completions)` on render, so three charts
-/// meant three full passes over every completion. Bundling the derived data
-/// into one struct means each dependency is computed once.
-private struct StatsAggregates {
-    let completionsByDay: [Date: [TaskCompletion]]
-    let taskRoomMap: [UUID: String]
-
-    init(completions: [TaskCompletion], tasks: [HouseholdTask]) {
-        let calendar = Calendar.current
-        self.completionsByDay = Dictionary(grouping: completions) { calendar.startOfDay(for: $0.completedAt) }
-        self.taskRoomMap = Dictionary(uniqueKeysWithValues:
-            HouseholdTask.groupedByRoom(tasks, room: \.room).flatMap { room, tasks in
-                tasks.map { ($0.id, room) }
-            }
-        )
-    }
-}
-
 struct StatsView: View {
     @Environment(DataStore.self) private var dataStore
     @Environment(StoreManager.self) private var storeManager
     @State private var showHousehold = false
     @ScaledMetric(relativeTo: .caption2) private var heatmapCell: CGFloat = 12
-
-    /// Charts cover the active household only; in a shared household the
-    /// user picks between their own work and everyone's.
-    private var scopedCompletions: [TaskCompletion] {
-        let completions = dataStore.activeHouseholdCompletions
-        guard !(showHousehold && dataStore.hasMultipleAssignees) else { return completions }
-        let me = dataStore.profile.id
-        return completions.filter { $0.isBy(me) }
-    }
 
     @ViewBuilder
     private var scopePicker: some View {
@@ -47,7 +19,9 @@ struct StatsView: View {
     }
 
     var body: some View {
-        let aggregates = StatsAggregates(completions: scopedCompletions, tasks: dataStore.tasks)
+        let aggregates = StatsAggregates(
+            dataStore: dataStore, showHousehold: showHousehold, now: dataStore.currentDay, calendar: .current
+        )
         ZStack {
             ScreenBackground()
             ScrollView {
@@ -55,7 +29,7 @@ struct StatsView: View {
                 macOSLayout(aggregates: aggregates)
                 #else
                 VStack(spacing: Theme.sectionSpacing) {
-                    statsHeader
+                    statsHeader(completionCount: aggregates.completionCount)
                     superstarSection
                     scopePicker
                     if storeManager.unlocks(.analytics) {
@@ -78,7 +52,7 @@ struct StatsView: View {
     #if os(macOS)
     private func macOSLayout(aggregates: StatsAggregates) -> some View {
         VStack(spacing: Theme.sectionSpacing) {
-            statsHeader
+            statsHeader(completionCount: aggregates.completionCount)
             superstarSection
             scopePicker
             if storeManager.unlocks(.analytics) {
@@ -100,11 +74,11 @@ struct StatsView: View {
     }
     #endif
 
-    private var statsHeader: some View {
+    private func statsHeader(completionCount: Int) -> some View {
         LandingHeader(
             eyebrow: "Analytics",
             title: "See what is actually getting done",
-            subtitle: "\(dataStore.completions.count) completions tracked across \(dataStore.tasks.count) tasks. Use this to tune the routine instead of guessing.",
+            subtitle: "\(completionCount) completions tracked across \(dataStore.tasks.count) tasks. Use this to tune the routine instead of guessing.",
             icon: "chart.bar.xaxis",
             color: Theme.successGreen
         )
@@ -169,19 +143,8 @@ struct StatsView: View {
 
     // MARK: - XP Per Day (last 14 days)
 
-    private func xpPerDay(aggregates: StatsAggregates) -> [(date: Date, xp: Int)] {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-        let grouped = aggregates.completionsByDay
-        return (0..<14).reversed().compactMap { offset -> (Date, Int)? in
-            guard let date = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
-            let dayXP = (grouped[date] ?? []).reduce(0) { $0 + $1.totalXP }
-            return (date, dayXP)
-        }
-    }
-
     private func xpPerDayChart(aggregates: StatsAggregates) -> some View {
-        let xpPerDay = xpPerDay(aggregates: aggregates)
+        let xpPerDay = aggregates.recentDays(14)
         return VStack(alignment: .leading, spacing: 8) {
             Label("XP Earned (Last 14 Days)", systemImage: "star.fill")
                 .font(.headline)
@@ -211,18 +174,8 @@ struct StatsView: View {
 
     // MARK: - Completion Trend (last 30 days)
 
-    private func completionsPerDay(aggregates: StatsAggregates) -> [(date: Date, count: Int)] {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-        let grouped = aggregates.completionsByDay
-        return (0..<30).reversed().compactMap { offset -> (Date, Int)? in
-            guard let date = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
-            return (date, (grouped[date] ?? []).count)
-        }
-    }
-
     private func completionTrendChart(aggregates: StatsAggregates) -> some View {
-        let completionsPerDay = completionsPerDay(aggregates: aggregates)
+        let completionsPerDay = aggregates.recentDays(30)
         return VStack(alignment: .leading, spacing: 8) {
             Label("Completions (Last 30 Days)", systemImage: "chart.line.uptrend.xyaxis")
                 .font(.headline)
@@ -259,20 +212,8 @@ struct StatsView: View {
 
     // MARK: - Room Breakdown
 
-    private func roomData(aggregates: StatsAggregates) -> [(room: String, count: Int)] {
-        let roomMap = aggregates.taskRoomMap
-        var counts: [String: Int] = [:]
-        for completion in dataStore.completions {
-            if let room = roomMap[completion.taskId] {
-                counts[room, default: 0] += 1
-            }
-        }
-        return counts.map { (room: $0.key, count: $0.value) }
-            .sorted { $0.room.localizedCaseInsensitiveCompare($1.room) == .orderedAscending }
-    }
-
     private func roomBreakdownChart(aggregates: StatsAggregates) -> some View {
-        let roomData = roomData(aggregates: aggregates)
+        let roomData = aggregates.rooms
         return VStack(alignment: .leading, spacing: 8) {
             Label("Completions by Room", systemImage: "chart.pie")
                 .font(.headline)
@@ -314,10 +255,6 @@ struct StatsView: View {
 
     // MARK: - Streak Calendar (GitHub-style heatmap, last 12 weeks)
 
-    private func streakData(aggregates: StatsAggregates) -> [Date: Int] {
-        aggregates.completionsByDay.mapValues(\.count)
-    }
-
     private func heatColor(count: Int) -> Color {
         switch count {
         case 0: return Color.secondary.opacity(0.1)
@@ -329,12 +266,13 @@ struct StatsView: View {
     }
 
     private func streakCalendar(aggregates: StatsAggregates) -> some View {
-        let calendar = Calendar.current
-        let data = streakData(aggregates: aggregates)
-        let weeks = ActivityHeatmap.weeks(endingOn: Date(), calendar: calendar)
-        let days = weeks.joined().compactMap { $0 }
-        let total = days.reduce(0) { $0 + (data[$1] ?? 0) }
-        let activeDays = days.filter { (data[$0] ?? 0) > 0 }.count
+        let calendar = aggregates.calendar
+        let weeks = ActivityHeatmap.weeks(endingOn: aggregates.today, calendar: calendar)
+        let activeCounts = weeks.joined().compactMap { date in
+            date.flatMap { aggregates.days[$0]?.count }
+        }
+        let total = activeCounts.reduce(0, +)
+        let activeDays = activeCounts.count
         return VStack(alignment: .leading, spacing: 8) {
             Label("Activity (Last 12 Weeks)", systemImage: "square.grid.3x3.fill")
                 .font(.headline)
@@ -352,7 +290,7 @@ struct StatsView: View {
                 ForEach(Array(weeks.enumerated()), id: \.offset) { _, week in
                     VStack(spacing: 3) {
                         ForEach(Array(week.enumerated()), id: \.offset) { _, date in
-                            let count = date.map { data[$0] ?? 0 } ?? 0
+                            let count = date.flatMap { aggregates.days[$0]?.count } ?? 0
                             RoundedRectangle(cornerRadius: 2)
                                 .fill(date == nil ? Color.clear : heatColor(count: count))
                                 .frame(width: heatmapCell, height: heatmapCell)
