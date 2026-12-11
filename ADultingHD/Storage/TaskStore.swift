@@ -3,6 +3,19 @@ import os
 
 private let logger = Logger(subsystem: "net.shadowpuppet.ADultingHD", category: "TaskStore")
 
+enum BackupImportError: LocalizedError {
+    case invalidFile, staleHousehold, downloadingHistory, saveFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidFile: "That backup is invalid or unsupported. Nothing was changed."
+        case .staleHousehold: "The household changed. Nothing was imported. Select the intended household and try again."
+        case .downloadingHistory: "iCloud is downloading completion history. Nothing was imported. Try again when it finishes."
+        case .saveFailed: "Couldn’t save the entire backup on this device. Some data may have changed. Check available storage and try again."
+        }
+    }
+}
+
 actor TaskStore {
     /// Sidecar fields that an older app build cannot decode or rewrite. The
     /// snapshots distinguish an old client's deliberate legacy-field edit
@@ -211,12 +224,15 @@ actor TaskStore {
     }
 
     /// Writes `data` locally and to iCloud.
-    private func dualWriteAt(_ data: Data, local: URL, cloud: URL?) {
+    @discardableResult
+    private func dualWriteAt(_ data: Data, local: URL, cloud: URL?) -> Bool {
         do {
             let changed = try writeLocal(data, to: local)
             mirrorToCloud(data, at: cloud, after: local, changed: changed)
+            return true
         } catch {
             logger.error("Could not save \(local.lastPathComponent, privacy: .public): \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -224,14 +240,9 @@ actor TaskStore {
     /// index, profile, and completions. These are shared by every household,
     /// so while a fresh-install bootstrap is unreconciled with iCloud they
     /// stay local-only and cannot replace the user's synced copies.
-    private func dualWrite(_ data: Data, local: URL, filename: String) {
-        if isAwaitingCloudReconciliation {
-            do { try writeLocal(data, to: local) } catch {
-                logger.error("Could not save \(local.lastPathComponent, privacy: .public): \(error.localizedDescription)")
-            }
-            return
-        }
-        dualWriteAt(data, local: local, cloud: cloudURL(for: filename))
+    @discardableResult
+    private func dualWrite(_ data: Data, local: URL, filename: String) -> Bool {
+        dualWriteAt(data, local: local, cloud: isAwaitingCloudReconciliation ? nil : cloudURL(for: filename))
     }
 
     // MARK: - Fresh-install bootstrap reconciliation
@@ -592,9 +603,10 @@ actor TaskStore {
         return profile
     }
 
-    func saveProfile(_ profile: UserProfile) {
-        guard let data = try? encoder.encode(profile) else { return }
-        dualWrite(data, local: profileURL, filename: "profile.json")
+    @discardableResult
+    func saveProfile(_ profile: UserProfile) -> Bool {
+        guard let data = try? encoder.encode(profile) else { return false }
+        return dualWrite(data, local: profileURL, filename: "profile.json")
     }
 
     // MARK: - Completions
@@ -654,33 +666,38 @@ actor TaskStore {
         return loaded + fromGlobal
     }
 
-    func saveCompletions(_ completions: [TaskCompletion], mirrors: [UUID: TaskMirror]) {
+    @discardableResult
+    func saveCompletions(_ completions: [TaskCompletion], mirrors: [UUID: TaskMirror], restoring: Bool = false) -> Bool {
         let writable = mirrors.filter { !isDownloadingCompletions($0.key, mirror: $0.value) }
+        var savedAll = writable.count == mirrors.count
         let byHousehold = Dictionary(grouping: completions.filter { $0.householdId.map { writable[$0] != nil } ?? false },
                                      by: { $0.householdId! })
         // The history grows without bound; skip pretty-printing it.
         for (householdId, mirror) in writable {
             let own = byHousehold[householdId] ?? []
-            guard let data = try? compactEncoder.encode(own), writtenCompletions[householdId] != data else { continue }
-            if own.isEmpty, !fileManager.fileExists(atPath: scopedLocal(Self.completionsFilename, householdId: householdId).path) {
-                continue
-            }
-            let cloud = mirror == .all ? data : (try? compactEncoder.encode(own.filter(mirror.carries))) ?? data
             let local = scopedLocal(Self.completionsFilename, householdId: householdId)
             do {
+                let data = try compactEncoder.encode(own)
+                // A restore must verify even a cached file and explicitly
+                // replace history that exists only in iCloud with an empty list.
+                if !restoring {
+                    guard writtenCompletions[householdId] != data else { continue }
+                    if own.isEmpty, !fileManager.fileExists(atPath: local.path) { continue }
+                }
+                let cloud = mirror == .all ? data : try compactEncoder.encode(own.filter(mirror.carries))
                 try writeHouseholdFiles([(Self.completionsFilename, data, cloud)], householdId: householdId, mirror: mirror) {
                     samePrivateRecords(own.filter(mirror.carries),
                                        asIn: loadValid([TaskCompletion].self, local: local, cloud: nil)?.value.filter(mirror.carries))
                 }
+                writtenCompletions[householdId] = data
             } catch {
                 logger.error("Could not save completions for household \(householdId.uuidString, privacy: .public): \(error.localizedDescription)")
-                continue
+                savedAll = false
             }
-            writtenCompletions[householdId] = data
         }
         let global = completions.filter { $0.householdId.map { writable[$0] == nil } ?? true }
-        guard let data = try? compactEncoder.encode(global) else { return }
-        dualWrite(data, local: completionsURL, filename: Self.completionsFilename)
+        guard let data = try? compactEncoder.encode(global) else { return false }
+        return dualWrite(data, local: completionsURL, filename: Self.completionsFilename) && savedAll
     }
 
     // MARK: - Supply Stock (legacy flat — migration only)
@@ -793,6 +810,7 @@ actor TaskStore {
     // MARK: - Export/Import
 
     struct AppBackup: Codable {
+        static let currentVersion = 1
         let version: Int
         let exported: String
         let tasks: [HouseholdTask]
@@ -800,11 +818,16 @@ actor TaskStore {
         let completions: [TaskCompletion]
 
         var exportedAt: Date? { ISO8601DateFormatter().date(from: exported) }
+
+        var isValid: Bool {
+            version == Self.currentVersion && Set(tasks.map(\.id)).count == tasks.count
+                && TaskStore.uniqueIDs(completions)
+        }
     }
 
     func exportBackup(householdId: UUID, mirrors: [UUID: TaskMirror]) -> Data? {
         let backup = AppBackup(
-            version: 1,
+            version: AppBackup.currentVersion,
             exported: ISO8601DateFormatter().string(from: Date()),
             tasks: loadTasks(for: householdId, mirror: mirrors[householdId] ?? .all),
             profile: loadProfile(),
@@ -814,28 +837,45 @@ actor TaskStore {
     }
 
     /// Decodes and validates a backup without touching storage. Returns
-    /// `nil` for undecodable files and backups with duplicate IDs.
+    /// `nil` for unreadable, unsupported, or duplicate-ID backups.
     nonisolated static func decodeBackup(_ data: Data) -> AppBackup? {
-        guard let backup = try? makeDecoder().decode(AppBackup.self, from: data),
-              Set(backup.tasks.map(\.id)).count == backup.tasks.count,
-              Set(backup.completions.map(\.id)).count == backup.completions.count
-        else { return nil }
+        guard let backup = try? makeDecoder().decode(AppBackup.self, from: data), backup.isValid else { return nil }
         return backup
     }
 
-    func importBackup(from data: Data, householdId: UUID, mirrors: [UUID: TaskMirror]) -> Bool {
-        guard let backup = Self.decodeBackup(data) else {
-            logger.error("Rejected unreadable or invalid backup")
-            return false
-        }
-        importBackup(backup, householdId: householdId, mirrors: mirrors)
-        return true
+    /// A provider may need to download the file. Keep that wait off both
+    /// the UI actor and the actor serving ordinary saves.
+    @concurrent
+    nonisolated static func readBackup(from url: URL) async throws -> AppBackup? {
+        try Task.checkCancellation()
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url)
+        try Task.checkCancellation()
+        return decodeBackup(data)
     }
 
-    func importBackup(_ backup: AppBackup, householdId: UUID, mirrors: [UUID: TaskMirror]) {
-        saveTasks(backup.tasks, for: householdId, mirror: mirrors[householdId] ?? .all)
-        saveProfile(backup.profile)
-        saveCompletions(backup.completions, mirrors: mirrors)
+    func importBackup(from data: Data, householdId: UUID, mirrors: [UUID: TaskMirror]) -> Bool {
+        guard let backup = try? decoder.decode(AppBackup.self, from: data) else { return false }
+        return (try? importBackup(backup, householdId: householdId, mirrors: mirrors)) != nil
+    }
+
+    func importBackup(_ backup: AppBackup, householdId: UUID, mirrors: [UUID: TaskMirror]) throws {
+        guard backup.isValid else { throw BackupImportError.invalidFile }
+        // Ordinary saves defer pending history to the global file, but the
+        // downloaded file would later take precedence over a restore.
+        guard !mirrors.contains(where: { isDownloadingCompletions($0.key, mirror: $0.value) }) else {
+            throw BackupImportError.downloadingHistory
+        }
+        do {
+            try writeTaskFiles(backup.tasks, for: householdId, mirror: mirrors[householdId] ?? .all)
+        } catch {
+            logger.error("Could not restore tasks: \(error.localizedDescription)")
+            throw BackupImportError.saveFailed
+        }
+        guard saveProfile(backup.profile), saveCompletions(backup.completions, mirrors: mirrors, restoring: true) else {
+            throw BackupImportError.saveFailed
+        }
         logger.info("Imported backup with \(backup.tasks.count) tasks into household \(householdId.uuidString, privacy: .public)")
     }
 
