@@ -23,13 +23,9 @@ struct TaskDetailView: View {
         dataStore.tasks.contains { $0.id == task.id }
     }
 
-    private var recentCompletions: [TaskCompletion] {
-        Array(dataStore.completions.filter { $0.taskId == task.id }.prefix(20))
-    }
-
     var body: some View {
         let task = currentTask
-        let completions = recentCompletions
+        let completions = dataStore.recentCompletions(for: task.id)
         ScrollView {
             VStack(spacing: Theme.sectionSpacing) {
                 headerCard(task)
