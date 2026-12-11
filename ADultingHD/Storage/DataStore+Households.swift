@@ -26,6 +26,7 @@ extension DataStore {
             celebrationQueue = []
             detectNameClashInJoinedHouseholds()
             updateWidgetData()
+            notificationManager?.reconcileTaskReminders()
         }
     }
 

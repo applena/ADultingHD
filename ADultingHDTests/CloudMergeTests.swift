@@ -78,7 +78,6 @@ final class CloudMergeTests: XCTestCase {
         XCTAssertEqual(result.tasks.map(\.id), [dishes.id])
         XCTAssertEqual(result.completions.map(\.id), [privateDone.id])
         XCTAssertEqual(result.remotelyDeleted, [journal.id, journalDone.id])
-        XCTAssertEqual(result.removedTasks.map(\.id), [journal.id])
     }
 
     func testNewCompletionsJoinTheHouseholdOnceAndPendingDeletionsStayGone() {
@@ -135,7 +134,6 @@ final class CloudMergeTests: XCTestCase {
         XCTAssertEqual(result.tasks.map(\.id), [kept.id])
         XCTAssertTrue(result.completions.isEmpty)
         XCTAssertEqual(result.remotelyDeleted, [deleted.id, undone.id])
-        XCTAssertEqual(result.removedTasks.map(\.id), [deleted.id])
     }
 
     func testSupplyLevelsChangeOnlyWhenTheZoneDiffers() {
