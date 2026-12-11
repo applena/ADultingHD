@@ -559,7 +559,7 @@ struct WelcomeIntroductionView: View {
     /// Hands over to the real dashboard, which coaches the first completion.
     private func finishOnboarding() {
         savedStep = ""
-        UserDefaults.standard.set(true, forKey: PrefKey.firstChoreCoachPending)
+        dataStore.defaults.set(true, forKey: PrefKey.firstChoreCoachPending)
         onComplete()
     }
 

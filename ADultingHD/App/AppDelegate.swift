@@ -75,7 +75,7 @@ final class IncomingShareInbox: ObservableObject {
     }
 
     private func enqueue(_ invitation: Invitation) {
-        guard invitation.id != inFlightID,
+        guard !LaunchArgument.usesFixture, invitation.id != inFlightID,
               !pending.contains(where: { $0.id == invitation.id }) else { return }
         pending.append(invitation)
     }
@@ -144,6 +144,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
     /// Call after flipping `householdSharingEnabled` to true so CloudKit silent
     /// pushes start flowing without waiting for the next launch.
     static func registerForRemoteNotifications() {
+        guard !LaunchArgument.usesFixture else { return }
         UIApplication.shared.registerForRemoteNotifications()
     }
 
@@ -176,6 +177,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// Call after flipping `householdSharingEnabled` to true so CloudKit silent
     /// pushes start flowing without waiting for the next launch.
     static func registerForRemoteNotifications() {
+        guard !LaunchArgument.usesFixture else { return }
         NSApplication.shared.registerForRemoteNotifications()
     }
 

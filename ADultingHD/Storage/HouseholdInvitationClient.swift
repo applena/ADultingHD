@@ -8,9 +8,10 @@ struct HouseholdInvitationClient {
     var fetch: (Household) async throws -> CloudKitPayload
     var upload: ([HouseholdTask], UserProfile, Household) async throws -> Void
 
-    static var live: Self {
-        let sync = CloudKitSync.shared
-        return Self(
+    static var live: Self { cloudKit(.shared) }
+
+    static func cloudKit(_ sync: CloudKitSync) -> Self {
+        Self(
             prepare: {
                 await sync.setup()
                 guard sync.isAvailable else {
