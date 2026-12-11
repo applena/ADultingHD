@@ -9,34 +9,20 @@ struct ADultingHDApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     #endif
 
-    #if DEBUG
-    @State private var dataStore = HouseholdInvitationPreview.makeDataStore()
-    #else
-    @State private var dataStore = DataStore()
-    #endif
+    @State private var dataStore: DataStore
     @State private var notificationManager = NotificationManager()
     @State private var storeManager = StoreManager()
     @StateObject private var incomingShareInbox = IncomingShareInbox.shared
     @Environment(\.scenePhase) private var scenePhase
 
-    #if DEBUG
-    /// Launch-argument state is applied before any view reads `@AppStorage`:
-    /// clearing a key from `.task` doesn't refresh a view that already read it.
     init() {
-        if LaunchArgument.onboarding {
-            PrefKey.clearOnboardingState(.standard)
-        } else if LaunchArgument.demo {
-            UserDefaults.standard.set(true, forKey: PrefKey.hasCompletedOnboarding)
-        }
-    }
-    #endif
-
-    private var runsInvitationPreview: Bool {
         #if DEBUG
-        HouseholdInvitationPreview.isEnabled
-        #else
-        false
+        if LaunchArgument.usesFixture {
+            _dataStore = State(initialValue: LaunchArgument.fixture.makeDataStore())
+            return
+        }
         #endif
+        _dataStore = State(initialValue: DataStore())
     }
 
     var body: some Scene {
@@ -45,13 +31,20 @@ struct ADultingHDApp: App {
                 #if DEBUG
                 .modifier(HouseholdInvitationPreviewAppearance())
                 #endif
+                .defaultAppStorage(dataStore.defaults)
                 .environment(dataStore)
                 .environment(notificationManager)
                 .environment(storeManager)
                 .task {
                     #if DEBUG
-                    if LaunchArgument.demo {
-                        storeManager.enableDemoMode()
+                    if LaunchArgument.usesFixture {
+                        // A window can start another task during the same
+                        // launch. Keep the fixture and its identity intact.
+                        guard !dataStore.isLoaded, !dataStore.reloads.isRunning else { return }
+                        await dataStore.load()
+                        HouseholdInvitationPreview.stageIfRequested(in: dataStore)
+                        dataStore.startDayRolloverObserver()
+                        return
                     }
                     #endif
                     // Entitlement first: it is local, while the steps below
@@ -59,15 +52,10 @@ struct ADultingHDApp: App {
                     Task { await storeManager.refreshEntitlement() }
                     dataStore.configure(notificationManager: notificationManager)
                     await dataStore.load()
-                    #if DEBUG
-                    HouseholdInvitationPreview.stageIfRequested(in: dataStore)
-                    #endif
-                    if !runsInvitationPreview {
-                        ICloudMonitor.shared.start()
-                        dataStore.startSyncObserver()
-                        await processIncomingHouseholdShares()
-                        await dataStore.resumeHouseholdSharing()
-                    }
+                    ICloudMonitor.shared.start()
+                    dataStore.startSyncObserver()
+                    await processIncomingHouseholdShares()
+                    await dataStore.resumeHouseholdSharing()
                     dataStore.startDayRolloverObserver()
                     await notificationManager.checkAuthorizationStatus()
                     await storeManager.loadProducts()
@@ -97,8 +85,9 @@ struct ADultingHDApp: App {
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
                         Task { await dataStore.refreshForCurrentDay() }
+                        guard !LaunchArgument.usesFixture else { return }
                         Task {
-                            guard dataStore.isLoaded, !runsInvitationPreview else { return }
+                            guard dataStore.isLoaded else { return }
                             await dataStore.resumeHouseholdSharing()
                         }
                         // Notification permission may have been granted or
@@ -118,7 +107,7 @@ struct ADultingHDApp: App {
     private func processIncomingHouseholdShares() async {
         // A delivery that arrives while DataStore.load() is running stays in
         // the inbox. The startup task drains it once loading completes.
-        guard !runsInvitationPreview, dataStore.isLoaded, incomingShareInbox.beginProcessing() else { return }
+        guard !LaunchArgument.usesFixture, dataStore.isLoaded, incomingShareInbox.beginProcessing() else { return }
         defer { incomingShareInbox.endProcessing() }
         while let invitation = incomingShareInbox.next() {
             switch invitation {
