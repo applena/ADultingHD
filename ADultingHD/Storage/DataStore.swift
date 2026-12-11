@@ -291,13 +291,13 @@ final class DataStore {
 
     // MARK: - Household Index Convenience
 
-    /// The UUID of the currently active household. Always valid after `load()`.
     /// The write path for `householdIndex` from DataStore's extension files.
     /// Views must not call it: they would bypass save and sync.
     func editHouseholdIndex<Result>(_ body: (inout HouseholdIndex) throws -> Result) rethrows -> Result {
         try body(&householdIndex)
     }
 
+    /// The UUID of the currently active household. Always valid after `load()`.
     var activeHouseholdId: UUID { householdIndex.activeHouseholdId }
 
     /// The currently active household, or a synthesized fallback if the index
@@ -587,7 +587,7 @@ final class DataStore {
 
     private func syncDeviceUser(_ profile: UserProfile, into householdID: UUID) {
         guard let hIdx = householdIndex.households.firstIndex(where: { $0.id == householdID }) else { return }
-        editHouseholdIndex { $0.households[hIdx].upsertMember(profile) }
+        _ = editHouseholdIndex { $0.households[hIdx].upsertMember(profile) }
     }
 
     func updateWidgetData() {

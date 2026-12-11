@@ -879,7 +879,7 @@ final class CloudKitSync {
         guard isAvailable else {
             throw CloudKitSyncError.iCloudUnavailable(status: syncError ?? "unknown")
         }
-        try await container.accept(metadata)
+        _ = try await container.accept(metadata)
         let info = shareInfo(from: metadata)
         logger.info("☁️ Accepted household share")
         return info
