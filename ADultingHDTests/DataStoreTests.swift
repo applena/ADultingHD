@@ -434,30 +434,56 @@ final class DataStoreTests: XCTestCase {
         XCTAssertNotEqual(dataStore.currentCelebration?.id, first.id)
     }
 
-    func testDoubleTapCompletesOnce() async throws {
+    func testDoubleTapCompletesOnceEvenWithMatchingTaskInAnotherHousehold() async throws {
         let dataStore = DataStore.isolated()
         let task = makeTask(frequency: .daily)
         dataStore.tasks = [task]
+        let otherHome = TestFixtures.completion(
+            taskId: task.id, profileId: dataStore.profile.id, householdId: UUID()
+        )
+        dataStore.completions = [otherHome]
 
         async let first: Void = dataStore.completeTask(task)
         async let second: Void = dataStore.completeTask(task)
         _ = await (first, second)
 
-        XCTAssertEqual(dataStore.completions.filter { $0.taskId == task.id }.count, 1)
+        XCTAssertEqual(dataStore.activeHouseholdCompletions.count, 1)
+        XCTAssertEqual(dataStore.completions.filter { $0.householdId == otherHome.householdId }.map(\.id), [otherHome.id])
     }
 
-    func testDuplicateCompletionWindowIsPerTaskAndPerson() {
+    func testDuplicateCompletionWindowIsPerTaskPersonAndHousehold() {
         let task = makeTask()
         let me = UUID()
+        let home = UUID()
         let now = Date()
-        let mine = TaskCompletion(
-            id: UUID(), taskId: task.id, taskName: task.name, completedAt: now,
-            xpEarned: 10, streakBonus: 0, notes: nil, profileId: me
-        )
-        XCTAssertTrue(DataStore.isDuplicateCompletion(of: task.id, by: me, at: now.addingTimeInterval(1), in: [mine]))
-        XCTAssertFalse(DataStore.isDuplicateCompletion(of: task.id, by: me, at: now.addingTimeInterval(5), in: [mine]))
-        XCTAssertFalse(DataStore.isDuplicateCompletion(of: task.id, by: UUID(), at: now, in: [mine]))
-        XCTAssertFalse(DataStore.isDuplicateCompletion(of: UUID(), by: me, at: now, in: [mine]))
+        let mine = TestFixtures.completion(taskId: task.id, at: now, profileId: me, householdId: home)
+        let legacy = TestFixtures.completion(taskId: task.id, at: now)
+        XCTAssertTrue(DataStore.isDuplicateCompletion(of: task.id, by: me, in: home, at: now.addingTimeInterval(1), among: [mine]))
+        XCTAssertTrue(DataStore.isDuplicateCompletion(of: task.id, by: me, in: home, at: now, among: [legacy]))
+        XCTAssertFalse(DataStore.isDuplicateCompletion(of: task.id, by: me, in: UUID(), at: now, among: [mine]))
+        XCTAssertFalse(DataStore.isDuplicateCompletion(of: task.id, by: me, in: home, at: now.addingTimeInterval(5), among: [mine]))
+        XCTAssertFalse(DataStore.isDuplicateCompletion(of: task.id, by: UUID(), in: home, at: now, among: [mine]))
+        XCTAssertFalse(DataStore.isDuplicateCompletion(of: UUID(), by: me, in: home, at: now, among: [mine]))
+    }
+
+    func testRecentTaskHistoryUsesNewestRecordsFromTheActiveHouseholdAndLegacy() {
+        let dataStore = DataStore.isolated()
+        let task = makeTask()
+        dataStore.tasks = [task]
+        let now = TestFixtures.date(2026, 1, 3)
+        let own = (1...21).map { offset in
+            TestFixtures.completion(
+                taskId: task.id, at: now.addingTimeInterval(-Double(offset)), householdId: dataStore.activeHouseholdId
+            )
+        }
+        let otherHome = TestFixtures.completion(taskId: task.id, at: now.addingTimeInterval(1), householdId: UUID())
+        let otherTask = TestFixtures.completion(at: now, householdId: dataStore.activeHouseholdId)
+        let legacy = TestFixtures.completion(taskId: task.id, at: now)
+        dataStore.completions = Array(own.reversed()) + [otherHome, otherTask, legacy]
+
+        let recent = dataStore.recentCompletions(for: task.id)
+
+        XCTAssertEqual(recent.map(\.id), [legacy.id] + own.prefix(19).map(\.id))
     }
 
     func testUnscheduledTaskDoesNotBlockRecurringConsistencyBonuses() async throws {
@@ -498,21 +524,41 @@ final class DataStoreTests: XCTestCase {
         XCTAssertNil(dataStore.tasks.first?.scheduledOverrideDate)
     }
 
-    func testUndoOneTimeCompletionRestoresItsDueDate() async throws {
-        let dataStore = DataStore.isolated()
+    func testUndoOneTimeCompletionUsesLegacyHistoryAndIgnoresAnotherHouseholdsNewerCompletion() async throws {
+        let store = TaskStore()
+        let dataStore = DataStore.isolated(store: store)
+        await dataStore.createHousehold(name: "Other Home")
+        let otherHomeID = dataStore.activeHouseholdId
+        await dataStore.createHousehold(name: "Active Home")
         var task = try XCTUnwrap(makeOnboardingCustomTask(named: "Call the landlord"))
-        let dueDate = Calendar.current.startOfDay(for: Date())
+        let calendar = Calendar.current
+        let dueDate = calendar.startOfDay(for: Date())
+        let yesterday = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: dueDate))
+        let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: dueDate))
         task.scheduledOverrideDate = dueDate
         dataStore.tasks = [task]
 
         await dataStore.completeTask(task)
         let completion = try XCTUnwrap(dataStore.completions.first)
         XCTAssertEqual(completion.oneTimeDueDate, dueDate)
+        let legacy = TestFixtures.completion(taskId: task.id, at: yesterday)
+        let laterToday = completion.completedAt.addingTimeInterval(tomorrow.timeIntervalSince(completion.completedAt) / 2)
+        let otherHome = TestFixtures.completion(
+            taskId: task.id, at: laterToday,
+            profileId: dataStore.profile.id, householdId: otherHomeID
+        )
+        dataStore.completions = [otherHome, completion, legacy]
 
         await dataStore.uncompleteTask(completion)
 
+        XCTAssertEqual(dataStore.tasks.first?.lastCompleted, legacy.completedAt)
         XCTAssertEqual(dataStore.tasks.first?.scheduledOverrideDate, dueDate)
         XCTAssertTrue(dataStore.tasks.first?.isDue(on: Date()) == true)
+        XCTAssertEqual(dataStore.completions.map(\.id), [otherHome.id, legacy.id])
+        XCTAssertEqual(dataStore.profile.currentStreak, 2, "The other home's completion still counts toward the profile streak")
+        let persisted = await store.loadCompletions(mirrors: [dataStore.activeHouseholdId: .all, otherHomeID: .all])
+        XCTAssertEqual(Set(persisted.map(\.id)), [otherHome.id, legacy.id])
+        XCTAssertEqual(persisted.first { $0.id == otherHome.id }?.householdId, otherHomeID)
     }
 
     func testUndoRecurringCompletionPreservesOneTimeDateAddedLater() async throws {
