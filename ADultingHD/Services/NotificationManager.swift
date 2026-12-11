@@ -40,6 +40,7 @@ final class NotificationManager {
     @ObservationIgnored private var taskReminderSync: Task<Void, Never>?
 
     static func initialTaskDueAlertsEnabled(defaults: UserDefaults = .standard) -> Bool {
+        guard !LaunchArgument.usesFixture else { return false }
         if let stored = defaults.object(forKey: PrefKey.taskDueAlertsEnabled) as? Bool { return stored }
         let isExistingInstall = defaults.bool(forKey: PrefKey.hasCompletedOnboarding)
         defaults.set(isExistingInstall, forKey: PrefKey.taskDueAlertsEnabled)

@@ -31,15 +31,23 @@ enum PrefKey {
     }
 }
 
-#if DEBUG
-/// Debug-only launch arguments used by UI tests and screenshots.
 enum LaunchArgument {
-    /// Load the in-memory demo household instead of saved data.
-    static var demo: Bool { ProcessInfo.processInfo.arguments.contains("-demo") }
-    /// Start onboarding from a fresh install's state.
-    static var onboarding: Bool { ProcessInfo.processInfo.arguments.contains("-onboarding") }
+    #if DEBUG
+    static let fixture = DebugAppFixture(arguments: ProcessInfo.processInfo.arguments)
+
+    /// Load a synthetic workspace for any debug fixture.
+    static var demo: Bool { fixture.isEnabled }
+    static var onboarding: Bool { fixture.startsOnboarding }
+    #endif
+
+    static var usesFixture: Bool {
+        #if DEBUG
+        fixture.isEnabled
+        #else
+        false
+        #endif
+    }
 }
-#endif
 
 extension ProcessInfo {
     /// The app is hosting XCTest. Production code uses this only to keep

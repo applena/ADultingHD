@@ -15,7 +15,7 @@ final class StoreManager {
 
     /// Starts from the last entitlement check so a Pro user's first frame is
     /// right even offline; `refreshEntitlement()` corrects it either way.
-    private(set) var isPro = UserDefaults.standard.bool(forKey: PrefKey.lastKnownPro)
+    private(set) var isPro: Bool
     private(set) var proProduct: Product?
     private enum ProductLoad { case notStarted, loading, finished }
     private var productLoad = ProductLoad.notStarted
@@ -56,12 +56,14 @@ final class StoreManager {
     var productsUnavailable: Bool { proProduct == nil && productLoad == .finished }
 
     private var transactionListener: Task<Void, Never>?
+    private let isDemoMode = LaunchArgument.usesFixture
 
     init() {
-        transactionListener = listenForTransactions()
+        isPro = isDemoMode || UserDefaults.standard.bool(forKey: PrefKey.lastKnownPro)
+        if !isDemoMode {
+            transactionListener = listenForTransactions()
+        }
     }
-
-    private var isDemoMode = false
 
     /// Every Pro gate asks this, and the paywall lists the same cases, so
     /// the two can't drift apart.
@@ -70,13 +72,6 @@ final class StoreManager {
     func canCreateCustomTask(existingCount: Int) -> Bool {
         unlocks(.customTasks) || existingCount < Self.freeCustomTaskLimit
     }
-
-    #if DEBUG
-    func enableDemoMode() {
-        isPro = true
-        isDemoMode = true
-    }
-    #endif
 
     func loadProducts() async {
         productLoad = .loading

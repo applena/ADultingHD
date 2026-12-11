@@ -115,17 +115,26 @@ final class CloudKitSync {
     /// Test substitutes for the private and shared databases' record I/O.
     private let recordDatabases: (owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase)?
     private let zoneCache: CloudKitZoneCache
+    private let usesSystemCloudKit: Bool
 
-    private init() {
+    private init(usesSystemCloudKit: Bool = true) {
+        self.usesSystemCloudKit = usesSystemCloudKit
         recordDatabases = nil
-        zoneCache = CloudKitZoneCache(directory: CloudKitZoneCache.defaultDirectory)
+        zoneCache = CloudKitZoneCache(directory: usesSystemCloudKit ? CloudKitZoneCache.defaultDirectory : nil)
     }
+
+    #if DEBUG
+    static func makeOfflineFixture() -> CloudKitSync {
+        CloudKitSync(usesSystemCloudKit: false)
+    }
+    #endif
 
     /// A sync client whose record I/O goes to `owned` (households this user
     /// owns) and `joined` (households shared with them), marked available.
     /// Sharing, subscriptions, and `setup()` still use the real container.
     /// The zone cache stays in memory unless `zoneCacheDirectory` is given.
     init(owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase, zoneCacheDirectory: URL? = nil) {
+        usesSystemCloudKit = true
         recordDatabases = (owned, joined)
         zoneCache = CloudKitZoneCache(directory: zoneCacheDirectory)
         isAvailable = true
@@ -134,6 +143,10 @@ final class CloudKitSync {
     // MARK: - Setup
 
     func setup() async {
+        guard usesSystemCloudKit else {
+            syncError = "Household sharing is unavailable in this preview."
+            return
+        }
         guard Self.runtimeSupportsCloudKit else {
             isAvailable = false
             syncError = "This installation is not signed for household sharing."
