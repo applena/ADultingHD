@@ -168,6 +168,39 @@ final class HouseholdInvitationTests: XCTestCase {
         XCTAssertEqual(reopened.listHouseholds().count, 2)
     }
 
+    func testPendingIndexDefersAcceptanceUntilSyncedHomesLoad() async throws {
+        let root = try temporaryDirectory()
+        let local = root.appendingPathComponent("local")
+        let cloud = root.appendingPathComponent("cloud")
+        let storage = TaskStore(directory: local, cloudDirectory: cloud)
+        await storage.saveBootstrapHouseholdIndex(TestFixtures.householdIndex(named: "Bootstrap"))
+        let boundary = CloudBoundary()
+        let data = DataStore.isolated(store: storage, invitationClient: boundary.client)
+        await data.load()
+        let invitation = info()
+        data.stageHouseholdInvitation(info: invitation) { try boundary.accept(invitation) }
+        let id = try XCTUnwrap(data.pendingHouseholdInvitation?.id)
+        do {
+            try await data.acceptPendingHouseholdInvitation(id: id)
+            XCTFail("Joining before reconciliation could lose the accepted home")
+        } catch let error as IncomingHouseholdShareError {
+            guard case .awaitingHouseholdIndex = error else { throw error }
+            XCTAssertEqual(householdShareDiagnostic(for: error, context: .join).message, error.localizedDescription)
+        }
+        XCTAssertEqual(boundary.acceptCount, 0)
+        XCTAssertEqual(data.pendingHouseholdInvitation?.id, id)
+
+        let synced = TestFixtures.householdIndex(named: "Restored")
+        await TaskStore(directory: cloud).saveHouseholdIndex(synced)
+        await data.load()
+        try await data.acceptPendingHouseholdInvitation(id: id)
+        XCTAssertEqual(boundary.acceptCount, 1)
+        XCTAssertNil(data.pendingHouseholdInvitation)
+        let reopened = await TaskStore(directory: local, cloudDirectory: cloud).loadHouseholdIndex()
+        XCTAssertEqual(reopened?.households.map(\.id), [synced.activeHouseholdId, data.activeHouseholdId])
+        XCTAssertEqual(reopened?.activeHousehold?.name, invitation.title)
+    }
+
     func testFailedAcceptanceKeepsOriginalHomeAndAllowsRetry() async throws {
         let f = try await fixture()
         let sourceTask = task("Water plants")

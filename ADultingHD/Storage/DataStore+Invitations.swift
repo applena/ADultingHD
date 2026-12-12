@@ -272,6 +272,7 @@ extension DataStore {
         // Serialize from source selection through commit, including network
         // suspension. A concurrent switch/edit cannot redirect a merge.
         try await householdWorkspaceStore.withSerializedAccess {
+            try await store.requireReconciledIndexForInvitation()
             let currentJoined = householdForShare(info)
             if let existingHouseholdID, currentJoined?.id != existingHouseholdID {
                 throw IncomingHouseholdShareError.mergeDestinationUnavailable

@@ -280,11 +280,16 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
 
 ### iCloud Documents recovery
 
-On first launch, `TaskStore` keeps a new household index local while
-`.cloud-reconciliation-pending` exists and iCloud is configured. The profile
-and global completion history also stay local. A downloaded remote index
-takes precedence over the bootstrap. If the first metadata scan finds no
-remote index or placeholder, the app can mirror the local files.
+On a clean install, the app skips legacy migration and waits up to eight
+seconds for an undownloaded index. With iCloud configured, a new bootstrap
+or a migration from real flat files sets `.cloud-reconciliation-pending`
+before writing defaults. Until reconciliation, saves of the index, profile
+and global history stay local across relaunches. Joining a household pauses
+before share acceptance so the user can retry after reconciliation.
+
+A valid downloaded index wins even if older. After the initial metadata
+scan, the store can mirror the local files if it finds no remote index or
+placeholder.
 
 When iCloud Drive stalls, `CloudPathProbe` limits the first folder probe
 to two seconds. The app uses local copies until the folder responds, then
@@ -293,6 +298,46 @@ before overwriting them. `ICloudMonitor` debounces changes and defers reloads
 past recent local writes so a simultaneous remote edit still gets picked up.
 See [StorageRecoveryTests](../ADultingHDTests/StorageRecoveryTests.swift)
 and [CloudPathProbeTests](../ADultingHDTests/CloudPathProbeTests.swift).
+
+#### Signed fresh-install check ([#99](https://github.com/applena/ADultingHD/issues/99))
+
+Use two physical devices with the same disposable Apple ID, iCloud Drive
+enabled and the same signed, debuggable build with CloudDocuments. This
+tests same-account files independently of CKShare. Never use personal
+data or the app's reset command, which also deletes synced data.
+
+1. On A, use a Pro test entitlement to create two unshared homes with
+   distinct tasks, completions and stock. Wait for upload. Save an offline
+   copy and record household IDs, active ID, profile ID, XP and per-home
+   counts. Compare local and iCloud `Documents/ADultingHD/households.json`
+   before launching B.
+2. Use a clean install on B with no local files or migration preferences.
+   Throttle B's network to keep the index pending beyond the eight-second
+   wait. Use auto-continuing Xcode breakpoints to log the first
+   `loadHouseholdIndex()` result during migration, download status or
+   `.households.json.icloud`, marker state and each `mirrorToCloud`
+   destination. Capture the initial gather and any download requests in
+   Console. Avoid opening pending files.
+3. Quit and relaunch B while the index is pending, without completing
+   setup or editing anything. Restore connectivity, wait for reload and
+   relaunch both apps. Compare both devices with A's baseline before
+   switching homes to inspect each workspace. On each device, break in
+   `TaskStore.loadValid` when `cloud` points to the downloaded index.
+   Inspect `NSFileVersion.unresolvedConflictVersionsOfItem(at: cloud!)`
+   and preserve any versions for diagnosis.
+4. As a control, use a separate empty test account. Time first launch
+   to usable setup and check whether **Start fresh** is available.
+   The current loading screen shows a spinner with no escape option.
+
+Record a redacted timeline in #99 with build, OS versions, network
+conditions, first read, writes, before/after index contents, conflict
+counts, control timing and verdict. Hold release for premature default
+writes, missing or replaced data, unresolved conflicts, or a control
+that stalls beyond a few seconds or lacks the escape option. A pass
+requires observed delayed delivery and intact data on both devices.
+If the index was already downloaded or evidence is missing, record
+**inconclusive** and repeat. Temporary-directory tests cannot establish
+iCloud delivery order or version conflicts.
 
 ### Legacy task fields
 
