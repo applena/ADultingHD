@@ -91,6 +91,114 @@ final class StorageRecoveryTests: XCTestCase {
         XCTAssertEqual(macAfterRemoval?.activeHouseholdId, cabin.id)
     }
 
+    private func freshPreferences() throws -> UserDefaults {
+        let suite = UUID().uuidString
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        return try XCTUnwrap(UserDefaults(suiteName: suite))
+    }
+
+    @MainActor
+    func testLegacyMigrationWaitsForAnEmptyCloudScanBeforeMirroringDefaults() async throws {
+        let root = try temporaryDirectory()
+        let local = root.appendingPathComponent("local")
+        let cloud = root.appendingPathComponent("cloud")
+        let legacy = makeTask()
+        try write(encode([legacy]), at: local.appendingPathComponent("tasks.json"), modified: older)
+        let files = TaskStore(directory: local, cloudDirectory: cloud)
+        let app = DataStore(store: files, defaults: try freshPreferences(), widgetDefaults: nil)
+        await app.load()
+
+        XCTAssertEqual(app.tasks.map(\.id), [legacy.id])
+        XCTAssertEqual(app.activeHousehold.zoneName, ZoneName.household)
+        for name in ["households.json", "profile.json"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: cloud.appendingPathComponent(name).path))
+        }
+        await files.finishCloudReconciliationIfRemoteEmpty()
+        try await files.requireReconciledIndexForInvitation()
+        for name in ["households.json", "profile.json"] {
+            XCTAssertEqual(try Data(contentsOf: cloud.appendingPathComponent(name)),
+                           try Data(contentsOf: local.appendingPathComponent(name)))
+        }
+    }
+
+    @MainActor
+    func testPendingBootstrapSurvivesRelaunchAndYieldsToPopulatedHomes() async throws {
+        let root = try temporaryDirectory()
+        let local = root.appendingPathComponent("local")
+        let cloud = root.appendingPathComponent("cloud")
+        let placeholder = cloud.appendingPathComponent(".households.json.icloud")
+        let indexURL = cloud.appendingPathComponent("households.json")
+        try write(Data(), at: placeholder, modified: older)
+
+        let defaults = try freshPreferences()
+        func launch() async -> DataStore {
+            let files = TaskStore(directory: local, cloudDirectory: cloud)
+            let app = DataStore(store: files, defaults: defaults, widgetDefaults: nil)
+            await app.load()
+            return app
+        }
+
+        // Run migration with genuinely empty preferences, then recreate both
+        // stores while the placeholder is still the only visible cloud file.
+        let first = await launch()
+        XCTAssertTrue(first.activeHousehold.isOnboardingBootstrap)
+        XCTAssertEqual(first.activeHousehold.members.map(\.id), [first.profile.id])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cloud.path), [placeholder.lastPathComponent])
+        let pending = await launch()
+        XCTAssertEqual(pending.activeHouseholdId, first.activeHouseholdId)
+        await pending.store.finishCloudReconciliationIfRemoteEmpty()
+        let saved = await pending.store.saveCompletions([], mirrors: [:])
+        XCTAssertTrue(saved)
+        let waiting = await pending.store.isAwaitingCloudReconciliation
+        XCTAssertTrue(waiting)
+        do {
+            try await pending.store.saveHouseholdIndexReliably(TestFixtures.householdIndex(named: "Joined"))
+            XCTFail("A provisional index must not commit an invitation")
+        } catch IncomingHouseholdShareError.awaitingHouseholdIndex { }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cloud.path), [placeholder.lastPathComponent])
+
+        // A second device's older index and files finally download.
+        var player = UserProfile()
+        player.name = "Alex"
+        player.totalXP = 900
+        let home = Household.newLocal(name: "Maple House", members: [player])
+        let cabin = Household.newLocal(name: "Cabin", members: [player])
+        let remote = HouseholdIndex(households: [home, cabin], activeHouseholdId: cabin.id,
+                                    schemaVersion: HouseholdIndex.currentSchemaVersion)
+        let indexBytes = try encode(remote)
+        let homeTask = makeTask(name: "Wash towels")
+        let cabinTask = makeTask()
+        let done = TestFixtures.completion(taskId: cabinTask.id, taskName: cabinTask.name, at: older,
+                                           profileId: player.id, householdId: cabin.id)
+        let files = TaskStore(directory: cloud)
+        await files.saveTasks([homeTask], for: home.id, mirror: .all)
+        await files.saveTasks([cabinTask], for: cabin.id, mirror: .all)
+        await files.saveSupplyStock(["Storage boxes": .low], for: cabin.id)
+        try write(encode(player), at: cloud.appendingPathComponent("profile.json"), modified: older)
+        try write(encode([done]), at: cloud.appendingPathComponent("completions.json"), modified: older)
+        try write(indexBytes, at: indexURL, modified: older)
+        try FileManager.default.removeItem(at: placeholder)
+
+        // A save can race ahead of the reload that discovers the download.
+        await pending.store.saveHouseholdIndex(pending.householdIndex)
+        XCTAssertEqual(try Data(contentsOf: indexURL), indexBytes)
+
+        let recovered = await launch()
+        XCTAssertEqual(recovered.householdIndex.households.map(\.id), [home.id, cabin.id])
+        XCTAssertEqual(recovered.activeHouseholdId, cabin.id)
+        XCTAssertEqual(recovered.tasks.map(\.id), [cabinTask.id])
+        XCTAssertEqual(recovered.supplyStock, ["Storage boxes": .low])
+        XCTAssertEqual(recovered.profile.id, player.id)
+        XCTAssertEqual(recovered.profile.totalXP, 900)
+        XCTAssertEqual(recovered.completions.map(\.id), [done.id])
+        XCTAssertEqual(try Data(contentsOf: indexURL), indexBytes)
+        let reopened = TaskStore(directory: local, cloudDirectory: cloud)
+        let stillWaiting = await reopened.isAwaitingCloudReconciliation
+        XCTAssertFalse(stillWaiting)
+        let otherTasks = await reopened.loadTasks(for: home.id, mirror: .all)
+        XCTAssertEqual(otherTasks.map(\.id), [homeTask.id])
+    }
+
     func testUndownloadedCloudIndexIsDetectedAndBootstrapIsNotMirrored() async throws {
         let root = try temporaryDirectory()
         let local = root.appendingPathComponent("local")

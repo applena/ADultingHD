@@ -15,6 +15,7 @@ enum IncomingHouseholdShareError: LocalizedError {
     case mergeSourceUnavailable
     case mergeDestinationUnavailable
     case invitationBusy
+    case awaitingHouseholdIndex
 
     var errorDescription: String? {
         switch self {
@@ -28,6 +29,8 @@ enum IncomingHouseholdShareError: LocalizedError {
             "That shared home is no longer available. Choose a household you have joined."
         case .invitationBusy:
             "This invitation is already being processed."
+        case .awaitingHouseholdIndex:
+            "iCloud is still checking for your households. Try joining again when your households finish loading."
         }
     }
 }
@@ -410,7 +413,9 @@ final class DataStore {
             if await store.cloudMayHoldUndownloadedIndex(), let synced = await waitForSyncedHouseholdIndex() {
                 loadedIndex = synced
             } else {
-                loadedIndex = makeFreshDefaultIndex()
+                // The profile loaded below may already exist in iCloud.
+                // Don't add the in-memory placeholder as a second member.
+                loadedIndex = makeFreshDefaultIndex(members: [])
                 await store.saveBootstrapHouseholdIndex(loadedIndex)
             }
         } else {
@@ -501,8 +506,8 @@ final class DataStore {
         }
     }
 
-    private func makeFreshDefaultIndex() -> HouseholdIndex {
-        let household = Household.newLocal(name: Household.defaultName, members: [profile], isOnboardingBootstrap: true)
+    private func makeFreshDefaultIndex(members: [UserProfile]) -> HouseholdIndex {
+        let household = Household.newLocal(name: Household.defaultName, members: members, isOnboardingBootstrap: true)
         return HouseholdIndex(
             households: [household],
             activeHouseholdId: household.id,
@@ -533,7 +538,17 @@ final class DataStore {
 
         let legacyTasks = await store.loadTasksLegacy()
         let legacyStock = await store.loadSupplyStockLegacy()
-        let legacyMembers = await store.loadLegacyHouseholdProfiles() ?? []
+        let legacyMembers = await store.loadLegacyHouseholdProfiles()
+        // A new install has no flat layout to migrate. Let the normal load
+        // wait for the synced index before it creates any default files.
+        guard legacyTasks != nil || legacyStock != nil || legacyMembers != nil else {
+            defaults.set(true, forKey: flagKey)
+            return
+        }
+
+        // Old flat files can coexist with an undownloaded index from
+        // another device. Even loadProfile() may write a default profile.
+        await store.beginCloudReconciliation()
 
         // Determine a stable default household id. Reuse one we persisted
         // earlier if present, otherwise mint a new one and store it so any
@@ -547,7 +562,7 @@ final class DataStore {
         // Load current profile so the device user is always in the household's
         // member list even if legacy household.json didn't include them.
         let currentProfile = await store.loadProfile()
-        var members = legacyMembers
+        var members = legacyMembers ?? []
         if !members.contains(where: { $0.id == currentProfile.id }) {
             members.append(currentProfile)
         }
@@ -765,7 +780,7 @@ final class DataStore {
         profile = UserProfile()
         completions = []
         supplyStock = [:]
-        householdIndex = makeFreshDefaultIndex()
+        householdIndex = makeFreshDefaultIndex(members: [profile])
         await saveCurrentWorkspaceWhileSerialized()
     }
 }

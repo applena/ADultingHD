@@ -69,6 +69,9 @@ enum HouseholdErrorContext {
 /// code derived from the diagnostic text.
 func householdShareDiagnostic(for error: Error, context: HouseholdErrorContext = .invite) -> HouseholdShareDiagnostic {
     let details = error.localizedDescription
+    if case .awaitingHouseholdIndex? = error as? IncomingHouseholdShareError {
+        return HouseholdShareDiagnostic(message: details, code: "INV-INDEX-PENDING", technicalDetails: details)
+    }
     let syncError = error as? CloudKitSyncError
     let cloudKitError = (error as? CKError) ?? syncError?.underlyingCKError
 

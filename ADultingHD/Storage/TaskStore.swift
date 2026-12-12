@@ -306,6 +306,11 @@ actor TaskStore {
     /// only once iCloud is known to hold no index of its own
     /// (`finishCloudReconciliationIfRemoteEmpty`).
     func saveBootstrapHouseholdIndex(_ index: HouseholdIndex) {
+        beginCloudReconciliation()
+        saveHouseholdIndex(index)
+    }
+
+    func beginCloudReconciliation() {
         // A stalled iCloud Drive may still hold the user's index, so the
         // bootstrap waits to reconcile whenever iCloud is set up at all.
         if configuredICloudURL != nil {
@@ -313,7 +318,6 @@ actor TaskStore {
             fileManager.createFile(atPath: reconciliationMarkerURL.path, contents: Data())
             reconciliationMarkerExists = true
         }
-        saveHouseholdIndex(index)
     }
 
     /// Called once iCloud has reported what it holds. With no remote index,
@@ -783,9 +787,18 @@ actor TaskStore {
         dualWrite(data, local: householdIndexURL, filename: Self.indexFilename)
     }
 
+    /// A pending index can be replaced wholesale by the downloaded one.
+    /// Check before accepting an invitation and again at the commit boundary.
+    func requireReconciledIndexForInvitation() throws {
+        if isAwaitingCloudReconciliation {
+            throw IncomingHouseholdShareError.awaitingHouseholdIndex
+        }
+    }
+
     /// Invitation registration must persist its index before publishing a new
     /// active home; otherwise a relaunch can lose an apparently successful join.
     func saveHouseholdIndexReliably(_ index: HouseholdIndex) throws {
+        try requireReconciledIndexForInvitation()
         let data = try encoder.encode(index)
         let changed = try writeLocal(data, to: householdIndexURL)
         saveDeviceState(activeHouseholdId: index.activeHouseholdId)
