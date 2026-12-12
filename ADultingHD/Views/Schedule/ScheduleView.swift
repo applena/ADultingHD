@@ -191,9 +191,10 @@ struct ScheduleView: View {
         todayTasks: [HouseholdTask],
         todayByRoom: [(String, [HouseholdTask])]
     ) -> some View {
-        let completedCount = dataStore.todayCompletions.count
-        let totalCount = todayTasks.count + completedCount
-        let progress = totalCount == 0 ? 0.0 : min(Double(completedCount) / Double(totalCount), 1.0)
+        let progress = TodayProgress(
+            completedCount: dataStore.todayCompletions.count,
+            outstandingCount: todayTasks.count
+        )
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
@@ -201,7 +202,7 @@ struct ScheduleView: View {
                     Circle()
                         .stroke(Color.secondary.opacity(0.15), lineWidth: 4)
                     Circle()
-                        .trim(from: 0, to: progress)
+                        .trim(from: 0, to: progress.fractionComplete)
                         .stroke(Theme.successGreen, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }

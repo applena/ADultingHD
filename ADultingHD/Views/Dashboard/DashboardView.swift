@@ -175,8 +175,10 @@ struct DashboardView: View {
     }
 
     private var progressCard: some View {
-        let done = dataStore.todayCompletions.count
-        let total = dataStore.dueTasks.count + done
+        let progress = TodayProgress(
+            completedCount: dataStore.todayCompletions.count,
+            outstandingCount: dataStore.dueTasks.count
+        )
         return HStack(spacing: 14) {
             ZStack {
                 Circle().fill(Theme.hearthGold.opacity(0.18))
@@ -186,11 +188,11 @@ struct DashboardView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 Text("Today’s progress").font(.headline)
-                ProgressView(value: Double(done), total: Double(max(total, 1)))
+                ProgressView(value: progress.fractionComplete)
                     .tint(Theme.hearthGold)
             }
             Spacer()
-            Text("\(done) / \(total)")
+            Text("\(progress.completedCount) / \(progress.totalCount)")
                 .font(.subheadline.weight(.bold))
         }
         .padding(14)
