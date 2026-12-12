@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-26
+    runs-on: xcode-27
     name: Unit tests (${{ matrix.platform }})
     timeout-minutes: 45
     strategy:
@@ -47,7 +47,7 @@ jobs:
       - name: Setup Xcode
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
-          xcode-version: "26.3"
+          xcode-version: "27.2"
 
       - name: Install pinned XcodeGen
         uses: ./.github/actions/setup-xcodegen
@@ -132,7 +132,7 @@ jobs:
             | xcbeautify
 
   testflight:
-    runs-on: macos-26
+    runs-on: xcode-27
     name: Deploy iOS and macOS to TestFlight
     needs: test
     # Pushes to main upload. A manual run on any other branch is export-only
@@ -174,7 +174,7 @@ jobs:
         if: steps.current_head.outputs.deploy == 'true'
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
-          xcode-version: "26.3"
+          xcode-version: "27.2"
 
       - name: Install pinned XcodeGen
         if: steps.current_head.outputs.deploy == 'true'
