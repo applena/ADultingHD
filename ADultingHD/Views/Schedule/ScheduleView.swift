@@ -329,14 +329,7 @@ struct ScheduleView: View {
 
             Spacer()
 
-            if let room = task.room {
-                Text(room)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Text("\(task.estimatedMinutes)m")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
+            TaskRoomAndDuration(task: task)
         }
         .padding(.vertical, 3)
         .contextMenu {
@@ -395,13 +388,7 @@ struct ScheduleView: View {
                 // weekly/monthly-ish tasks with a specific scheduled day are
                 // worth the drag-to-reschedule affordance (issue #25).
                 let isReschedulable = task.frequency != .daily
-                let row = HStack(spacing: 8) {
-                    Image(systemName: Theme.roomIcon(task.room))
-                        .foregroundStyle(Theme.roomColor(task.room))
-                        .frame(width: 20)
-                    Text(task.name)
-                        .font(.subheadline)
-                    Spacer()
+                let row = CompactTaskRow(task: task) {
                     if status.isOverdue {
                         OverdueLabel(days: status.daysOverdue)
                     } else {
