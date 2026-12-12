@@ -281,8 +281,11 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
 ### iCloud Documents recovery
 
 On a clean install, the app skips legacy migration and waits up to eight
-seconds for an undownloaded index. With iCloud configured, a new bootstrap
-or a migration from real flat files sets `.cloud-reconciliation-pending`
+seconds for an undownloaded index. The loading screen says **Looking for
+your data in iCloud…** and offers **Start fresh (local only)** to enter
+setup sooner. iCloud recovery continues, and the app switches to the
+existing household when its index arrives. With iCloud configured, a new
+bootstrap or a migration from real flat files sets `.cloud-reconciliation-pending`
 before writing defaults. Until reconciliation, saves of the index, profile
 and global history stay local across relaunches. Joining a household pauses
 before share acceptance so the user can retry after reconciliation.
@@ -313,7 +316,10 @@ data or the app's reset command, which also deletes synced data.
    before launching B.
 2. Use a clean install on B with no local files or migration preferences.
    Throttle B's network to keep the index pending beyond the eight-second
-   wait. Use auto-continuing Xcode breakpoints to log the first
+   wait. Check that B shows **Looking for your data in iCloud…**, explains
+   that the app will switch to an existing household, and offers **Start
+   fresh (local only)**. Tap it and confirm setup opens while the index is
+   still pending. Use auto-continuing Xcode breakpoints to log the first
    `loadHouseholdIndex()` result during migration, download status or
    `.households.json.icloud`, marker state and each `mirrorToCloud`
    destination. Capture the initial gather and any download requests in
@@ -325,15 +331,20 @@ data or the app's reset command, which also deletes synced data.
    `TaskStore.loadValid` when `cloud` points to the downloaded index.
    Inspect `NSFileVersion.unresolvedConflictVersionsOfItem(at: cloud!)`
    and preserve any versions for diagnosis.
-4. As a control, use a separate empty test account. Time first launch
-   to usable setup and check whether **Start fresh** is available.
-   The current loading screen shows a spinner with no escape option.
+4. Repeat with a clean install on B, leaving the wait screen alone.
+   Cover both automatic paths by letting the index arrive during the wait
+   and by keeping it pending through the timeout. In the first case,
+   verify automatic adoption. In the second, verify that setup opens and
+   the later download still restores the existing homes.
+5. As a control, use a separate empty test account. Time first launch
+   to usable setup and verify it proceeds without the iCloud wait screen
+   when there is no pending index.
 
 Record a redacted timeline in #99 with build, OS versions, network
 conditions, first read, writes, before/after index contents, conflict
 counts, control timing and verdict. Hold release for premature default
-writes, missing or replaced data, unresolved conflicts, or a control
-that stalls beyond a few seconds or lacks the escape option. A pass
+writes, missing or replaced data, unresolved conflicts, a pending wait
+without the escape option, or a control that stalls beyond a few seconds. A pass
 requires observed delayed delivery and intact data on both devices.
 If the index was already downloaded or evidence is missing, record
 **inconclusive** and repeat. Temporary-directory tests cannot establish

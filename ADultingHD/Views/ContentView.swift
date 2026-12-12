@@ -11,10 +11,24 @@ struct ContentView: View {
                 VStack(spacing: 12) {
                     ProgressView()
                         .scaleEffect(1.5)
-                    Text("Loading your adventure...")
+                    let status: LocalizedStringKey = dataStore.isWaitingForICloudIndex
+                        ? "Looking for your data in iCloud…"
+                        : "Loading your adventure..."
+                    Text(status)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+
+                    if dataStore.isWaitingForICloudIndex {
+                        Text("If iCloud finds an existing household, the app will switch to it.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button("Start fresh (local only)", action: dataStore.startFreshLocally)
+                            .buttonStyle(.bordered)
+                    }
                 }
+                .frame(maxWidth: 320)
+                .padding(.horizontal)
             } else if let diagnostic = dataStore.invitationLinkError {
                 ContentUnavailableView {
                     Label("Couldn't open invite", systemImage: "envelope.badge")
