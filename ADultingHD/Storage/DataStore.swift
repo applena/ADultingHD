@@ -43,6 +43,7 @@ final class DataStore {
     var completions: [TaskCompletion] = []
     var supplyStock: [String: SupplyStock] = [:]
     var isLoaded = false
+    private(set) var isWaitingForICloudIndex = false
 
     /// Multi-household index. After `load()` always contains at least one
     /// household with a valid `activeHouseholdId`. Mutated only via household
@@ -148,6 +149,7 @@ final class DataStore {
     /// Where the widget's summary is written; nil skips it.
     private let widgetDefaults: UserDefaults?
     private let reloadWidgetTimelines: @MainActor () -> Void
+    private let waitForICloudIndexPoll: @MainActor () async throws -> Void
 
     init(
         store: TaskStore = TaskStore(),
@@ -155,7 +157,10 @@ final class DataStore {
         defaults: UserDefaults = .standard,
         widgetDefaults: UserDefaults? = ProcessInfo.processInfo.isRunningUnitTests ? nil : SharedDefaults.appGroup,
         reloadWidgetTimelines: @escaping @MainActor () -> Void = { WidgetCenter.shared.reloadAllTimelines() },
-        ckSync: CloudKitSync = .shared
+        ckSync: CloudKitSync = .shared,
+        waitForICloudIndexPoll: @escaping @MainActor () async throws -> Void = {
+            try await Task.sleep(for: .milliseconds(400))
+        }
     ) {
         self.store = store
         self.ckSync = ckSync
@@ -163,6 +168,7 @@ final class DataStore {
         self.defaults = defaults
         self.widgetDefaults = widgetDefaults
         self.reloadWidgetTimelines = reloadWidgetTimelines
+        self.waitForICloudIndexPoll = waitForICloudIndexPoll
         householdWorkspaceStore = HouseholdWorkspaceStore(store: store)
         cloudSync = HouseholdSyncCoordinator(ckSync: ckSync, store: store)
         reloads.rerun = { [weak self] kind in
@@ -654,18 +660,30 @@ final class DataStore {
         )
     }
 
-    /// Start listening for remote iCloud and CloudKit changes. Safe to call once.
-    /// Polls for a downloading household index for up to `timeout`.
-    private func waitForSyncedHouseholdIndex(timeout: Duration = .seconds(8)) async -> HouseholdIndex? {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(400))
+    /// Ends the startup wait. Startup still uses the reconciled index if it
+    /// arrives, or the normal local bootstrap path if it is still missing.
+    func startFreshLocally() {
+        isWaitingForICloudIndex = false
+    }
+
+    private func waitForSyncedHouseholdIndex() async -> HouseholdIndex? {
+        isWaitingForICloudIndex = true
+        defer { isWaitingForICloudIndex = false }
+        let deadline = ContinuousClock.now + .seconds(8)
+        while isWaitingForICloudIndex && ContinuousClock.now < deadline {
+            do {
+                try await waitForICloudIndexPoll()
+            } catch {
+                break
+            }
+            // Check once more even if Start fresh was tapped during the wait.
             if let index = await store.loadHouseholdIndex() { return index }
         }
-        logger.info("☁️ Synced household index did not arrive in time; starting with a local bootstrap")
+        logger.info("☁️ Startup wait ended without a synced household index; starting with a local bootstrap")
         return nil
     }
 
+    /// Start listening for remote iCloud and CloudKit changes. Safe to call once.
     func startSyncObserver() {
         guard syncObserverTokens.isEmpty else { return }
 

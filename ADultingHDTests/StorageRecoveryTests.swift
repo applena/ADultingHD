@@ -122,7 +122,7 @@ final class StorageRecoveryTests: XCTestCase {
     }
 
     @MainActor
-    func testPendingBootstrapSurvivesRelaunchAndYieldsToPopulatedHomes() async throws {
+    func testStartFreshSkipsRemainingWaitAndBootstrapYieldsToPopulatedHomes() async throws {
         let root = try temporaryDirectory()
         let local = root.appendingPathComponent("local")
         let cloud = root.appendingPathComponent("cloud")
@@ -131,9 +131,23 @@ final class StorageRecoveryTests: XCTestCase {
         try write(Data(), at: placeholder, modified: older)
 
         let defaults = try freshPreferences()
+        var polls = 0
         func launch() async -> DataStore {
             let files = TaskStore(directory: local, cloudDirectory: cloud)
-            let app = DataStore(store: files, defaults: defaults, widgetDefaults: nil)
+            weak var loadingApp: DataStore?
+            let app = DataStore(store: files, defaults: defaults, widgetDefaults: nil, waitForICloudIndexPoll: {
+                polls += 1
+                guard polls == 1 else {
+                    XCTFail("Start fresh should stop the startup wait after the current poll")
+                    throw CancellationError()
+                }
+                let loading = try XCTUnwrap(loadingApp)
+                XCTAssertTrue(loading.isWaitingForICloudIndex)
+                XCTAssertFalse(loading.isLoaded)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: local.appendingPathComponent("households.json").path))
+                loading.startFreshLocally()
+            })
+            loadingApp = app
             await app.load()
             return app
         }
@@ -141,10 +155,14 @@ final class StorageRecoveryTests: XCTestCase {
         // Run migration with genuinely empty preferences, then recreate both
         // stores while the placeholder is still the only visible cloud file.
         let first = await launch()
+        XCTAssertEqual(polls, 1)
+        XCTAssertTrue(first.isLoaded)
+        XCTAssertFalse(first.isWaitingForICloudIndex)
         XCTAssertTrue(first.activeHousehold.isOnboardingBootstrap)
         XCTAssertEqual(first.activeHousehold.members.map(\.id), [first.profile.id])
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cloud.path), [placeholder.lastPathComponent])
         let pending = await launch()
+        XCTAssertEqual(polls, 1)
         XCTAssertEqual(pending.activeHouseholdId, first.activeHouseholdId)
         await pending.store.finishCloudReconciliationIfRemoteEmpty()
         let saved = await pending.store.saveCompletions([], mirrors: [:])
@@ -183,20 +201,79 @@ final class StorageRecoveryTests: XCTestCase {
         await pending.store.saveHouseholdIndex(pending.householdIndex)
         XCTAssertEqual(try Data(contentsOf: indexURL), indexBytes)
 
-        let recovered = await launch()
-        XCTAssertEqual(recovered.householdIndex.households.map(\.id), [home.id, cabin.id])
-        XCTAssertEqual(recovered.activeHouseholdId, cabin.id)
-        XCTAssertEqual(recovered.tasks.map(\.id), [cabinTask.id])
-        XCTAssertEqual(recovered.supplyStock, ["Storage boxes": .low])
-        XCTAssertEqual(recovered.profile.id, player.id)
-        XCTAssertEqual(recovered.profile.totalXP, 900)
-        XCTAssertEqual(recovered.completions.map(\.id), [done.id])
+        await pending.load()
+        let relaunched = await launch()
+        for recovered in [pending, relaunched] {
+            XCTAssertEqual(recovered.householdIndex.households.map(\.id), [home.id, cabin.id])
+            XCTAssertEqual(recovered.activeHouseholdId, cabin.id)
+            XCTAssertEqual(recovered.tasks.map(\.id), [cabinTask.id])
+            XCTAssertEqual(recovered.supplyStock, ["Storage boxes": .low])
+            XCTAssertEqual(recovered.profile.id, player.id)
+            XCTAssertEqual(recovered.profile.totalXP, 900)
+            XCTAssertEqual(recovered.completions.map(\.id), [done.id])
+        }
+        XCTAssertEqual(polls, 1)
         XCTAssertEqual(try Data(contentsOf: indexURL), indexBytes)
         let reopened = TaskStore(directory: local, cloudDirectory: cloud)
         let stillWaiting = await reopened.isAwaitingCloudReconciliation
         XCTAssertFalse(stillWaiting)
         let otherTasks = await reopened.loadTasks(for: home.id, mirror: .all)
         XCTAssertEqual(otherTasks.map(\.id), [homeTask.id])
+    }
+
+    @MainActor
+    func testPendingICloudIndexLoadsAutomaticallyWhenDownloadFinishes() async throws {
+        let root = try temporaryDirectory()
+        let local = root.appendingPathComponent("local")
+        let cloud = root.appendingPathComponent("cloud")
+        let placeholder = cloud.appendingPathComponent(".households.json.icloud")
+        let remoteIndexURL = cloud.appendingPathComponent("households.json")
+        let remoteProfileURL = cloud.appendingPathComponent("profile.json")
+        try write(Data(), at: placeholder, modified: older)
+
+        var player = UserProfile()
+        player.name = "Alex"
+        let home = Household.newLocal(name: "Maple House", members: [player])
+        let index = HouseholdIndex(households: [home], activeHouseholdId: home.id,
+                                   schemaVersion: HouseholdIndex.currentSchemaVersion)
+        let indexBytes = try encode(index)
+        let profileBytes = try encode(player)
+        let task = makeTask()
+        let remoteFiles = TaskStore(directory: cloud)
+        weak var loadingApp: DataStore?
+        var polls = 0
+        let app = DataStore(
+            store: TaskStore(directory: local, cloudDirectory: cloud),
+            defaults: try freshPreferences(), widgetDefaults: nil, waitForICloudIndexPoll: { [self] in
+                polls += 1
+                guard polls <= 2 else {
+                    XCTFail("Startup should finish after the downloaded index is available")
+                    throw CancellationError()
+                }
+                let loading = try XCTUnwrap(loadingApp)
+                XCTAssertTrue(loading.isWaitingForICloudIndex)
+                XCTAssertFalse(loading.isLoaded)
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cloud.path), [placeholder.lastPathComponent])
+                guard polls == 2 else { return }
+                await remoteFiles.saveTasks([task], for: home.id, mirror: .all)
+                try write(profileBytes, at: remoteProfileURL, modified: older)
+                try write(indexBytes, at: remoteIndexURL, modified: older)
+                try FileManager.default.removeItem(at: placeholder)
+            }
+        )
+        loadingApp = app
+        await app.load()
+
+        XCTAssertEqual(polls, 2)
+        XCTAssertTrue(app.isLoaded)
+        XCTAssertFalse(app.isWaitingForICloudIndex)
+        XCTAssertEqual(app.activeHouseholdId, home.id)
+        XCTAssertEqual(app.profile.id, player.id)
+        XCTAssertEqual(app.tasks.map(\.id), [task.id])
+        XCTAssertEqual(try Data(contentsOf: remoteIndexURL), indexBytes)
+        XCTAssertEqual(try Data(contentsOf: remoteProfileURL), profileBytes)
+        let waiting = await app.store.isAwaitingCloudReconciliation
+        XCTAssertFalse(waiting)
     }
 
     func testUndownloadedCloudIndexIsDetectedAndBootstrapIsNotMirrored() async throws {

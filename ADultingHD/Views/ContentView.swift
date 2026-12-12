@@ -8,13 +8,14 @@ struct ContentView: View {
     var body: some View {
         Group {
             if !dataStore.isLoaded {
-                VStack(spacing: 12) {
-                    ProgressView()
-                        .scaleEffect(1.5)
-                    Text("Loading your adventure...")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                ViewThatFits(in: .vertical) {
+                    loadingContent
+                    ScrollView {
+                        loadingContent
+                            .frame(maxWidth: .infinity)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let diagnostic = dataStore.invitationLinkError {
                 ContentUnavailableView {
                     Label("Couldn't open invite", systemImage: "envelope.badge")
@@ -31,6 +32,35 @@ struct ContentView: View {
                 regularContent
             }
         }
+    }
+
+    private var loadingContent: some View {
+        let status: LocalizedStringKey = dataStore.isWaitingForICloudIndex
+            ? "Looking for your data in iCloud…"
+            : "Loading your adventure..."
+        return VStack(spacing: 12) {
+            ProgressView()
+                .scaleEffect(1.5)
+            Text(status)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            if dataStore.isWaitingForICloudIndex {
+                Text("If iCloud finds an existing household, the app will switch to it.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button(action: dataStore.startFreshLocally) {
+                    Text("Start fresh (local only)")
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 320)
+        .padding()
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// Replacing this subtree with the invitation page also removes sheets
