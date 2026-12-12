@@ -114,7 +114,13 @@ struct HouseholdInvitationView: View {
         identifier: String,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        SelectableCard(
+            isSelected: selected,
+            accessibilityIdentifier: identifier,
+            accessibilityLabel: title,
+            accessibilityHint: detail,
+            action: action
+        ) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
@@ -130,9 +136,6 @@ struct HouseholdInvitationView: View {
             .card()
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityValue(selected ? "Selected" : "Not selected")
-        .accessibilityIdentifier(identifier)
     }
 
     private var actions: some View {

@@ -100,13 +100,19 @@ struct StarterChorePickerView: View {
         let selected = selectedTaskNames.contains(task.name)
         let color = Theme.roomColor(task.suggestedRoom)
 
-        return Button {
-            if selected {
-                selectedTaskNames.remove(task.name)
-            } else {
-                selectedTaskNames.insert(task.name)
+        return SelectableCard(
+            isSelected: selected,
+            accessibilityIdentifier: "onboarding-starter-chore-\(task.name)",
+            accessibilityLabel: "\(task.name), \(task.suggestedFrequency.displayName), \(task.estimatedMinutes) minutes",
+            accessibilityHint: selected ? "Double tap to leave this chore out" : "Double tap to add this chore",
+            action: {
+                if selected {
+                    selectedTaskNames.remove(task.name)
+                } else {
+                    selectedTaskNames.insert(task.name)
+                }
             }
-        } label: {
+        ) {
             HStack(spacing: 12) {
                 Image(systemName: icon(for: task.suggestedRoom))
                     .font(.title2.weight(.semibold))
@@ -145,12 +151,6 @@ struct StarterChorePickerView: View {
             .shadow(color: selected ? Theme.sky.opacity(0.22) : .clear, radius: 5)
             .contentShape(RoundedRectangle(cornerRadius: Theme.chipCornerRadius))
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("onboarding-starter-chore-\(task.name)")
-        .accessibilityLabel("\(task.name), \(task.suggestedFrequency.displayName), \(task.estimatedMinutes) minutes")
-        .accessibilityValue(selected ? "Selected" : "Not selected")
-        .accessibilityHint(selected ? "Double tap to leave this chore out" : "Double tap to add this chore")
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func icon(for room: String?) -> String {
