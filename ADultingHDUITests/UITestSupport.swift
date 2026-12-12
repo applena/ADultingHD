@@ -1,6 +1,10 @@
 import XCTest
 
 extension XCUIApplication {
+    var homeAddTaskButton: XCUIElement {
+        buttons["dashboard-add-task"]
+    }
+
     /// The first element of any type with accessibility identifier `id`.
     func element(_ id: String) -> XCUIElement {
         descendants(matching: .any).matching(identifier: id).firstMatch

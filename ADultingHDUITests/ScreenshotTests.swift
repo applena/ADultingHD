@@ -14,7 +14,7 @@ final class ScreenshotTests: XCTestCase {
     }
 
     func testTakeAppStoreScreenshots() throws {
-        XCTAssertTrue(app.element("home-root-header").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.homeAddTaskButton.waitForExistence(timeout: 10), "Home should show Add task")
         capture(app, "01_Dashboard")
 
         let screens = [
