@@ -139,12 +139,14 @@ final class HouseholdInvitationUITests: XCTestCase {
     }
 
     private func assertActiveHousehold(_ name: String) {
-        let switcher = app.buttons["household-switcher"]
-        XCTAssertTrue(switcher.waitForExistence(timeout: 8))
-        let nameMatches = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value == %@", name), object: switcher
+        let activeHousehold = NSPredicate(
+            format: "identifier == %@ AND value == %@", "household-switcher", name
         )
-        XCTAssertEqual(XCTWaiter.wait(for: [nameMatches], timeout: 5), .completed)
+        let switcher = app.buttons.matching(activeHousehold).firstMatch
+        XCTAssertTrue(
+            switcher.waitForExistence(timeout: 8),
+            "Home should show \(name) as the active household"
+        )
     }
 
     private func assertOriginalHouseholdRemains() {
