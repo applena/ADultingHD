@@ -474,14 +474,7 @@ struct TaskRow: View {
                             Text(rowStatusText)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            if let room = task.room {
-                                Text(room)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Text("\(task.estimatedMinutes)m")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
+                            TaskRoomAndDuration(task: task)
                             if task.isActive, status.isOverdue {
                                 OverdueLabel(days: status.daysOverdue)
                             }

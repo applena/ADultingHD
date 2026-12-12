@@ -206,13 +206,7 @@ struct SupplyRow: View {
     var body: some View {
         DisclosureGroup {
             ForEach(tasks) { task in
-                HStack(spacing: 8) {
-                    Image(systemName: Theme.roomIcon(task.room))
-                        .foregroundStyle(Theme.roomColor(task.room))
-                        .frame(width: 20)
-                    Text(task.name)
-                        .font(.subheadline)
-                    Spacer()
+                CompactTaskRow(task: task) {
                     Text(task.frequency.displayName)
                         .font(.caption)
                         .foregroundStyle(.secondary)
