@@ -7,7 +7,7 @@ final class ScheduleEditorUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
         app.launch()
-        let addTask = app.buttons["dashboard-add-task"]
+        let addTask = app.homeAddTaskButton
         XCTAssertTrue(addTask.waitForExistence(timeout: 10), "Home should show Add task")
         XCTAssertTrue(app.reveal(addTask), "The Home Add task button should be tappable")
         addTask.tap()

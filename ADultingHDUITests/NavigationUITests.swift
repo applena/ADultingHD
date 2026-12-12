@@ -11,7 +11,7 @@ final class NavigationUITests: XCTestCase {
         continueAfterFailure = false
         app.launchArguments = ["-demo"]
         app.launch()
-        XCTAssertTrue(app.element("home-root-header").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.homeAddTaskButton.waitForExistence(timeout: 10), "Home should show Add task")
     }
 
     func testRootTabsUseCompactNavigationChrome() throws {
