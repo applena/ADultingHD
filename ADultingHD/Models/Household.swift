@@ -287,11 +287,11 @@ struct HouseholdIndex: Codable {
 }
 
 /// Which of a household's records its iCloud Documents copy carries. A
-/// cloud-backed household's shared tasks and completions reach the user's
-/// other devices through CloudKit alone, so iCloud carries only what
-/// CloudKit never sees: its personal ones. Two channels with different
-/// merge rules for the same records let a whole-file iCloud reload undo a
-/// CloudKit pull.
+/// cloud-backed household's shared tasks, completions, and shared-task supply
+/// stock reach the user's other devices through CloudKit alone, so iCloud
+/// carries only what CloudKit never sees: its personal ones. Two channels with
+/// different merge rules for the same records let a whole-file iCloud reload
+/// undo a CloudKit pull.
 enum TaskMirror: Sendable, Equatable {
     case all
     case privateOnly
@@ -307,6 +307,43 @@ enum TaskMirror: Sendable, Equatable {
 
 extension Household {
     var taskMirror: TaskMirror { isCloudBacked ? .privateOnly : .all }
+}
+
+/// What this device last confirmed a shared household's CloudKit zone holds.
+/// Stored locally in `CloudSyncState` so relaunches don't re-upload unchanged
+/// records and offline edits stay distinguishable from the zone's copy.
+struct CloudSyncBaseline: Codable, Equatable {
+    /// SHA-256 hex fingerprint per task ID string, covering only the fields
+    /// `HouseholdTask.toCKRecord` writes.
+    var tasks: [String: String] = [:]
+    var completionIDs: Set<UUID> = []
+    var supplyStock: [String: SupplyStock] = [:]
+    /// SHA-256 hex fingerprint of the encoded `UserProfile`.
+    var profileFingerprint: String?
+
+    init(
+        tasks: [String: String] = [:],
+        completionIDs: Set<UUID> = [],
+        supplyStock: [String: SupplyStock] = [:],
+        profileFingerprint: String? = nil
+    ) {
+        self.tasks = tasks
+        self.completionIDs = completionIDs
+        self.supplyStock = supplyStock
+        self.profileFingerprint = profileFingerprint
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case tasks, completionIDs, supplyStock, profileFingerprint
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        tasks = try container.decodeIfPresent([String: String].self, forKey: .tasks) ?? [:]
+        completionIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .completionIDs) ?? []
+        supplyStock = try container.decodeIfPresent([String: SupplyStock].self, forKey: .supplyStock) ?? [:]
+        profileFingerprint = try container.decodeIfPresent(String.self, forKey: .profileFingerprint)
+    }
 }
 
 /// This device's CloudKit bookkeeping for one shared household. Device
@@ -331,24 +368,46 @@ struct CloudSyncState: Codable, Equatable {
     /// local files so orphaned supply stock is deleted from CloudKit on retry
     /// even across an app restart.
     var pendingRestoreBaselineSupplies: Set<String> = []
+    /// Confirmed zone baseline persisted across launches. `nil` means no
+    /// baseline has been recorded yet (for example, first launch after upgrade).
+    var baseline: CloudSyncBaseline? = nil
+    /// Set by `forgetMirror(of:)` so a full push (such as a restored backup)
+    /// is not held back while `baseline` is `nil`.
+    var pendingFullPush: Bool = false
+    /// Shared task IDs explicitly edited while `baseline` was `nil` (for
+    /// example, offline after upgrading before the first pull). Protected
+    /// during the first merge until they land.
+    var pendingEditTaskIDs: Set<UUID> = []
+    /// Shareable supply names explicitly edited while `baseline` was `nil`.
+    /// Protected during the first merge until they land.
+    var pendingEditSupplyNames: Set<String> = []
 
     init(
         seenRecordIDs: Set<UUID> = [],
         pendingDeletions: Set<UUID> = [],
         pendingSupplyDeletions: Set<String> = [],
         pendingRestoreBaselineIDs: Set<UUID> = [],
-        pendingRestoreBaselineSupplies: Set<String> = []
+        pendingRestoreBaselineSupplies: Set<String> = [],
+        baseline: CloudSyncBaseline? = nil,
+        pendingFullPush: Bool = false,
+        pendingEditTaskIDs: Set<UUID> = [],
+        pendingEditSupplyNames: Set<String> = []
     ) {
         self.seenRecordIDs = seenRecordIDs
         self.pendingDeletions = pendingDeletions
         self.pendingSupplyDeletions = pendingSupplyDeletions
         self.pendingRestoreBaselineIDs = pendingRestoreBaselineIDs
         self.pendingRestoreBaselineSupplies = pendingRestoreBaselineSupplies
+        self.baseline = baseline
+        self.pendingFullPush = pendingFullPush
+        self.pendingEditTaskIDs = pendingEditTaskIDs
+        self.pendingEditSupplyNames = pendingEditSupplyNames
     }
 
     private enum CodingKeys: String, CodingKey {
         case seenRecordIDs, pendingDeletions, pendingSupplyDeletions
         case pendingRestoreBaselineIDs, pendingRestoreBaselineSupplies
+        case baseline, pendingFullPush, pendingEditTaskIDs, pendingEditSupplyNames
     }
 
     init(from decoder: Decoder) throws {
@@ -358,5 +417,9 @@ struct CloudSyncState: Codable, Equatable {
         pendingSupplyDeletions = try container.decodeIfPresent(Set<String>.self, forKey: .pendingSupplyDeletions) ?? []
         pendingRestoreBaselineIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingRestoreBaselineIDs) ?? []
         pendingRestoreBaselineSupplies = try container.decodeIfPresent(Set<String>.self, forKey: .pendingRestoreBaselineSupplies) ?? []
+        baseline = try container.decodeIfPresent(CloudSyncBaseline.self, forKey: .baseline)
+        pendingFullPush = try container.decodeIfPresent(Bool.self, forKey: .pendingFullPush) ?? false
+        pendingEditTaskIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingEditTaskIDs) ?? []
+        pendingEditSupplyNames = try container.decodeIfPresent(Set<String>.self, forKey: .pendingEditSupplyNames) ?? []
     }
 }

@@ -21,11 +21,14 @@ final class CloudMergeTests: XCTestCase {
         completions: [TaskCompletion] = [],
         supplyStock: [String: SupplyStock] = [:],
         pendingDeletions: Set<UUID> = [],
-        seen: Set<UUID> = []
+        seen: Set<UUID> = [],
+        unsentTaskIDs: Set<UUID> = [],
+        unsentSupplyNames: Set<String> = []
     ) -> CloudMerge.Local {
         CloudMerge.Local(
             tasks: tasks, completions: completions, supplyStock: supplyStock,
-            pendingDeletions: pendingDeletions, seenRecordIDs: seen
+            pendingDeletions: pendingDeletions, seenRecordIDs: seen,
+            unsentTaskIDs: unsentTaskIDs, unsentSupplyNames: unsentSupplyNames
         )
     }
 
@@ -322,5 +325,85 @@ final class CloudMergeTests: XCTestCase {
         )
 
         XCTAssertTrue(result.completions.isEmpty)
+    }
+
+    func testUnsentTaskEditAndSupplyLevelSurvivePull() {
+        var localDishes = task("Wash dishes", supplies: ["Soap", "Sponges"])
+        localDishes.isActive = false
+        var remoteDishes = localDishes
+        remoteDishes.name = "Dishes"
+        remoteDishes.isActive = true
+
+        let localLaundry = task("Laundry")
+        var remoteLaundry = localLaundry
+        remoteLaundry.name = "Fold laundry"
+
+        let result = CloudMerge.apply(
+            payload(
+                tasks: [remoteDishes, remoteLaundry],
+                supplyStock: ["Soap": .inStock, "Sponges": .low]
+            ),
+            to: local(
+                tasks: [localDishes, localLaundry],
+                supplyStock: ["Soap": .out, "Sponges": .inStock],
+                unsentTaskIDs: [localDishes.id],
+                unsentSupplyNames: ["Soap"]
+            ),
+            householdID: household,
+            currentProfileID: currentProfileID
+        )
+
+        let mergedDishes = result.tasks.first { $0.id == localDishes.id }
+        let mergedLaundry = result.tasks.first { $0.id == localLaundry.id }
+        XCTAssertEqual(mergedDishes?.name, "Wash dishes")
+        XCTAssertEqual(mergedDishes?.isActive, false)
+        XCTAssertEqual(mergedLaundry?.name, "Fold laundry")
+        XCTAssertEqual(result.supplyStock, ["Soap": .out, "Sponges": .low])
+    }
+
+    func testUnsentTaskEditKeepsLocalFieldsWhileAdvancingLastCompletedFromMergedHistory() {
+        var localDishes = task("Wash dishes", supplies: ["Soap"])
+        localDishes.lastCompleted = TestFixtures.date(2026, 1, 1)
+        localDishes.scheduledOverrideDate = TestFixtures.date(2026, 1, 5)
+        var remoteDishes = localDishes
+        remoteDishes.name = "Dishes"
+        remoteDishes.scheduledOverrideDate = nil
+        let housemateDone = TestFixtures.completion(
+            taskId: localDishes.id, at: TestFixtures.date(2026, 1, 2), profileId: UUID(), householdId: household
+        )
+
+        let result = CloudMerge.apply(
+            payload(tasks: [remoteDishes], completions: [housemateDone]),
+            to: local(tasks: [localDishes], unsentTaskIDs: [localDishes.id]),
+            householdID: household,
+            currentProfileID: currentProfileID
+        )
+
+        let merged = result.tasks.first { $0.id == localDishes.id }
+        XCTAssertEqual(merged?.name, "Wash dishes")
+        XCTAssertEqual(merged?.lastCompleted, housemateDone.completedAt)
+        XCTAssertNil(merged?.scheduledOverrideDate)
+    }
+
+    func testUnsentTaskEditAdoptsNewerCloudTimestampWhenCompletionHistoryMissing() {
+        var localDishes = task("Wash dishes")
+        localDishes.lastCompleted = TestFixtures.date(2026, 1, 1)
+        localDishes.scheduledOverrideDate = TestFixtures.date(2026, 1, 5)
+        var remoteDishes = localDishes
+        remoteDishes.name = "Dishes"
+        remoteDishes.lastCompleted = TestFixtures.date(2026, 1, 3)
+        remoteDishes.scheduledOverrideDate = nil
+
+        let result = CloudMerge.apply(
+            payload(tasks: [remoteDishes]),
+            to: local(tasks: [localDishes], unsentTaskIDs: [localDishes.id]),
+            householdID: household,
+            currentProfileID: currentProfileID
+        )
+
+        let merged = result.tasks.first { $0.id == localDishes.id }
+        XCTAssertEqual(merged?.name, "Wash dishes")
+        XCTAssertEqual(merged?.lastCompleted, TestFixtures.date(2026, 1, 3))
+        XCTAssertNil(merged?.scheduledOverrideDate)
     }
 }

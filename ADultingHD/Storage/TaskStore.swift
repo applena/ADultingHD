@@ -521,12 +521,15 @@ actor TaskStore {
         return [("tasks.json", local.tasks, cloud.tasks), ("task_planning.json", local.planning, cloud.planning)]
     }
 
-    func saveTasks(_ tasks: [HouseholdTask], for householdId: UUID, mirror: TaskMirror) {
+    @discardableResult
+    func saveTasks(_ tasks: [HouseholdTask], for householdId: UUID, mirror: TaskMirror) -> Bool {
         do {
             try writeTaskFiles(tasks, for: householdId, mirror: mirror)
             logger.info("Saved \(tasks.count) tasks for household \(householdId.uuidString, privacy: .public)")
+            return true
         } catch {
             logger.error("Could not save tasks for household \(householdId.uuidString, privacy: .public): \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -545,11 +548,13 @@ actor TaskStore {
         for householdId: UUID,
         mirror: TaskMirror
     ) throws {
-        let stock = try encoder.encode(supplyStock)
         try writeTaskFiles(tasks, for: householdId, mirror: mirror)
-        let stockURL = scopedLocal("supply_stock.json", householdId: householdId)
-        let changed = try writeLocal(stock, to: stockURL)
-        mirrorToCloud(stock, at: scopedCloud("supply_stock.json", householdId: householdId), after: stockURL, changed: changed)
+        try writeSupplyStock(
+            supplyStock,
+            for: householdId,
+            mirror: mirror,
+            sharedSupplies: DataStore.sharedSupplyNames(in: tasks)
+        )
     }
 
     static func restoringPlanningMetadata(
@@ -712,10 +717,49 @@ actor TaskStore {
 
     // MARK: - Supply Stock (per-household scoped)
 
-    func loadSupplyStock(for householdId: UUID) -> [String: SupplyStock] {
-        loadValid([String: SupplyStock].self,
-                  local: scopedLocal("supply_stock.json", householdId: householdId),
-                  cloud: scopedCloud("supply_stock.json", householdId: householdId))?.value ?? [:]
+    private static let supplyStockFilename = "supply_stock.json"
+
+    func hasPrivateSupplyStockMirror(for householdId: UUID) -> Bool {
+        guard let root = iCloudURL else { return true }
+        let privateName = Self.cloudFilename(Self.supplyStockFilename, mirror: .privateOnly)
+        let entry = cloudEntry(privateName, in: Self.householdDir(householdId, in: root))
+        return entry.file || entry.placeholder
+    }
+
+    func loadSupplyStock(
+        for householdId: UUID,
+        mirror: TaskMirror,
+        sharedSupplies: Set<String> = []
+    ) -> [String: SupplyStock] {
+        let local = scopedLocal(Self.supplyStockFilename, householdId: householdId)
+        let legacyCloud = scopedCloud(Self.supplyStockFilename, householdId: householdId)
+        guard mirror == .privateOnly else {
+            return loadValid([String: SupplyStock].self, local: local, cloud: legacyCloud)?.value ?? [:]
+        }
+        let privateName = Self.cloudFilename(Self.supplyStockFilename, mirror: .privateOnly)
+        let privateCloud = scopedCloud(privateName, householdId: householdId)
+        let localStock = loadValid([String: SupplyStock].self, local: local, cloud: nil)?.value ?? [:]
+        let hasPrivateCloud = iCloudURL.map { root in
+            let entry = cloudEntry(privateName, in: Self.householdDir(householdId, in: root))
+            return entry.file || entry.placeholder
+        } ?? false
+        guard hasPrivateCloud else {
+            // Upgrade path: before any `.privateOnly` save writes
+            // `private_supply_stock.json`, read legacy `supply_stock.json` once
+            // for private supplies and any shared supply missing locally, while
+            // preserving existing local values for shared supplies.
+            let newest = loadValid([String: SupplyStock].self, local: local, cloud: legacyCloud)?.value ?? localStock
+            let legacyOnlyShared = newest.filter { sharedSupplies.contains($0.key) && localStock[$0.key] == nil }
+            let sharedStock = localStock.filter { sharedSupplies.contains($0.key) }
+            let privateStock = newest.filter { !sharedSupplies.contains($0.key) }
+            return legacyOnlyShared
+                .merging(sharedStock) { _, localValue in localValue }
+                .merging(privateStock) { _, privateValue in privateValue }
+        }
+        let newest = loadValid([String: SupplyStock].self, local: local, cloud: privateCloud)?.value ?? localStock
+        let sharedStock = localStock.filter { sharedSupplies.contains($0.key) }
+        let privateStock = newest.filter { !sharedSupplies.contains($0.key) }
+        return sharedStock.merging(privateStock) { _, privateValue in privateValue }
     }
 
     /// Local only: see `CloudSyncState`.
@@ -729,11 +773,48 @@ actor TaskStore {
         _ = try? writeLocal(data, to: scopedLocal("cloud_state.json", householdId: householdId))
     }
 
-    func saveSupplyStock(_ stock: [String: SupplyStock], for householdId: UUID) {
-        guard let data = try? encoder.encode(stock) else { return }
-        let local = scopedLocal("supply_stock.json", householdId: householdId)
-        let cloud = scopedCloud("supply_stock.json", householdId: householdId)
-        dualWriteAt(data, local: local, cloud: cloud)
+    private func writeSupplyStock(
+        _ stock: [String: SupplyStock],
+        for householdId: UUID,
+        mirror: TaskMirror,
+        sharedSupplies: Set<String>,
+        forceMirrorUpdate: Bool = false
+    ) throws {
+        let localData = try encoder.encode(stock)
+        let privateStock = stock.filter { !sharedSupplies.contains($0.key) }
+        let cloudData = mirror == .all ? localData : try encoder.encode(privateStock)
+        let localURL = scopedLocal(Self.supplyStockFilename, householdId: householdId)
+        try writeHouseholdFiles([(Self.supplyStockFilename, localData, cloudData)],
+                                householdId: householdId, mirror: mirror) {
+            guard !forceMirrorUpdate,
+                  let previous = loadValid([String: SupplyStock].self, local: localURL, cloud: nil)?.value else {
+                return false
+            }
+            return previous.filter { !sharedSupplies.contains($0.key) } == privateStock
+        }
+    }
+
+    @discardableResult
+    func saveSupplyStock(
+        _ stock: [String: SupplyStock],
+        for householdId: UUID,
+        mirror: TaskMirror,
+        sharedSupplies: Set<String> = [],
+        forceMirrorUpdate: Bool = false
+    ) -> Bool {
+        do {
+            try writeSupplyStock(
+                stock,
+                for: householdId,
+                mirror: mirror,
+                sharedSupplies: sharedSupplies,
+                forceMirrorUpdate: forceMirrorUpdate
+            )
+            return true
+        } catch {
+            logger.error("Could not save supply stock for household \(householdId.uuidString, privacy: .public): \(error.localizedDescription)")
+            return false
+        }
     }
 
     // MARK: - Household Index
@@ -742,6 +823,32 @@ actor TaskStore {
     /// switching homes on a phone doesn't switch the Mac too.
     private struct DeviceState: Codable {
         var activeHouseholdId: UUID?
+        var pendingRemovedProfileIDs: Set<UUID>?
+    }
+
+    private func loadDeviceState() -> DeviceState {
+        guard let data = try? Data(contentsOf: deviceStateURL),
+              let state = try? decoder.decode(DeviceState.self, from: data) else {
+            return DeviceState()
+        }
+        return state
+    }
+
+    @discardableResult
+    private func writeDeviceState(_ state: DeviceState) -> Bool {
+        guard let data = try? encoder.encode(state) else { return false }
+        return (try? writeLocal(data, to: deviceStateURL)) != nil
+    }
+
+    func loadPendingRemovedProfileIDs() -> Set<UUID> {
+        loadDeviceState().pendingRemovedProfileIDs ?? []
+    }
+
+    @discardableResult
+    func savePendingRemovedProfileIDs(_ ids: Set<UUID>) -> Bool {
+        var state = loadDeviceState()
+        state.pendingRemovedProfileIDs = ids.isEmpty ? nil : ids
+        return writeDeviceState(state)
     }
 
     /// The synced index with this device's own active household applied.
@@ -749,8 +856,7 @@ actor TaskStore {
     /// the household this device had open was removed elsewhere.
     func loadHouseholdIndex() -> HouseholdIndex? {
         guard var index = loadSyncedHouseholdIndex() else { return nil }
-        if let data = try? Data(contentsOf: deviceStateURL),
-           let localID = (try? decoder.decode(DeviceState.self, from: data))?.activeHouseholdId,
+        if let localID = loadDeviceState().activeHouseholdId,
            index.households.contains(where: { $0.id == localID }) {
             index.activeHouseholdId = localID
         }
@@ -762,8 +868,9 @@ actor TaskStore {
     private func saveDeviceState(activeHouseholdId: UUID) {
         guard activeHouseholdId != lastSavedActiveHouseholdId else { return }
         lastSavedActiveHouseholdId = activeHouseholdId
-        guard let data = try? encoder.encode(DeviceState(activeHouseholdId: activeHouseholdId)) else { return }
-        _ = try? writeLocal(data, to: deviceStateURL)
+        var state = loadDeviceState()
+        state.activeHouseholdId = activeHouseholdId
+        writeDeviceState(state)
     }
 
     private func loadSyncedHouseholdIndex() -> HouseholdIndex? {
@@ -781,10 +888,27 @@ actor TaskStore {
         return loadValid(HouseholdIndex.self, local: householdIndexURL, cloud: cloudURL(for: Self.indexFilename), validate: validate)?.value
     }
 
-    func saveHouseholdIndex(_ index: HouseholdIndex) {
+    #if DEBUG
+    private var failNextHouseholdIndexSave = false
+    private(set) var householdIndexSaveAttempts = 0
+
+    func setFailNextHouseholdIndexSave(_ fail: Bool) {
+        failNextHouseholdIndexSave = fail
+    }
+    #endif
+
+    @discardableResult
+    func saveHouseholdIndex(_ index: HouseholdIndex) -> Bool {
+        #if DEBUG
+        householdIndexSaveAttempts += 1
+        if failNextHouseholdIndexSave {
+            failNextHouseholdIndexSave = false
+            return false
+        }
+        #endif
         saveDeviceState(activeHouseholdId: index.activeHouseholdId)
-        guard let data = try? encoder.encode(index) else { return }
-        dualWrite(data, local: householdIndexURL, filename: Self.indexFilename)
+        guard let data = try? encoder.encode(index) else { return false }
+        return dualWrite(data, local: householdIndexURL, filename: Self.indexFilename)
     }
 
     /// A pending index can be replaced wholesale by the downloaded one.
@@ -829,6 +953,26 @@ actor TaskStore {
         let tasks: [HouseholdTask]
         let profile: UserProfile
         let completions: [TaskCompletion]
+        let householdId: UUID?
+        let supplyStock: [String: SupplyStock]?
+
+        init(
+            version: Int,
+            exported: String,
+            tasks: [HouseholdTask],
+            profile: UserProfile,
+            completions: [TaskCompletion],
+            householdId: UUID? = nil,
+            supplyStock: [String: SupplyStock]? = nil
+        ) {
+            self.version = version
+            self.exported = exported
+            self.tasks = tasks
+            self.profile = profile
+            self.completions = completions
+            self.householdId = householdId
+            self.supplyStock = supplyStock
+        }
 
         var exportedAt: Date? { ISO8601DateFormatter().date(from: exported) }
 
@@ -843,18 +987,79 @@ actor TaskStore {
                 exported: exported,
                 tasks: tasks.map { $0.sanitized() },
                 profile: profile.sanitized(),
-                completions: completions.map { $0.sanitized() }
+                completions: completions.map { $0.sanitized() },
+                householdId: householdId,
+                supplyStock: supplyStock
             )
         }
     }
 
+    /// Moves a backup's completions to `destinationHouseholdId` when their
+    /// source household isn't in `knownHouseholdIds` (e.g. restoring on a new
+    /// device or after a reset). Every other completion stays attached to its
+    /// original household so restoring on the original device never moves
+    /// another household's history.
+    nonisolated static func rescopingCompletions(
+        from backup: AppBackup,
+        destinationHouseholdId: UUID,
+        knownHouseholdIds: Set<UUID>
+    ) -> [TaskCompletion] {
+        if let sourceHouseholdId = backup.householdId {
+            guard !knownHouseholdIds.contains(sourceHouseholdId),
+                  sourceHouseholdId != destinationHouseholdId else {
+                return backup.completions
+            }
+            return backup.completions.map { completion in
+                guard completion.householdId == sourceHouseholdId else { return completion }
+                var rescoped = completion
+                rescoped.householdId = destinationHouseholdId
+                return rescoped
+            }
+        }
+        let backupTaskIds = Set(backup.tasks.map(\.id))
+        let matchedSourceIds = Set(
+            backup.completions.compactMap { completion -> UUID? in
+                guard backupTaskIds.contains(completion.taskId) else { return nil }
+                return completion.householdId
+            }
+        )
+        // Only rescope non-nil legacy completions when all matching completions
+        // identify a single source household and that household isn't on this
+        // device. If multiple households (known or unknown) share a task ID,
+        // preserve their original household IDs rather than mixing histories.
+        let unambiguousSourceId: UUID? = {
+            guard matchedSourceIds.count == 1,
+                  let onlyId = matchedSourceIds.first,
+                  !knownHouseholdIds.contains(onlyId) else { return nil }
+            return onlyId
+        }()
+        return backup.completions.map { completion in
+            guard backupTaskIds.contains(completion.taskId) else { return completion }
+            let shouldRescope: Bool
+            if let existingId = completion.householdId {
+                shouldRescope = existingId == unambiguousSourceId
+            } else {
+                shouldRescope = true
+            }
+            guard shouldRescope else { return completion }
+            var rescoped = completion
+            rescoped.householdId = destinationHouseholdId
+            return rescoped
+        }
+    }
+
     func exportBackup(householdId: UUID, mirrors: [UUID: TaskMirror]) -> Data? {
+        let mirror = mirrors[householdId] ?? .all
+        let exportedTasks = loadTasks(for: householdId, mirror: mirror)
+        let sharedSupplies = DataStore.sharedSupplyNames(in: exportedTasks)
         let backup = AppBackup(
             version: AppBackup.currentVersion,
             exported: ISO8601DateFormatter().string(from: Date()),
-            tasks: loadTasks(for: householdId, mirror: mirrors[householdId] ?? .all),
+            tasks: exportedTasks,
             profile: loadProfile(),
-            completions: loadCompletions(mirrors: mirrors)
+            completions: loadCompletions(mirrors: mirrors),
+            householdId: householdId,
+            supplyStock: loadSupplyStock(for: householdId, mirror: mirror, sharedSupplies: sharedSupplies)
         )
         return try? encoder.encode(backup)
     }
@@ -891,13 +1096,30 @@ actor TaskStore {
             throw BackupImportError.downloadingHistory
         }
         let sanitized = backup.sanitized()
+        let rescopedCompletions = Self.rescopingCompletions(
+            from: sanitized,
+            destinationHouseholdId: householdId,
+            knownHouseholdIds: Set(mirrors.keys)
+        )
+        let destinationMirror = mirrors[householdId] ?? .all
+        let destinationSharedSupplies = DataStore.sharedSupplyNames(in: sanitized.tasks)
         do {
-            try writeTaskFiles(sanitized.tasks, for: householdId, mirror: mirrors[householdId] ?? .all)
+            try writeTaskFiles(sanitized.tasks, for: householdId, mirror: destinationMirror)
         } catch {
             logger.error("Could not restore tasks: \(error.localizedDescription)")
             throw BackupImportError.saveFailed
         }
-        guard saveProfile(sanitized.profile), saveCompletions(sanitized.completions, mirrors: mirrors, restoring: true) else {
+        guard saveProfile(sanitized.profile),
+              saveCompletions(rescopedCompletions, mirrors: mirrors, restoring: true),
+              sanitized.supplyStock.map({
+                  saveSupplyStock(
+                      $0,
+                      for: householdId,
+                      mirror: destinationMirror,
+                      sharedSupplies: destinationSharedSupplies,
+                      forceMirrorUpdate: true
+                  )
+              }) ?? true else {
             throw BackupImportError.saveFailed
         }
         logger.info("Imported backup with \(sanitized.tasks.count) tasks into household \(householdId.uuidString, privacy: .public)")
@@ -905,27 +1127,47 @@ actor TaskStore {
 
     // MARK: - Reset
 
-    func resetAllData() {
-        // Remove legacy flat files
-        try? fileManager.removeItem(at: tasksURL)
-        try? fileManager.removeItem(at: supplyStockURL)
-        try? fileManager.removeItem(at: householdURL)
-        // Remove global files
-        try? fileManager.removeItem(at: profileURL)
-        try? fileManager.removeItem(at: completionsURL)
+    @discardableResult
+    func resetAllData() -> Bool {
+        let localCleared = removeAllItems(in: documentsURL)
+        let cloudCleared = iCloudURL.map { removeAllItems(in: $0) } ?? true
+        unreadableFiles.removeAll()
         writtenCompletions = [:]
-        // Remove household directories (both local and iCloud)
-        let localHouseholds = documentsURL.appendingPathComponent("households", isDirectory: true)
-        try? fileManager.removeItem(at: localHouseholds)
-        if let cloud = iCloudURL {
-            try? fileManager.removeItem(at: cloud.appendingPathComponent("households", isDirectory: true))
-        }
-        try? fileManager.removeItem(at: householdIndexURL)
-        try? fileManager.removeItem(at: deviceStateURL)
         lastSavedActiveHouseholdId = nil
-        if let cloudIndex = cloudURL(for: Self.indexFilename) {
-            try? fileManager.removeItem(at: cloudIndex)
+        reconciliationMarkerExists = false
+        let allCleared = localCleared && cloudCleared
+        if allCleared {
+            logger.info("All data reset")
+        } else {
+            logger.error("Reset completed with remaining items (localCleared=\(localCleared), cloudCleared=\(cloudCleared))")
         }
-        logger.info("All data reset")
+        return allCleared
+    }
+
+    private func removeAllItems(in directory: URL) -> Bool {
+        let entries: [URL]
+        do {
+            entries = try fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil
+            )
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            return true
+        } catch {
+            logger.error("Could not list directory during reset (\(directory.lastPathComponent, privacy: .public)): \(error.localizedDescription)")
+            return false
+        }
+        var succeeded = true
+        for entry in entries {
+            do {
+                try fileManager.removeItem(at: entry)
+            } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError {
+                continue
+            } catch {
+                logger.error("Could not remove \(entry.lastPathComponent, privacy: .public) during reset: \(error.localizedDescription)")
+                succeeded = false
+            }
+        }
+        return succeeded
     }
 }
