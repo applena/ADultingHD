@@ -91,6 +91,12 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
                     }
                 }
             }
+            if persistSavesToStored, !recordIDsToDelete.isEmpty {
+                let deletedIDs = Set(recordIDsToDelete)
+                for key in stored.keys {
+                    stored[key]?.removeAll { deletedIDs.contains($0.recordID) }
+                }
+            }
         }
         var saves: [CKRecord.ID: Result<CKRecord, any Error>] = [:]
         for record in recordsToSave {

@@ -349,6 +349,10 @@ extension DataStore {
             unsentTaskIDs: unsent.taskIDs,
             unsentSupplyNames: unsent.supplyNames
         ), householdID: target.id, currentProfileID: profile.id)
+        let preTasks = tasks
+        let preCompletions = completions
+        let preSupplyStock = supplyStock
+        let preHouseholdIndex = householdIndex
         let previousSharedSupplies = Self.sharedSupplyNames(in: tasks)
         completions = merge.completions
         tasks = merge.tasks
@@ -421,6 +425,10 @@ extension DataStore {
         // device user's profile.
         let workspaceSaved = await saveCurrentWorkspaceWhileSerialized(savesProfile: false, enqueuesCloudPush: false)
         guard workspaceSaved && stockSaved else {
+            tasks = preTasks
+            completions = preCompletions
+            supplyStock = preSupplyStock
+            editHouseholdIndex { $0 = preHouseholdIndex }
             return false
         }
         if let fetched = payload.recordIDs {

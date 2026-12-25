@@ -1112,7 +1112,13 @@ actor TaskStore {
         guard saveProfile(sanitized.profile),
               saveCompletions(rescopedCompletions, mirrors: mirrors, restoring: true),
               sanitized.supplyStock.map({
-                  saveSupplyStock($0, for: householdId, mirror: destinationMirror, sharedSupplies: destinationSharedSupplies)
+                  saveSupplyStock(
+                      $0,
+                      for: householdId,
+                      mirror: destinationMirror,
+                      sharedSupplies: destinationSharedSupplies,
+                      forceMirrorUpdate: true
+                  )
               }) ?? true else {
             throw BackupImportError.saveFailed
         }

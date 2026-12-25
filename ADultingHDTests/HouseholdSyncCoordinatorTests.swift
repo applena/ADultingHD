@@ -253,6 +253,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         coordinator.enqueue(snapshot(tasks: [first, second], profile: profile))
         await coordinator.waitForPushes()
         XCTAssertEqual(results, [true, true])
+        XCTAssertEqual(database.savedRecords.map(\.recordID.recordName), [second.id.uuidString])
 
         database.rejectedRecordNames = []
         coordinator.enqueue(snapshot(tasks: [first, second], profile: profile))

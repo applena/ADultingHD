@@ -962,7 +962,9 @@ final class DataStore {
         // CloudKit share first. If that cannot complete, keep local state so
         // the user is not left with an inaccessible shared household.
         try await removeCloudKitDataBeforeLocalDeletion(from: householdIndex.households)
-        await store.resetAllData()
+        guard await store.resetAllData() else {
+            throw CocoaError(.fileWriteUnknown)
+        }
         ckSync.forgetAllZoneCaches()
         cloudSync.resetAll()
         invitations.resetAll()
