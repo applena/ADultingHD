@@ -537,6 +537,12 @@ final class CloudKitPushTests: XCTestCase {
 
         let household = data.activeHousehold
         let zone = zoneID(household)
+        // Simulate a stale cloud-only supply record uploaded by an older client
+        // that is absent from both local tasks and local supplyStock.
+        owned.stored[RecordType.supplyStock] = [
+            SupplyStockRecord.record(supply: "Cloud-only stale supply", stock: .low, zoneID: zone),
+            SupplyStockRecord.record(supply: "Paper towels", stock: .inStock, zoneID: zone),
+        ]
         try await data.uploadInitialShareSnapshotWhileSerialized(for: household)
 
         let savedSupplies = owned.savedRecords.compactMap(SupplyStockRecord.decode)
@@ -547,6 +553,7 @@ final class CloudKitPushTests: XCTestCase {
         XCTAssertTrue(deletedNames.contains(personalTask.id.uuidString))
         XCTAssertTrue(deletedNames.contains(SupplyStockRecord.recordID(for: "Private serum", zoneID: zone).recordName))
         XCTAssertTrue(deletedNames.contains(SupplyStockRecord.recordID(for: "Orphaned supply", zoneID: zone).recordName))
+        XCTAssertTrue(deletedNames.contains(SupplyStockRecord.recordID(for: "Cloud-only stale supply", zoneID: zone).recordName))
         XCTAssertFalse(deletedNames.contains(SupplyStockRecord.recordID(for: "Paper towels", zoneID: zone).recordName))
         XCTAssertFalse(deletedNames.contains(SupplyStockRecord.recordID(for: "All-purpose spray", zoneID: zone).recordName))
     }

@@ -412,6 +412,21 @@ final class CloudKitSync {
         // any shared task stay on the user's devices and are not part of the
         // snapshot a new participant receives.
         let sharedTasks = tasks.filter { !$0.isPersonal }
+        let sharedSupplyRecordIDs = Set(
+            DataStore.sharedSupplyNames(in: sharedTasks)
+                .map { SupplyStockRecord.recordID(for: $0, zoneID: zoneID) }
+        )
+        let existingZoneRecords: [CKRecord]
+        do {
+            existingZoneRecords = try await fetchZone(of: household)
+        } catch {
+            let details = cloudKitErrorDetails(error)
+            syncError = details
+            throw CloudKitSyncError.shareCreationFailed(detail: "initial household upload failed: \(details)")
+        }
+        let staleZoneSupplyRecordIDs = existingZoneRecords
+            .filter { $0.recordType == RecordType.supplyStock && !sharedSupplyRecordIDs.contains($0.recordID) }
+            .map(\.recordID)
         let shareableSupplyStock = DataStore.shareableSupplyStock(supplyStock, for: sharedTasks)
         let records = sharedTasks.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
             + completions.filter { !$0.isPersonal }.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
@@ -419,8 +434,11 @@ final class CloudKitSync {
             // Other members' cached profiles may be stale. Only their own
             // devices can authoritatively publish their profile changes.
             + [profile.toCKRecord(zoneID: zoneID, parentRecordID: rootID)]
-        let recordsToDelete = deletedIDs.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) }
-            + deletedSupplyNames.map { SupplyStockRecord.recordID(for: $0, zoneID: zoneID) }
+        let recordsToDelete = Array(Set(
+            deletedIDs.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) }
+                + deletedSupplyNames.map { SupplyStockRecord.recordID(for: $0, zoneID: zoneID) }
+                + staleZoneSupplyRecordIDs
+        ))
 
         // Keep the combined save + delete count within CloudKit's operation
         // limit while retaining exact per-record validation for every batch.
