@@ -248,6 +248,9 @@ extension DataStore {
         normalizedTask.createdBy = normalizedTask.createdBy ?? profile.id
         tasks.append(normalizedTask)
         syncReminder(for: normalizedTask)
+        if !normalizedTask.isPersonal {
+            await cloudSync.cancelSupplyDeletion(of: Set(normalizedTask.supplies), in: activeHouseholdId)
+        }
         await persistActiveTasksWhileSerialized()
     }
 
@@ -283,7 +286,11 @@ extension DataStore {
 
     private func deleteTaskWhileSerialized(_ task: HouseholdTask) async {
         tasks.removeAll { $0.id == task.id }
-        if !task.isPersonal { await queueCloudDeletion(of: [task.id], in: activeHouseholdId) }
+        if !task.isPersonal {
+            await queueCloudDeletion(of: [task.id], in: activeHouseholdId)
+            let orphanedSupplies = Set(task.supplies).subtracting(Self.sharedSupplyNames(in: tasks))
+            await queueCloudSupplyDeletion(of: orphanedSupplies, in: activeHouseholdId)
+        }
         notificationManager?.cancelTaskReminder(for: task)
         await persistActiveTasksWhileSerialized()
     }
@@ -327,7 +334,16 @@ extension DataStore {
                 await cloudSync.cancelDeletion(of: updated.id, in: activeHouseholdId)
                 await cloudSync.cancelSupplyDeletion(of: Set(updated.supplies), in: activeHouseholdId)
                 await persistActiveTasksWhileSerialized()
-            default: await persistActiveTasksWhileSerialized()
+            case (false, false):
+                let remainingSharedSupplies = Self.sharedSupplyNames(in: tasks)
+                let orphanedSupplies = Set(previousSupplies)
+                    .subtracting(updated.supplies)
+                    .subtracting(remainingSharedSupplies)
+                await queueCloudSupplyDeletion(of: orphanedSupplies, in: activeHouseholdId)
+                await cloudSync.cancelSupplyDeletion(of: Set(updated.supplies), in: activeHouseholdId)
+                await persistActiveTasksWhileSerialized()
+            case (true, true):
+                await persistActiveTasksWhileSerialized()
             }
         }
     }

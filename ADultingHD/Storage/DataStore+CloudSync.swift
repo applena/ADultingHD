@@ -321,6 +321,12 @@ extension DataStore {
         )
         if let fetched = payload.recordIDs {
             await cloudSync.updateSyncState(for: target.id) { $0.seenRecordIDs = fetched.subtracting(pendingDeletions) }
+            // Reconcile existing CloudKit stock records against shared task
+            // references so personal-only or unreferenced supplies uploaded by
+            // older builds are purged from the zone during ordinary sync.
+            let staleCloudSupplies = Set(payload.supplyStock.keys)
+                .subtracting(Self.sharedSupplyNames(in: tasks))
+            await queueCloudSupplyDeletion(of: staleCloudSupplies, in: target.id)
         }
         // Chores assigned to someone who left go back to anyone. Only the
         // owner does this, after the pull is recorded, so the save below

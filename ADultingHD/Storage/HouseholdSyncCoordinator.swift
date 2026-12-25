@@ -43,9 +43,12 @@ struct CloudMirror {
     }
 
     /// Deletes sent and not yet confirmed, so saves in between don't
-    /// resend them.
+    /// resend them. Supply deletions track a revision so a newer deletion
+    /// queued while an older one is in flight is neither suppressed nor
+    /// cleared by the older completion.
     var deletionsInFlight: Set<UUID> = []
-    var supplyDeletionsInFlight: Set<String> = []
+    var supplyDeletionRevisions: [String: UInt64] = [:]
+    var supplyDeletionsInFlight: [String: UInt64] = [:]
 
     /// The zone no longer holds these records.
     mutating func forget(_ ids: Set<UUID>) {
@@ -97,7 +100,7 @@ final class HouseholdSyncCoordinator {
         let profile: UserProfile?
         let supplyStock: [String: SupplyStock]
         let deletions: Set<UUID>
-        let supplyDeletions: Set<String>
+        let supplyDeletions: [String: UInt64]
     }
 
     private let ckSync: CloudKitSync
@@ -110,6 +113,9 @@ final class HouseholdSyncCoordinator {
     private var pushTail: Task<Void, Never>?
     /// Per-device CloudKit bookkeeping, loaded on first use.
     private var syncStates: [UUID: CloudSyncState] = [:]
+    /// Monotonic revision for supply-deletion intents so rapid
+    /// personal → shared → personal toggles never drop a newer deletion.
+    private var nextSupplyDeletionRevision: UInt64 = 0
 
     /// After each push: whether any of it failed.
     var onPushFinished: (@MainActor (_ failed: Bool) -> Void)?
@@ -135,11 +141,24 @@ final class HouseholdSyncCoordinator {
             supplyStock: snapshot.supplyStock
         )
         let deletions = (syncStates[householdID]?.pendingDeletions ?? []).subtracting(mirror.deletionsInFlight)
-        let supplyDeletions = (syncStates[householdID]?.pendingSupplyDeletions ?? [])
-            .subtracting(mirror.supplyDeletionsInFlight)
+        // Reconcile pending supply deletions against currently shared task
+        // references so a supply re-referenced by any shared task is never deleted.
+        let sharedSupplies = DataStore.sharedSupplyNames(in: snapshot.tasks)
+        let pendingSupplyDeletions = (syncStates[householdID]?.pendingSupplyDeletions ?? [])
+            .subtracting(sharedSupplies)
+        if let stored = syncStates[householdID]?.pendingSupplyDeletions, stored != pendingSupplyDeletions {
+            syncStates[householdID]?.pendingSupplyDeletions = pendingSupplyDeletions
+        }
+        var supplyDeletions: [String: UInt64] = [:]
+        for supply in pendingSupplyDeletions {
+            let revision = mirror.supplyDeletionRevisions[supply] ?? 0
+            if mirror.supplyDeletionsInFlight[supply] != revision {
+                supplyDeletions[supply] = revision
+                mirror.supplyDeletionsInFlight[supply] = revision
+            }
+        }
         guard changes != nil || !deletions.isEmpty || !supplyDeletions.isEmpty else { return }
         mirror.deletionsInFlight.formUnion(deletions)
-        mirror.supplyDeletionsInFlight.formUnion(supplyDeletions)
         mirrors[householdID] = mirror
 
         let push = Push(
@@ -164,16 +183,22 @@ final class HouseholdSyncCoordinator {
         if !push.deletions.isEmpty || !push.supplyDeletions.isEmpty {
             let deleted = await ckSync.deleteRecords(
                 push.deletions,
-                supplyNames: push.supplyDeletions,
+                supplyNames: Set(push.supplyDeletions.keys),
                 household: push.target
             )
             mirrors[householdID]?.deletionsInFlight.subtract(push.deletions)
-            mirrors[householdID]?.supplyDeletionsInFlight.subtract(push.supplyDeletions)
+            for (supply, revision) in push.supplyDeletions
+                where mirrors[householdID]?.supplyDeletionsInFlight[supply] == revision {
+                mirrors[householdID]?.supplyDeletionsInFlight[supply] = nil
+            }
             if deleted {
+                let completedSupplyDeletions = Set(push.supplyDeletions.compactMap { supply, revision in
+                    (mirrors[householdID]?.supplyDeletionRevisions[supply] ?? 0) == revision ? supply : nil
+                })
                 await updateSyncState(for: householdID) {
                     $0.pendingDeletions.subtract(push.deletions)
                     $0.seenRecordIDs.subtract(push.deletions)
-                    $0.pendingSupplyDeletions.subtract(push.supplyDeletions)
+                    $0.pendingSupplyDeletions.subtract(completedSupplyDeletions)
                 }
             } else {
                 failed = true
@@ -193,9 +218,13 @@ final class HouseholdSyncCoordinator {
             mirrors[householdID]?.profileData = nil
             failed = true
         }
-        if !push.supplyStock.isEmpty,
-           !(await ckSync.pushSupplyStock(push.supplyStock, household: push.target)) {
-            for supply in push.supplyStock.keys { mirrors[householdID]?.supplyStock[supply] = nil }
+        // Skip any supply that became pending-deletion while this push was queued
+        // so an intervening save cannot republish now-private stock.
+        let pendingSupplies = syncStates[householdID]?.pendingSupplyDeletions ?? []
+        let supplyStockToPush = push.supplyStock.filter { !pendingSupplies.contains($0.key) }
+        if !supplyStockToPush.isEmpty,
+           !(await ckSync.pushSupplyStock(supplyStockToPush, household: push.target)) {
+            for supply in supplyStockToPush.keys { mirrors[householdID]?.supplyStock[supply] = nil }
             failed = true
         }
         onPushFinished?(failed)
@@ -278,7 +307,13 @@ final class HouseholdSyncCoordinator {
     /// later is sent in full.
     func queueSupplyDeletion(of supplies: Set<String>, in householdID: UUID) async {
         guard !supplies.isEmpty else { return }
-        mirrors[householdID]?.forgetSupplies(supplies)
+        var mirror = mirrors[householdID] ?? CloudMirror()
+        mirror.forgetSupplies(supplies)
+        for supply in supplies {
+            nextSupplyDeletionRevision &+= 1
+            mirror.supplyDeletionRevisions[supply] = nextSupplyDeletionRevision
+        }
+        mirrors[householdID] = mirror
         await updateSyncState(for: householdID) { $0.pendingSupplyDeletions.formUnion(supplies) }
     }
 

@@ -587,4 +587,46 @@ final class CloudKitPushTests: XCTestCase {
         await data.waitForCloudPushes()
         XCTAssertEqual(owned.savedRecords.compactMap(SupplyStockRecord.decode).map(\.supply), ["Tub scrub"])
     }
+
+    func testRemovingSupplyFromLastSharedTaskDeletesItsCloudRecord() async throws {
+        let data = try await sharedStore()
+        var wipeTask = task("Wipe counters", supplies: ["Counter spray", "Paper towels"])
+        let personalTask = task("Skincare", supplies: ["Counter spray"], isPersonal: true)
+        await data.addCustomTask(wipeTask)
+        await data.addCustomTask(personalTask)
+        await data.setSupplyStock("Counter spray", stock: .low)
+        await data.setSupplyStock("Paper towels", stock: .inStock)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        wipeTask.supplies = ["Paper towels"]
+        await data.updateTask(wipeTask)
+        await data.waitForCloudPushes()
+
+        let zone = zoneID(data.activeHousehold)
+        let counterSprayRecordName = SupplyStockRecord.recordID(for: "Counter spray", zoneID: zone).recordName
+        XCTAssertTrue(owned.requests.flatMap(\.deleted).contains(counterSprayRecordName))
+        XCTAssertEqual(data.supplyStock["Counter spray"], .low, "Local stock stays intact")
+    }
+
+    func testPullReconcilesAndDeletesStalePersonalOnlySupplyRecordsFromZone() async throws {
+        let data = try await sharedStore()
+        await data.addCustomTask(task("Wipe counters", supplies: ["Sponges"]))
+        await data.addCustomTask(task("Skincare", supplies: ["Private serum"], isPersonal: true))
+        await data.waitForCloudPushes()
+        let zone = zoneID(data.activeHousehold)
+        owned.stored[RecordType.supplyStock] = [
+            SupplyStockRecord.record(supply: "Sponges", stock: .inStock, zoneID: zone),
+            SupplyStockRecord.record(supply: "Private serum", stock: .low, zoneID: zone),
+        ]
+        owned.reset()
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        await data.waitForCloudPushes()
+
+        let deletedNames = Set(owned.requests.flatMap(\.deleted))
+        XCTAssertTrue(deletedNames.contains(SupplyStockRecord.recordID(for: "Private serum", zoneID: zone).recordName))
+        XCTAssertFalse(deletedNames.contains(SupplyStockRecord.recordID(for: "Sponges", zoneID: zone).recordName))
+    }
 }
