@@ -22,14 +22,15 @@ Adding keeps all existing homes separate. Merging copies missing shared
 chores from a selected owned home, retaining destination edits and clearing
 assignees who are not members of the invited home. Personal chores are skipped,
 and stock is not copied for supplies used only by them. The original home
-stays available as a backup;
-membership and completion history are not copied, and XP is not duplicated.
-The merge copies supply stock only for supplies used by shared chores. Those
-levels are not part of the merge upload, which sends only chores; they reach
-the household's `SupplyStock` records with the next change push, like any
-other shared level. Supplies used only by personal chores are not copied by
-the merge. Routine pushes of a home's existing levels do not yet filter them
-out (see #199), so the merge does not keep them off the share.
+stays available as a backup; membership and completion history are not copied,
+and XP is not duplicated. The merge copies supply stock only for supplies used
+by shared chores. Those levels are not part of the merge upload, which sends
+only chores; they reach the invited household's `SupplyStock` records with its
+next change push, like any other shared level. The merge does not move
+personal-only levels from the source home. Routine pushes of a home's own
+stored levels do not yet filter out supplies used only by personal chores
+(see #199), so those levels can still reach the share from the home that holds
+them.
 
 After joining, recipients can use the household switcher → **Bring chores into
 this home…** to merge shared chores from an owned home. This is available
