@@ -975,4 +975,93 @@ final class CloudKitPushTests: XCTestCase {
         XCTAssertTrue(pulled)
         XCTAssertEqual(data.completions.map(\.id), [ownFromOtherDevice.id])
     }
+
+    // MARK: - Avatar sync
+
+    private func unsharedStore() async -> DataStore {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let data = DataStore.isolated(store: TaskStore(directory: root), ckSync: sync)
+        await data.load()
+        return data
+    }
+
+    private func assertSyncedAvatar(
+        _ item: AvatarItem,
+        in data: DataStore,
+        expectCloudPush: Bool,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(
+            data.householdProfiles.first?.avatarState.equipped(slot: .character),
+            item.id,
+            file: file,
+            line: line
+        )
+        XCTAssertEqual(
+            data.leaderboard.first?.avatarState.equipped(slot: .character),
+            item.id,
+            file: file,
+            line: line
+        )
+        if expectCloudPush {
+            XCTAssertEqual(owned.savedRecords.map(\.recordType), [RecordType.profile], file: file, line: line)
+            XCTAssertEqual(owned.requests.count, 1, file: file, line: line)
+        } else {
+            XCTAssertTrue(owned.requests.isEmpty, file: file, line: line)
+        }
+    }
+
+    func testPurchaseAvatarItemUpdatesHouseholdAndPushesOnlyProfileWhenShared() async throws {
+        let data = try await sharedStore()
+        let cat = try XCTUnwrap(avatarShopItems.first { $0.id == "cat" })
+        data.profile.coins = cat.cost
+
+        await data.purchaseAvatarItem(cat)
+        await data.waitForCloudPushes()
+
+        assertSyncedAvatar(cat, in: data, expectCloudPush: true)
+    }
+
+    func testEquipAvatarItemUpdatesHouseholdAndPushesOnlyProfileWhenShared() async throws {
+        let data = try await sharedStore()
+        let cat = try XCTUnwrap(avatarShopItems.first { $0.id == "cat" })
+        let person = try XCTUnwrap(avatarShopItems.first { $0.id == "person" })
+        data.profile.coins = cat.cost
+        await data.purchaseAvatarItem(cat)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        await data.equipAvatarItem(person)
+        await data.waitForCloudPushes()
+
+        assertSyncedAvatar(person, in: data, expectCloudPush: true)
+    }
+
+    func testPurchaseAvatarItemUpdatesHouseholdWithoutCloudPushWhenUnshared() async throws {
+        let data = await unsharedStore()
+        let cat = try XCTUnwrap(avatarShopItems.first { $0.id == "cat" })
+        data.profile.coins = cat.cost
+
+        await data.purchaseAvatarItem(cat)
+        await data.waitForCloudPushes()
+
+        assertSyncedAvatar(cat, in: data, expectCloudPush: false)
+    }
+
+    func testEquipAvatarItemUpdatesHouseholdWithoutCloudPushWhenUnshared() async throws {
+        let data = await unsharedStore()
+        let cat = try XCTUnwrap(avatarShopItems.first { $0.id == "cat" })
+        let person = try XCTUnwrap(avatarShopItems.first { $0.id == "person" })
+        data.profile.coins = cat.cost
+        await data.purchaseAvatarItem(cat)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        await data.equipAvatarItem(person)
+        await data.waitForCloudPushes()
+
+        assertSyncedAvatar(person, in: data, expectCloudPush: false)
+    }
 }
