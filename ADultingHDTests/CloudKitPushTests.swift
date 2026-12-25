@@ -21,6 +21,8 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     /// Thrown by single-record reads and zone deletions when set.
     var recordError: Error?
     var zoneDeletionError: Error?
+    /// Runs while a request that deletes records is in flight.
+    var whileDeleting: (@MainActor @Sendable () -> Void)?
 
     func record(for recordID: CKRecord.ID) async throws -> CKRecord {
         if let recordError { throw recordError }
@@ -72,6 +74,7 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
         saveResults: [CKRecord.ID: Result<CKRecord, any Error>],
         deleteResults: [CKRecord.ID: Result<Void, any Error>]
     ) {
+        if !recordIDsToDelete.isEmpty { await whileDeleting?() }
         let rejected = recordsToSave.contains { rejectedRecordNames.contains($0.recordID.recordName) }
         lock.withLock {
             _requests.append(Request(

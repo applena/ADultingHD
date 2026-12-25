@@ -13,6 +13,7 @@ extension DataStore {
     private func performHouseholdTransitionWhileSerialized(
         _ transition: HouseholdWorkspaceStore.Transition
     ) async {
+        let previousHouseholds = householdIndex.households
         let snapshot = await householdWorkspaceStore.commit(
             transition,
             to: householdIndex,
@@ -28,6 +29,26 @@ extension DataStore {
             updateWidgetData()
             notificationManager?.reconcileTaskReminders()
         }
+        // Last, so no suspension separates the new index from its workspace.
+        let remainingIDs = Set(snapshot.householdIndex.households.map(\.id))
+        await purgeRemovedHouseholds(previousHouseholds.filter { !remainingIDs.contains($0.id) })
+    }
+
+    /// Drops what is still held for households removed from this device: their
+    /// history (which the next save would otherwise write to the global,
+    /// iCloud-mirrored completions file), cached zone and sync bookkeeping.
+    private func purgeRemovedHouseholds(_ removed: [Household]) async {
+        guard !removed.isEmpty else { return }
+        for household in removed {
+            ckSync.forgetZoneCache(for: household)
+            cloudSync.forget(householdID: household.id)
+            lostAccessHouseholdIDs.remove(household.id)
+        }
+        let removedIDs = Set(removed.map(\.id))
+        completions.removeAll { $0.householdId.map(removedIDs.contains) ?? false }
+        // Even with nothing loaded for them: a stale global copy, ignored
+        // while the household had its own file, would otherwise load again.
+        await store.saveCompletions(completions, mirrors: householdIndex.taskMirrors)
     }
 
     /// Creates a new household and makes it active. UI gates this on Pro for
@@ -178,7 +199,6 @@ extension DataStore {
             } catch where lostAccessHouseholdIDs.contains(id) {
                 // Nothing left to clean up on a share this user lost.
             }
-            lostAccessHouseholdIDs.remove(id)
             await performHouseholdTransitionWhileSerialized(
                 HouseholdWorkspaceStore.deleting(id, from: householdIndex, fresh: newLocalHousehold())
             )
