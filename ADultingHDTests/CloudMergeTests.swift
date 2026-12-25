@@ -299,4 +299,28 @@ final class CloudMergeTests: XCTestCase {
 
         XCTAssertEqual(result.completions.map(\.id), [genuineA.id])
     }
+
+    func testTamperedOtherMemberCompletionRejectedEvenWithoutProfile() {
+        let dishes = task("Dishes")
+        let memberA = UUID()
+        let tampered = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 1, 4), profileId: memberA
+        )
+
+        let result = CloudMerge.apply(
+            payload(
+                tasks: [dishes],
+                completions: [tampered],
+                recordIDs: [dishes.id, tampered.id],
+                completionAuthorship: [
+                    tampered.id: .init(creator: "_userA", lastModifier: "_userB"),
+                ]
+            ),
+            to: local(tasks: [dishes]),
+            householdID: household,
+            currentProfileID: currentProfileID
+        )
+
+        XCTAssertTrue(result.completions.isEmpty)
+    }
 }

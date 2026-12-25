@@ -1170,9 +1170,19 @@ struct CloudKitPayload {
                 ? otherUserCreatedCompletionIDs.contains(completion.id)
                 : isOtherUserCompletion(completion.id)
         }
+        guard let authorship = completionAuthorship[completion.id] else {
+            return false
+        }
+        // A legitimate completion is never modified by a different CloudKit user
+        // than its creator, even if the claimed MemberProfile is not yet loaded.
+        if !creatorOnly,
+           let creator = authorship.creator,
+           let modifier = authorship.lastModifier,
+           creator != modifier {
+            return true
+        }
         guard let claimedProfileID = completion.profileId,
-              let expectedCreator = profileCreators[claimedProfileID],
-              let authorship = completionAuthorship[completion.id] else {
+              let expectedCreator = profileCreators[claimedProfileID] else {
             return false
         }
         if let creator = authorship.creator, creator != expectedCreator {
