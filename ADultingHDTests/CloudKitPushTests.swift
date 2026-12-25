@@ -612,4 +612,58 @@ final class CloudKitPushTests: XCTestCase {
         XCTAssertEqual(data.supplyStock["Trash bags"], .low)
         XCTAssertFalse(owned.savedRecords.contains { $0.recordType == RecordType.supplyStock })
     }
+
+    // MARK: - Silent pushes
+
+    func testAPushReportsNewDataOnlyAfterItsPull() async throws {
+        let data = try await sharedStore()
+        let journal = task("Journal")
+        owned.stored[RecordType.task] = [journal.toCKRecord(zoneID: zoneID(data.activeHousehold))]
+
+        let result = await data.handleRemoteCloudKitChange()
+
+        XCTAssertEqual(result, .newData)
+        XCTAssertTrue(data.tasks.contains { $0.id == journal.id })
+    }
+
+    func testPushesArrivingDuringAReloadShareOnePullAndWaitForIt() async throws {
+        let data = try await sharedStore()
+        let fetches = owned.zoneFetches.count
+        // Stands in for a reload that is still running when the pushes land.
+        let (gate, release) = AsyncStream.makeStream(of: Void.self)
+        let reload = Task { await data.reloads.run(.local) { for await _ in gate {} } }
+        while !data.reloads.isRunning { await Task.yield() }
+
+        let first = Task { await data.handleRemoteCloudKitChange() }
+        let second = Task { await data.handleRemoteCloudKitChange() }
+        // The main actor runs tasks in order, so both pushes are waiting now.
+        await Task {}.value
+        XCTAssertEqual(owned.zoneFetches.count, fetches)
+        release.finish()
+        await reload.value
+
+        let results = await [first.value, second.value]
+        XCTAssertEqual(results, [.newData, .newData])
+        XCTAssertEqual(owned.zoneFetches.count, fetches + 1)
+    }
+
+    func testAPushWhosePullFailsReportsFailure() async throws {
+        let data = try await sharedStore()
+        owned.zoneError = CKError(.networkFailure)
+
+        let result = await data.handleRemoteCloudKitChange()
+
+        XCTAssertEqual(result, .failed)
+    }
+
+    func testAPushWithSharingOffHasNoData() async throws {
+        let data = try await sharedStore()
+        data.defaults.set(false, forKey: PrefKey.householdSharingEnabled)
+        let fetches = owned.zoneFetches.count
+
+        let result = await data.handleRemoteCloudKitChange()
+
+        XCTAssertEqual(result, .noData)
+        XCTAssertEqual(owned.zoneFetches.count, fetches)
+    }
 }
