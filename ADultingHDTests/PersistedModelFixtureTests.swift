@@ -135,6 +135,8 @@ final class PersistedModelFixtureTests: XCTestCase {
         XCTAssertTrue(state.pendingSupplyDeletions.isEmpty)
         XCTAssertNil(state.baseline)
         XCTAssertFalse(state.pendingFullPush)
+        XCTAssertTrue(state.pendingEditTaskIDs.isEmpty)
+        XCTAssertTrue(state.pendingEditSupplyNames.isEmpty)
     }
 
     // MARK: - Stored raw values

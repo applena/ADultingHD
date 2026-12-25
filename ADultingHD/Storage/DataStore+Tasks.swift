@@ -219,6 +219,9 @@ extension DataStore {
     private func toggleTaskWhileSerialized(_ task: HouseholdTask) async {
         if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
             tasks[idx].isActive.toggle()
+            if !tasks[idx].isPersonal, activeHousehold.isCloudBacked {
+                await cloudSync.recordPendingTaskEdit(tasks[idx].id, in: activeHouseholdId)
+            }
             syncReminder(for: tasks[idx])
             await persistActiveTasksWhileSerialized()
         }
@@ -250,6 +253,9 @@ extension DataStore {
         syncReminder(for: normalizedTask)
         if !normalizedTask.isPersonal {
             await cloudSync.cancelSupplyDeletion(of: Set(normalizedTask.supplies), in: activeHouseholdId)
+            if activeHousehold.isCloudBacked {
+                await cloudSync.recordPendingTaskEdit(normalizedTask.id, in: activeHouseholdId)
+            }
         }
         await persistActiveTasksWhileSerialized()
     }
@@ -304,10 +310,11 @@ extension DataStore {
 
     private func updateTaskWhileSerialized(_ task: HouseholdTask) async {
         if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
-            let previousIsPersonal = tasks[idx].isPersonal
-            let previousSupplies = tasks[idx].supplies
+            let previousTask = tasks[idx]
+            let previousIsPersonal = previousTask.isPersonal
+            let previousSupplies = previousTask.supplies
             var updated = normalizePersonalAssignment(task)
-            if tasks[idx].recurrenceRule != updated.recurrenceRule {
+            if previousTask.recurrenceRule != updated.recurrenceRule {
                 // Editing the recurrence rule of a task that's never been
                 // completed gives it a fresh start instead of re-anchoring to
                 // a stale creation date — see `HouseholdTask.createdAt`. A
@@ -333,6 +340,9 @@ extension DataStore {
                 // pushed like any changed shared task.
                 await cloudSync.cancelDeletion(of: updated.id, in: activeHouseholdId)
                 await cloudSync.cancelSupplyDeletion(of: Set(updated.supplies), in: activeHouseholdId)
+                if activeHousehold.isCloudBacked {
+                    await cloudSync.recordPendingTaskEdit(updated.id, in: activeHouseholdId)
+                }
                 await persistActiveTasksWhileSerialized()
             case (false, false):
                 let remainingSharedSupplies = Self.sharedSupplyNames(in: tasks)
@@ -341,6 +351,10 @@ extension DataStore {
                     .subtracting(remainingSharedSupplies)
                 await queueCloudSupplyDeletion(of: orphanedSupplies, in: activeHouseholdId)
                 await cloudSync.cancelSupplyDeletion(of: Set(updated.supplies), in: activeHouseholdId)
+                if activeHousehold.isCloudBacked,
+                   CloudMirror.fingerprint(of: previousTask) != CloudMirror.fingerprint(of: updated) {
+                    await cloudSync.recordPendingTaskEdit(updated.id, in: activeHouseholdId)
+                }
                 await persistActiveTasksWhileSerialized()
             case (true, true):
                 await persistActiveTasksWhileSerialized()
@@ -507,6 +521,9 @@ extension DataStore {
         let expectedHouseholdID = activeHouseholdId
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
             supplyStock[supply] = stock
+            if activeHousehold.isCloudBacked, Self.sharedSupplyNames(in: tasks).contains(supply) {
+                await cloudSync.recordPendingSupplyEdit(supply, in: activeHouseholdId)
+            }
             await store.saveSupplyStock(supplyStock, for: activeHouseholdId)
             enqueueCloudPush(for: activeHouseholdId)
         }

@@ -374,6 +374,13 @@ struct CloudSyncState: Codable, Equatable {
     /// Set by `forgetMirror(of:)` so a full push (such as a restored backup)
     /// is not held back while `baseline` is `nil`.
     var pendingFullPush: Bool = false
+    /// Shared task IDs explicitly edited while `baseline` was `nil` (for
+    /// example, offline after upgrading before the first pull). Protected
+    /// during the first merge until they land.
+    var pendingEditTaskIDs: Set<UUID> = []
+    /// Shareable supply names explicitly edited while `baseline` was `nil`.
+    /// Protected during the first merge until they land.
+    var pendingEditSupplyNames: Set<String> = []
 
     init(
         seenRecordIDs: Set<UUID> = [],
@@ -382,7 +389,9 @@ struct CloudSyncState: Codable, Equatable {
         pendingRestoreBaselineIDs: Set<UUID> = [],
         pendingRestoreBaselineSupplies: Set<String> = [],
         baseline: CloudSyncBaseline? = nil,
-        pendingFullPush: Bool = false
+        pendingFullPush: Bool = false,
+        pendingEditTaskIDs: Set<UUID> = [],
+        pendingEditSupplyNames: Set<String> = []
     ) {
         self.seenRecordIDs = seenRecordIDs
         self.pendingDeletions = pendingDeletions
@@ -391,12 +400,14 @@ struct CloudSyncState: Codable, Equatable {
         self.pendingRestoreBaselineSupplies = pendingRestoreBaselineSupplies
         self.baseline = baseline
         self.pendingFullPush = pendingFullPush
+        self.pendingEditTaskIDs = pendingEditTaskIDs
+        self.pendingEditSupplyNames = pendingEditSupplyNames
     }
 
     private enum CodingKeys: String, CodingKey {
         case seenRecordIDs, pendingDeletions, pendingSupplyDeletions
         case pendingRestoreBaselineIDs, pendingRestoreBaselineSupplies
-        case baseline, pendingFullPush
+        case baseline, pendingFullPush, pendingEditTaskIDs, pendingEditSupplyNames
     }
 
     init(from decoder: Decoder) throws {
@@ -408,5 +419,7 @@ struct CloudSyncState: Codable, Equatable {
         pendingRestoreBaselineSupplies = try container.decodeIfPresent(Set<String>.self, forKey: .pendingRestoreBaselineSupplies) ?? []
         baseline = try container.decodeIfPresent(CloudSyncBaseline.self, forKey: .baseline)
         pendingFullPush = try container.decodeIfPresent(Bool.self, forKey: .pendingFullPush) ?? false
+        pendingEditTaskIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingEditTaskIDs) ?? []
+        pendingEditSupplyNames = try container.decodeIfPresent(Set<String>.self, forKey: .pendingEditSupplyNames) ?? []
     }
 }

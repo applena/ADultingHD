@@ -371,7 +371,8 @@ extension DataStore {
             tasks: tasks.filter { merge.cloudTaskIDs.contains($0.id) },
             completionIDs: payload.completions.map(\.id),
             supplyStock: Self.shareableSupplyStock(payload.supplyStock, for: tasks),
-            unsent: unsent
+            unsent: unsent,
+            authoritativeStock: payload.recordIDs != nil
         )
         var needsPush = enqueuesCloudPush
         if let fetched = payload.recordIDs {

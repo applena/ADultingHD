@@ -18,10 +18,10 @@ extension DataStore {
             to: householdIndex,
             profile: profile
         )
-        editHouseholdIndex { $0 = snapshot.householdIndex }
-        if householdIndex.activeHousehold?.isCloudBacked == true {
-            _ = await cloudSync.syncState(for: activeHouseholdId)
+        if let destination = snapshot.householdIndex.activeHousehold, destination.isCloudBacked {
+            _ = await cloudSync.syncState(for: destination.id)
         }
+        editHouseholdIndex { $0 = snapshot.householdIndex }
         if case .loaded(let loadedTasks, let loadedStock) = snapshot.workspaceUpdate {
             tasks = loadedTasks
             supplyStock = loadedStock
