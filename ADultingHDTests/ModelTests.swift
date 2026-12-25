@@ -329,7 +329,7 @@ final class ModelTests: XCTestCase {
                 frequency: .yearly, estimatedMinutes: Int.max, difficulty: .epic, supplies: [], isActive: true
             ),
         ]
-        XCTAssertEqual(hugeTasks.totalMinutes, Int.max)
+        XCTAssertEqual(hugeTasks.totalMinutes, HouseholdTask.maxEstimatedMinutes * 2)
         XCTAssertGreaterThan(hugeTasks.totalXP, 0)
 
         let negativeTasks = [
@@ -355,7 +355,7 @@ final class ModelTests: XCTestCase {
                           frequency: .daily, estimatedMinutes: -1, difficulty: .easy, supplies: [], isActive: true),
         ]
         let mixedB = [mixedA[0], mixedA[2], mixedA[1]]
-        XCTAssertEqual(mixedA.totalMinutes, Int.max)
+        XCTAssertEqual(mixedA.totalMinutes, HouseholdTask.maxEstimatedMinutes + 1)
         XCTAssertEqual(mixedA.totalMinutes, mixedB.totalMinutes)
     }
 
