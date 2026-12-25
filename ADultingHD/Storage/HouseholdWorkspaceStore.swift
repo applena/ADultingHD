@@ -122,7 +122,7 @@ final class HouseholdWorkspaceStore {
         case .upsertAndActivate(let household):
             let isNew = upsert(household, profile: profile, in: &index)
             if isNew {
-                await seedEmptyWorkspace(for: household.id)
+                await seedEmptyWorkspace(for: household.id, mirror: household.taskMirror)
             }
             index.activeHouseholdId = household.id
             shouldLoadWorkspace = true
@@ -132,7 +132,7 @@ final class HouseholdWorkspaceStore {
             if removedID != household.id { removedIDs.append(removedID) }
             let isNew = upsert(household, profile: profile, in: &index)
             if isNew {
-                await seedEmptyWorkspace(for: household.id)
+                await seedEmptyWorkspace(for: household.id, mirror: household.taskMirror)
             }
             index.activeHouseholdId = household.id
             shouldLoadWorkspace = true
@@ -174,8 +174,13 @@ final class HouseholdWorkspaceStore {
             return Snapshot(householdIndex: index, workspaceUpdate: .unchanged)
         }
         let activeHouseholdID = index.activeHouseholdId
-        let tasks = await store.loadTasks(for: activeHouseholdID, mirror: index.taskMirror(for: activeHouseholdID))
-        let supplyStock = await store.loadSupplyStock(for: activeHouseholdID)
+        let activeMirror = index.taskMirror(for: activeHouseholdID)
+        let tasks = await store.loadTasks(for: activeHouseholdID, mirror: activeMirror)
+        let supplyStock = await store.loadSupplyStock(
+            for: activeHouseholdID,
+            mirror: activeMirror,
+            sharedSupplies: DataStore.sharedSupplyNames(in: tasks)
+        )
         return Snapshot(
             householdIndex: index,
             workspaceUpdate: .loaded(
@@ -211,8 +216,8 @@ final class HouseholdWorkspaceStore {
         index.households[householdIndex].upsertMember(profile)
     }
 
-    private func seedEmptyWorkspace(for householdID: UUID) async {
-        await store.saveTasks([], for: householdID, mirror: .all)
-        await store.saveSupplyStock([:], for: householdID)
+    private func seedEmptyWorkspace(for householdID: UUID, mirror: TaskMirror) async {
+        await store.saveTasks([], for: householdID, mirror: mirror)
+        await store.saveSupplyStock([:], for: householdID, mirror: mirror)
     }
 }

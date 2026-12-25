@@ -287,11 +287,11 @@ struct HouseholdIndex: Codable {
 }
 
 /// Which of a household's records its iCloud Documents copy carries. A
-/// cloud-backed household's shared tasks and completions reach the user's
-/// other devices through CloudKit alone, so iCloud carries only what
-/// CloudKit never sees: its personal ones. Two channels with different
-/// merge rules for the same records let a whole-file iCloud reload undo a
-/// CloudKit pull.
+/// cloud-backed household's shared tasks, completions, and shared-task supply
+/// stock reach the user's other devices through CloudKit alone, so iCloud
+/// carries only what CloudKit never sees: its personal ones. Two channels with
+/// different merge rules for the same records let a whole-file iCloud reload
+/// undo a CloudKit pull.
 enum TaskMirror: Sendable, Equatable {
     case all
     case privateOnly

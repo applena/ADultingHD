@@ -366,6 +366,14 @@ extension DataStore {
         let orphanedSupplies = Set(previousSupplies).union(task.supplies).subtracting(remainingSharedSupplies)
         await queueCloudDeletion(of: Set(marked).union([task.id]), in: householdID)
         await queueCloudSupplyDeletion(of: orphanedSupplies, in: householdID)
+        if !orphanedSupplies.isEmpty {
+            await store.saveSupplyStock(
+                supplyStock,
+                for: householdID,
+                mirror: activeHousehold.taskMirror,
+                sharedSupplies: remainingSharedSupplies
+            )
+        }
         await saveCurrentWorkspaceWhileSerialized(savesProfile: false)
     }
 
@@ -512,8 +520,14 @@ extension DataStore {
         let expectedHouseholdID = activeHouseholdId
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
             supplyStock[supply] = stock
-            await store.saveSupplyStock(supplyStock, for: activeHouseholdId)
-            if activeHousehold.isCloudBacked, Self.sharedSupplyNames(in: tasks).contains(supply) {
+            let sharedSupplies = Self.sharedSupplyNames(in: tasks)
+            await store.saveSupplyStock(
+                supplyStock,
+                for: activeHouseholdId,
+                mirror: activeHousehold.taskMirror,
+                sharedSupplies: sharedSupplies
+            )
+            if activeHousehold.isCloudBacked, sharedSupplies.contains(supply) {
                 await cloudSync.recordPendingSupplyEdit(supply, in: activeHouseholdId)
             }
             enqueueCloudPush(for: activeHouseholdId)
