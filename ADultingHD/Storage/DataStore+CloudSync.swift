@@ -349,13 +349,22 @@ extension DataStore {
         ), householdID: target.id, currentProfileID: profile.id)
         completions = merge.completions
         tasks = merge.tasks
+        var stockSaved = true
+        let sharedSuppliesAfterMerge = Self.sharedSupplyNames(in: tasks)
         if let mergedStock = merge.supplyStock {
             supplyStock = mergedStock
-            await store.saveSupplyStock(
+            stockSaved = await store.saveSupplyStock(
                 supplyStock,
                 for: target.id,
                 mirror: target.taskMirror,
-                sharedSupplies: Self.sharedSupplyNames(in: tasks)
+                sharedSupplies: sharedSuppliesAfterMerge
+            )
+        } else if target.taskMirror == .privateOnly, !(await store.hasPrivateSupplyStockMirror(for: target.id)) {
+            stockSaved = await store.saveSupplyStock(
+                supplyStock,
+                for: target.id,
+                mirror: target.taskMirror,
+                sharedSupplies: sharedSuppliesAfterMerge
             )
         }
 
@@ -397,9 +406,12 @@ extension DataStore {
         }
 
         // Persist the merged workspace before updating the baseline so a crash
-        // between writes can never leave a newer baseline paired with stale
-        // local files. A pull never rewrites the device user's profile.
-        await saveCurrentWorkspaceWhileSerialized(savesProfile: false, enqueuesCloudPush: false)
+        // or failed disk write can never leave a newer baseline paired with
+        // stale local files. A pull never rewrites the device user's profile.
+        let workspaceSaved = await saveCurrentWorkspaceWhileSerialized(savesProfile: false, enqueuesCloudPush: false)
+        guard workspaceSaved && stockSaved else {
+            return
+        }
 
         let fetchedCompletionIDs = Set(payload.completions.map(\.id))
         let zoneLatestByTask = CloudMerge.latestCompletionDates(

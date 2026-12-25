@@ -328,7 +328,9 @@ extension DataStore {
                     updated.scheduledOverrideDate = nil
                 }
             }
+            let previousSharedSupplies = Self.sharedSupplyNames(in: tasks)
             tasks[idx] = updated
+            let newSharedSupplies = Self.sharedSupplyNames(in: tasks)
             syncReminder(for: updated)
             switch (previousIsPersonal, updated.isPersonal) {
             case (false, true): await makePersonalWhileSerialized(updated, previousSupplies: previousSupplies)
@@ -337,14 +339,29 @@ extension DataStore {
                 // pushed like any changed shared task.
                 await cloudSync.cancelDeletion(of: updated.id, in: activeHouseholdId)
                 await cloudSync.cancelSupplyDeletion(of: Set(updated.supplies), in: activeHouseholdId)
+                if activeHousehold.taskMirror == .privateOnly, newSharedSupplies != previousSharedSupplies {
+                    await store.saveSupplyStock(
+                        supplyStock,
+                        for: activeHouseholdId,
+                        mirror: activeHousehold.taskMirror,
+                        sharedSupplies: newSharedSupplies
+                    )
+                }
                 await persistActiveTasksWhileSerialized(pendingEditTaskID: updated.id)
             case (false, false):
-                let remainingSharedSupplies = Self.sharedSupplyNames(in: tasks)
                 let orphanedSupplies = Set(previousSupplies)
                     .subtracting(updated.supplies)
-                    .subtracting(remainingSharedSupplies)
+                    .subtracting(newSharedSupplies)
                 await queueCloudSupplyDeletion(of: orphanedSupplies, in: activeHouseholdId)
                 await cloudSync.cancelSupplyDeletion(of: Set(updated.supplies), in: activeHouseholdId)
+                if activeHousehold.taskMirror == .privateOnly, newSharedSupplies != previousSharedSupplies {
+                    await store.saveSupplyStock(
+                        supplyStock,
+                        for: activeHouseholdId,
+                        mirror: activeHousehold.taskMirror,
+                        sharedSupplies: newSharedSupplies
+                    )
+                }
                 let sharedChanged = CloudMirror.fingerprint(of: previousTask) != CloudMirror.fingerprint(of: updated)
                 await persistActiveTasksWhileSerialized(pendingEditTaskID: sharedChanged ? updated.id : nil)
             case (true, true):

@@ -54,10 +54,14 @@ enum CloudMerge {
         let localOnly = local.tasks.filter { !cloudTaskIDs.contains($0.id) }
         // Records someone else deleted (a task removed, a completion undone)
         // leave this device too, so they can't come back or be undone twice.
+        // Tasks with unsent local edits stay intact so an offline edit isn't
+        // silently discarded before it can retry or be reconciled.
         let remotelyDeleted = remotelyDeletedIDs(
             seen: local.seenRecordIDs,
             fetched: payload.recordIDs,
-            personal: localPersonalTaskIDs.union(local.completions.filter(\.isPersonal).map(\.id))
+            personal: localPersonalTaskIDs
+                .union(local.completions.filter(\.isPersonal).map(\.id))
+                .union(local.unsentTaskIDs)
         )
         // Evict remotely deleted records and any previously imported spoofed
         // completions (created by another CloudKit user, which is immutable

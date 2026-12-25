@@ -521,12 +521,15 @@ actor TaskStore {
         return [("tasks.json", local.tasks, cloud.tasks), ("task_planning.json", local.planning, cloud.planning)]
     }
 
-    func saveTasks(_ tasks: [HouseholdTask], for householdId: UUID, mirror: TaskMirror) {
+    @discardableResult
+    func saveTasks(_ tasks: [HouseholdTask], for householdId: UUID, mirror: TaskMirror) -> Bool {
         do {
             try writeTaskFiles(tasks, for: householdId, mirror: mirror)
             logger.info("Saved \(tasks.count) tasks for household \(householdId.uuidString, privacy: .public)")
+            return true
         } catch {
             logger.error("Could not save tasks for household \(householdId.uuidString, privacy: .public): \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -716,6 +719,13 @@ actor TaskStore {
 
     private static let supplyStockFilename = "supply_stock.json"
 
+    func hasPrivateSupplyStockMirror(for householdId: UUID) -> Bool {
+        guard let root = iCloudURL else { return true }
+        let privateName = Self.cloudFilename(Self.supplyStockFilename, mirror: .privateOnly)
+        let entry = cloudEntry(privateName, in: Self.householdDir(householdId, in: root))
+        return entry.file || entry.placeholder
+    }
+
     func loadSupplyStock(
         for householdId: UUID,
         mirror: TaskMirror,
@@ -728,16 +738,24 @@ actor TaskStore {
         }
         let privateName = Self.cloudFilename(Self.supplyStockFilename, mirror: .privateOnly)
         let privateCloud = scopedCloud(privateName, householdId: householdId)
+        let localStock = loadValid([String: SupplyStock].self, local: local, cloud: nil)?.value ?? [:]
         let hasPrivateCloud = iCloudURL.map { root in
             let entry = cloudEntry(privateName, in: Self.householdDir(householdId, in: root))
             return entry.file || entry.placeholder
         } ?? false
         guard hasPrivateCloud else {
             // Upgrade path: before any `.privateOnly` save writes
-            // `private_supply_stock.json`, read legacy `supply_stock.json` once.
-            return loadValid([String: SupplyStock].self, local: local, cloud: legacyCloud)?.value ?? [:]
+            // `private_supply_stock.json`, read legacy `supply_stock.json` once
+            // for private supplies and any shared supply missing locally, while
+            // preserving existing local values for shared supplies.
+            let newest = loadValid([String: SupplyStock].self, local: local, cloud: legacyCloud)?.value ?? localStock
+            let legacyOnlyShared = newest.filter { sharedSupplies.contains($0.key) && localStock[$0.key] == nil }
+            let sharedStock = localStock.filter { sharedSupplies.contains($0.key) }
+            let privateStock = newest.filter { !sharedSupplies.contains($0.key) }
+            return legacyOnlyShared
+                .merging(sharedStock) { _, localValue in localValue }
+                .merging(privateStock) { _, privateValue in privateValue }
         }
-        let localStock = loadValid([String: SupplyStock].self, local: local, cloud: nil)?.value ?? [:]
         let newest = loadValid([String: SupplyStock].self, local: local, cloud: privateCloud)?.value ?? localStock
         let sharedStock = localStock.filter { sharedSupplies.contains($0.key) }
         let privateStock = newest.filter { !sharedSupplies.contains($0.key) }

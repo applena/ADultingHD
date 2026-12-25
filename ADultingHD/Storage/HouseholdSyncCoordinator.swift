@@ -283,6 +283,10 @@ final class HouseholdSyncCoordinator {
     /// After each push: whether any of it (or an earlier record) is still unsent.
     var onPushFinished: (@MainActor (_ failed: Bool) -> Void)?
 
+    #if DEBUG
+    var onBeforeIdleStateSave: (@MainActor () async -> Void)?
+    #endif
+
     init(ckSync: CloudKitSync, store: TaskStore) {
         self.ckSync = ckSync
         self.store = store
@@ -359,9 +363,14 @@ final class HouseholdSyncCoordinator {
                mirror.supplyDeletionsInFlight.isEmpty {
                 let generation = baselineGenerations[householdID] ?? 0
                 syncStates[householdID]?.pendingFullPush = false
-                Task { [weak self] in
-                    guard let self,
-                          self.isCurrentGeneration(generation, for: householdID),
+                let previous = pushTail
+                pushTail = Task { [weak self] in
+                    await previous?.value
+                    guard let self else { return }
+                    #if DEBUG
+                    if let hook = self.onBeforeIdleStateSave { await hook() }
+                    #endif
+                    guard self.isCurrentGeneration(generation, for: householdID),
                           let latest = self.syncStates[householdID] else { return }
                     await self.store.saveCloudSyncState(latest, for: householdID)
                 }

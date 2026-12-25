@@ -659,17 +659,19 @@ final class DataStore {
     /// Invariant: no code outside `TaskStore` and this method should call
     /// `store.saveProfile(_:)`, so profile mutations always update
     /// `syncDeviceUser`, `householdIndex`, widgets, and CloudKit pushes.
-    func saveCurrentWorkspaceWhileSerialized(savesProfile: Bool = true, enqueuesCloudPush: Bool = true) async {
+    @discardableResult
+    func saveCurrentWorkspaceWhileSerialized(savesProfile: Bool = true, enqueuesCloudPush: Bool = true) async -> Bool {
         let householdID = activeHouseholdId
         if savesProfile { await store.saveProfile(profile) }
         await store.saveCompletions(completions, mirrors: householdIndex.taskMirrors)
-        guard let household = householdIndex.households.first(where: { $0.id == householdID }) else { return }
+        guard let household = householdIndex.households.first(where: { $0.id == householdID }) else { return false }
 
-        await store.saveTasks(tasks, for: householdID, mirror: household.taskMirror)
+        let tasksSaved = await store.saveTasks(tasks, for: householdID, mirror: household.taskMirror)
         syncDeviceUser(profile, into: householdID)
         await store.saveHouseholdIndex(householdIndex)
         updateWidgetData()
         if enqueuesCloudPush { enqueueCloudPush(for: householdID) }
+        return tasksSaved
     }
 
     // MARK: - iCloud Documents Sync

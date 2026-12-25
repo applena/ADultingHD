@@ -636,17 +636,22 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         }
 
         // First push starts deleting `gone`; second push only saves `dishes` and succeeds.
+        let dishes = task("Dishes")
         localCoordinator.enqueue(snapshot(profile: profile))
         await fulfillment(of: [deleteStarted], timeout: 5)
-        localCoordinator.enqueue(snapshot(tasks: [task("Dishes")], profile: profile))
+        localCoordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
         gate.continuation.finish()
         await localCoordinator.waitForPushes()
 
         XCTAssertEqual(pushResults, [true, true])
 
-        localCoordinator.enqueue(snapshot(tasks: [task("Dishes")], profile: profile))
+        localCoordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
         await localCoordinator.waitForPushes()
         XCTAssertEqual(pushResults.last, false)
+        let succeededDeletes = await scripted.succeededDeletedRecordNames
+        XCTAssertEqual(succeededDeletes, [gone.uuidString])
+        let persisted = await store.loadCloudSyncState(for: household.id)
+        XCTAssertTrue(persisted.pendingDeletions.isEmpty)
     }
 
     func testDeletingOnlyFailedTaskAfterRestoreClearsPendingFullPush() async {
@@ -820,12 +825,22 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
 
         // Drop the failed supply so the idle path clears pendingFullPush asynchronously.
         database.rejectedRecordNames = []
+        let idleSaveStarted = expectation(description: "idle state save paused")
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        coordinator.onBeforeIdleStateSave = {
+            idleSaveStarted.fulfill()
+            for await _ in gate.stream {}
+        }
+        defer { coordinator.onBeforeIdleStateSave = nil }
+
         coordinator.enqueue(snapshot(tasks: [confirmed], profile: profile, supplyStock: [:]))
-        // Immediately persist a deletion intent before the untracked save runs.
+        await fulfillment(of: [idleSaveStarted], timeout: 5)
+        // Persist a deletion intent while the idle save is paused before reading state.
         let pendingDelete = UUID()
         await coordinator.queueDeletion(of: [pendingDelete], in: household.id)
-        await Task.yield()
-        await Task.yield()
+        gate.continuation.finish()
+        await coordinator.waitForPushes()
 
         let persisted = await store.loadCloudSyncState(for: household.id)
         XCTAssertTrue(persisted.pendingDeletions.contains(pendingDelete))
@@ -898,6 +913,7 @@ private actor ScriptedRecordDatabase: CloudKitRecordDatabase {
     private var failedFirstB = false
     private var failedFirstDelete = false
     private(set) var savedTaskNames: [String] = []
+    private(set) var succeededDeletedRecordNames: [String] = []
 
     func setHandler(_ handler: @escaping Handler) { self.handler = handler }
     func takeFirstB() -> Bool {
@@ -935,7 +951,12 @@ private actor ScriptedRecordDatabase: CloudKitRecordDatabase {
             }
         }
         for id in recordIDsToDelete {
-            deletes[id] = outcome == .failDeletes ? .failure(CKError(.networkFailure)) : .success(())
+            if outcome == .failDeletes {
+                deletes[id] = .failure(CKError(.networkFailure))
+            } else {
+                deletes[id] = .success(())
+                succeededDeletedRecordNames.append(id.recordName)
+            }
         }
         return (saves, deletes)
     }

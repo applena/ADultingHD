@@ -1023,6 +1023,8 @@ final class CloudKitPushTests: XCTestCase {
         if expectCloudPush {
             XCTAssertEqual(owned.savedRecords.map(\.recordType), [RecordType.profile], file: file, line: line)
             XCTAssertEqual(owned.requests.count, 1, file: file, line: line)
+            let decoded = owned.savedRecords.first.flatMap(UserProfile.init(from:))
+            XCTAssertEqual(decoded?.avatarState.equipped(slot: .character), item.id, file: file, line: line)
         } else {
             XCTAssertTrue(owned.requests.isEmpty, file: file, line: line)
         }
