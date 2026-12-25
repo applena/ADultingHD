@@ -274,9 +274,7 @@ extension DataStore {
 
     func applyCloudKitPayloadWhileSerialized(_ payload: CloudKitPayload, for target: Household) async {
         // Snapshot before merge for change detection
-        let preProfiles = householdProfiles
-        let preCompletionIDs = Set(completions.map(\.id))
-        let preRank = leaderboard.firstIndex(where: { $0.id == profile.id }).map { $0 + 1 }
+        let activityBefore = activitySnapshot
 
         let syncState = await cloudSync.syncState(for: target.id)
         let pendingDeletions = syncState.pendingDeletions
@@ -334,16 +332,25 @@ extension DataStore {
         await saveCurrentWorkspaceWhileSerialized(savesProfile: false)
         logger.info("☁️ CloudKit pull merged: \(self.tasks.count) tasks, \(self.completions.count) completions")
 
-        detectHouseholdChanges(preProfiles: preProfiles, preCompletionIDs: preCompletionIDs, preRank: preRank)
+        detectHouseholdChanges(since: activityBefore)
         detectNameClashInJoinedHouseholds()
         notificationManager?.reconcileTaskReminders()
     }
 
-    func detectHouseholdChanges(preProfiles: [UserProfile], preCompletionIDs: Set<UUID>, preRank: Int?) {
+    /// What change detection compares against after a reload or pull.
+    var activitySnapshot: HouseholdActivityDetector.Snapshot {
+        .init(
+            profiles: householdProfiles,
+            completionIDs: Set(completions.map(\.id)),
+            contributions: householdContributions
+        )
+    }
+
+    func detectHouseholdChanges(since before: HouseholdActivityDetector.Snapshot) {
         let newActivities = HouseholdActivityDetector.activities(
-            before: .init(profiles: preProfiles, completionIDs: preCompletionIDs, rank: preRank),
+            before: before,
             members: householdProfiles,
-            leaderboard: leaderboard,
+            contributions: householdContributions,
             completions: completions,
             currentUser: profile,
             now: Date()

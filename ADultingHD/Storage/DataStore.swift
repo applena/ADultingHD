@@ -347,11 +347,6 @@ final class DataStore {
         member.id == profile.id ? "You" : member.name
     }
 
-    /// All-time ranking; former members keep their place.
-    var leaderboard: [UserProfile] {
-        activeHousehold.members.sorted { $0.totalXP > $1.totalXP }
-    }
-
     /// Shared completion history belonging to the active household only.
     var householdContributions: [TaskCompletion] {
         Self.completionsForSharing(completions, householdID: activeHouseholdId)
@@ -402,9 +397,7 @@ final class DataStore {
         // Snapshot household state before reload for change detection on subsequent loads
         let wasLoaded = isLoaded
         let previousHouseholdID = activeHouseholdId
-        let preProfiles = wasLoaded ? householdProfiles : []
-        let preCompletionIDs = wasLoaded ? Set(completions.map(\.id)) : []
-        let preRank = wasLoaded ? leaderboard.firstIndex(where: { $0.id == profile.id }).map { $0 + 1 } : nil
+        let activityBefore = wasLoaded ? activitySnapshot : nil
 
         // Resolve the complete workspace into locals first. Publishing the
         // index before its scoped files finish loading would briefly pair the
@@ -496,8 +489,8 @@ final class DataStore {
         updateWidgetData()
         logger.info("DataStore loaded: \(self.tasks.count) tasks, level \(self.profile.level), household '\(self.activeHousehold.name, privacy: .private)'")
 
-        if wasLoaded && previousHouseholdID == activeHouseholdId {
-            detectHouseholdChanges(preProfiles: preProfiles, preCompletionIDs: preCompletionIDs, preRank: preRank)
+        if let activityBefore, previousHouseholdID == activeHouseholdId {
+            detectHouseholdChanges(since: activityBefore)
         }
 
         // The app resumes CloudKit after this local publication so startup is
