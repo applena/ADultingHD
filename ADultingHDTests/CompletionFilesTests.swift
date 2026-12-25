@@ -277,4 +277,21 @@ final class CompletionFilesTests: XCTestCase {
         }
         XCTAssertEqual(try cachedZones(fixture), 0)
     }
+
+    /// An older build on another device can leave a household's records in the
+    /// global file, where they are ignored while it has its own file.
+    @MainActor
+    func testRemovingAHouseholdRewritesAStaleGlobalCopy() async throws {
+        let fixture = try await fixture()
+        let removed = fixture.app.activeHouseholdId
+        await fixture.app.createHousehold(name: "Cabin")
+        let mirrors = fixture.app.householdIndex.taskMirrors
+        let store = TaskStore(directory: fixture.local, cloudDirectory: fixture.cloud)
+        await store.saveCompletions([completion("Stale", household: removed)], mirrors: [:])
+
+        try await fixture.app.deleteHousehold(removed)
+
+        let reloaded = await store.loadCompletions(mirrors: mirrors.filter { $0.key != removed })
+        XCTAssertTrue(reloaded.isEmpty)
+    }
 }

@@ -45,11 +45,10 @@ extension DataStore {
             lostAccessHouseholdIDs.remove(household.id)
         }
         let removedIDs = Set(removed.map(\.id))
-        let countBefore = completions.count
         completions.removeAll { $0.householdId.map(removedIDs.contains) ?? false }
-        if completions.count != countBefore {
-            await store.saveCompletions(completions, mirrors: householdIndex.taskMirrors)
-        }
+        // Even with nothing loaded for them: a stale global copy, ignored
+        // while the household had its own file, would otherwise load again.
+        await store.saveCompletions(completions, mirrors: householdIndex.taskMirrors)
     }
 
     /// Creates a new household and makes it active. UI gates this on Pro for
