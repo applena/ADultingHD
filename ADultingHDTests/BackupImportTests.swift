@@ -204,6 +204,7 @@ final class BackupImportTests: XCTestCase {
         await data.completeTask(oldPersonalTask)
         await data.waitForCloudPushes()
 
+        let oldProfileID = data.profile.id
         let replacedCompletion = try XCTUnwrap(data.completions.first { $0.taskId == replacedTask.id })
         let switchedCompletion = try XCTUnwrap(data.completions.first { $0.taskId == switchedTask.id })
         owned.reset()
@@ -246,6 +247,7 @@ final class BackupImportTests: XCTestCase {
             replacedCompletion.id.uuidString,
             switchedTask.id.uuidString,
             switchedCompletion.id.uuidString,
+            oldProfileID.uuidString,
         ]
         XCTAssertEqual(deletedIDs, expectedDeletions)
         XCTAssertFalse(deletedIDs.contains(oldPersonalTask.id.uuidString))
@@ -338,5 +340,44 @@ final class BackupImportTests: XCTestCase {
         XCTAssertTrue(joined.requests.isEmpty)
         let syncState = await data.cloudSync.syncState(for: household.id)
         XCTAssertTrue(syncState.pendingDeletions.isEmpty)
+    }
+
+    @MainActor
+    func testImportingDifferentProfileIDDeletesOldCloudProfileAndLeavesOneProfile() async throws {
+        let owned = FakeRecordDatabase()
+        let data = try await makeSharedStore(owned: owned)
+        let household = data.activeHousehold
+        let zoneID = CKRecordZone.ID(zoneName: household.zoneName)
+        let oldProfile = data.profile
+        owned.stored[RecordType.profile] = [oldProfile.toCKRecord(zoneID: zoneID)]
+        owned.reset()
+
+        var restoredProfile = UserProfile(name: "Restored Owner")
+        restoredProfile.totalXP = 300
+        let restoredBackup = TaskStore.AppBackup(
+            version: 1,
+            exported: "2026-02-01T12:00:00Z",
+            tasks: [],
+            profile: restoredProfile,
+            completions: []
+        )
+
+        try await data.importData(restoredBackup, into: household)
+        await data.waitForCloudPushes()
+
+        let deletedIDs = Set(owned.requests.flatMap(\.deleted))
+        XCTAssertEqual(deletedIDs, [oldProfile.id.uuidString])
+
+        let savedProfiles = owned.savedRecords.filter { $0.recordType == RecordType.profile }
+        XCTAssertEqual(savedProfiles.map(\.recordID.recordName), [restoredProfile.id.uuidString])
+
+        // Applying the pushed deletions and saves to the zone leaves a single
+        // profile record for the importing member.
+        var zoneProfiles = Dictionary(
+            uniqueKeysWithValues: (owned.stored[RecordType.profile] ?? []).map { ($0.recordID.recordName, $0) }
+        )
+        for id in deletedIDs { zoneProfiles.removeValue(forKey: id) }
+        for record in savedProfiles { zoneProfiles[record.recordID.recordName] = record }
+        XCTAssertEqual(Array(zoneProfiles.keys), [restoredProfile.id.uuidString])
     }
 }

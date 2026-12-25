@@ -785,7 +785,7 @@ final class DataStore {
     private func sharedRecordIDs(for householdID: UUID) -> Set<UUID> {
         let taskIDs = tasks.filter { !$0.isPersonal }.map(\.id)
         let completionIDs = Self.completionsForSharing(completions, householdID: householdID).map(\.id)
-        return Set(taskIDs).union(completionIDs)
+        return Set(taskIDs).union(completionIDs).union([profile.id])
     }
 
     private func syncRestoredBackupToCloudIfNeeded(
