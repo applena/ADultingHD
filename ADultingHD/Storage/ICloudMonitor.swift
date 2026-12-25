@@ -159,11 +159,33 @@ final class ICloudMonitor {
             self.notificationCenter = notificationCenter
         }
 
-        func install(foregroundObserver: NSObjectProtocol, session: MetadataQuerySession) {
-            lock.withLock {
-                self.foregroundObserver = foregroundObserver
-                self.session = session
+        func installForegroundObserver(_ observer: NSObjectProtocol) {
+            let previous = lock.withLock { () -> NSObjectProtocol? in
+                let old = foregroundObserver
+                foregroundObserver = observer
+                return old
             }
+            if let previous {
+                notificationCenter.removeObserver(previous)
+            }
+        }
+
+        func installSession(_ session: MetadataQuerySession) {
+            let previous = lock.withLock { () -> MetadataQuerySession? in
+                let old = self.session
+                self.session = session
+                return old
+            }
+            previous?.stop()
+        }
+
+        func clearSession() {
+            let previous = lock.withLock { () -> MetadataQuerySession? in
+                let old = self.session
+                self.session = nil
+                return old
+            }
+            previous?.stop()
         }
 
         func tearDown() {
@@ -193,7 +215,9 @@ final class ICloudMonitor {
     private let cleanup: CleanupToken
 
     private var isStarted = false
+    private(set) var isQueryActive = false
     private var sessionGeneration: UInt64 = 0
+    private var queryGeneration: UInt64 = 0
     private var availabilityTask: Task<Void, Never>?
     private var debounceTask: Task<Void, Never>?
     private var lastWriteDate = Date.distantPast
@@ -234,60 +258,72 @@ final class ICloudMonitor {
     }
 
     func start() {
-        guard !isRunningUnitTests(), !isStarted else { return }
+        guard !isRunningUnitTests() else { return }
 
-        isStarted = true
-        sessionGeneration &+= 1
-        let generation = sessionGeneration
+        if !isStarted {
+            isStarted = true
+            sessionGeneration &+= 1
+            let generation = sessionGeneration
+
+            refreshICloudAvailability(generation: generation)
+
+            #if os(iOS)
+            let foregroundNotification = UIApplication.willEnterForegroundNotification
+            #else
+            let foregroundNotification = NSApplication.willBecomeActiveNotification
+            #endif
+            let foregroundObserver = notificationCenter.addObserver(
+                forName: foregroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.appDidEnterForeground(generation: generation)
+                }
+            }
+            cleanup.installForegroundObserver(foregroundObserver)
+        }
+
+        guard !isQueryActive else { return }
+
+        isQueryActive = true
+        queryGeneration &+= 1
+        let activeQueryGeneration = queryGeneration
 
         let session = MetadataQuerySession(notificationCenter: notificationCenter)
-
-        refreshICloudAvailability(generation: generation)
-
-        #if os(iOS)
-        let foregroundNotification = UIApplication.willEnterForegroundNotification
-        #else
-        let foregroundNotification = NSApplication.willBecomeActiveNotification
-        #endif
-        let foregroundObserver = notificationCenter.addObserver(
-            forName: foregroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.appDidEnterForeground(generation: generation)
-            }
-        }
-        cleanup.install(foregroundObserver: foregroundObserver, session: session)
+        cleanup.installSession(session)
 
         session.start(
             queryFactory: queryFactory,
             onGatherComplete: { [weak self] in
                 Task { @MainActor in
-                    self?.queryDidFinishGathering(generation: generation)
+                    self?.queryDidFinishGathering(queryGeneration: activeQueryGeneration)
                 }
             },
             onUpdate: { [weak self] in
                 Task { @MainActor in
-                    self?.queryDidUpdate(generation: generation)
+                    self?.queryDidUpdate(queryGeneration: activeQueryGeneration)
                 }
             },
             onStartFailed: { [weak self] in
                 Task { @MainActor in
-                    self?.queryDidFailToStart(generation: generation)
+                    self?.queryDidFailToStart(queryGeneration: activeQueryGeneration)
                 }
             }
         )
     }
 
-    private func queryDidFailToStart(generation: UInt64) {
-        guard isStarted, sessionGeneration == generation else { return }
-        stop()
+    private func queryDidFailToStart(queryGeneration: UInt64) {
+        guard isStarted, isQueryActive, self.queryGeneration == queryGeneration else { return }
+        isQueryActive = false
+        cleanup.clearSession()
     }
 
     func stop() {
         isStarted = false
+        isQueryActive = false
         sessionGeneration &+= 1
+        queryGeneration &+= 1
         availabilityTask?.cancel()
         availabilityTask = nil
         debounceTask?.cancel()
@@ -299,16 +335,16 @@ final class ICloudMonitor {
         lastWriteDate = Date()
     }
 
-    private func queryDidFinishGathering(generation: UInt64) {
-        guard isStarted, sessionGeneration == generation else { return }
+    private func queryDidFinishGathering(queryGeneration: UInt64) {
+        guard isStarted, isQueryActive, self.queryGeneration == queryGeneration else { return }
         logger.info("☁️ initial iCloud gather complete")
         notificationCenter.post(name: .iCloudInitialGatherDidFinish, object: nil)
-        guard isStarted, sessionGeneration == generation else { return }
+        guard isStarted, isQueryActive, self.queryGeneration == queryGeneration else { return }
         scheduleReload()
     }
 
-    private func queryDidUpdate(generation: UInt64) {
-        guard isStarted, sessionGeneration == generation else { return }
+    private func queryDidUpdate(queryGeneration: UInt64) {
+        guard isStarted, isQueryActive, self.queryGeneration == queryGeneration else { return }
         logger.info("☁️ iCloud files changed, scheduling reload")
         scheduleReload()
     }

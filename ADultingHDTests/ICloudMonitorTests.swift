@@ -316,9 +316,13 @@ final class ICloudMonitorTests: XCTestCase {
         monitor.start()
         await fulfillment(of: [firstFinished], timeout: 2.0)
 
-        // Allow the MainActor failure callback to reset the monitor before retrying.
-        await Task.yield()
-        try? await Task.sleep(for: .milliseconds(20))
+        // Wait deterministically for the MainActor failure callback to clear the
+        // failed query session before retrying start().
+        let deadline = Date().addingTimeInterval(2.0)
+        while monitor.isQueryActive && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(monitor.isQueryActive)
 
         monitor.start()
         await fulfillment(of: [secondFinished], timeout: 2.0)
