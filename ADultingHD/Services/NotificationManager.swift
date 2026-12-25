@@ -337,6 +337,8 @@ final class NotificationManager {
     /// Removes every pending notification and returns the preferences to a
     /// fresh install's, so no toggle stays on with nothing scheduled.
     func cancelAll() {
+        // Forget the streak first, so the observers can't plan a warning for it.
+        syncStreakReminder(streak: 0, lastActiveDate: nil)
         resetPreferences()
         // After the reset, whose observers may enqueue a sync or a request.
         taskReminderSync?.cancel()

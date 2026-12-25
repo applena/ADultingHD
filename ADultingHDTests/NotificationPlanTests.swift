@@ -139,20 +139,13 @@ final class NotificationPlanTests: XCTestCase {
         func pendingNotificationRequests() async -> [UNNotificationRequest] { Array(pending.values) }
     }
 
-    private func isolatedDefaults() throws -> UserDefaults {
-        let suite = "test-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        return defaults
-    }
-
     private func pendingDailyTrigger(_ center: FakeCenter) -> DateComponents? {
         (center.pending["daily_reminder"]?.trigger as? UNCalendarNotificationTrigger)?.dateComponents
     }
 
     @MainActor
     func testDailyReminderFollowsAuthorization() throws {
-        let defaults = try isolatedDefaults()
+        let defaults = try freshPreferences()
         defaults.set(true, forKey: "dailyReminderEnabled")
         defaults.set(7, forKey: "reminderHour")
         let center = FakeCenter()
@@ -170,7 +163,7 @@ final class NotificationPlanTests: XCTestCase {
 
     @MainActor
     func testUnknownPermissionKeepsThePendingDailyReminder() throws {
-        let defaults = try isolatedDefaults()
+        let defaults = try freshPreferences()
         defaults.set(true, forKey: PrefKey.dailyReminderEnabled)
         let center = FakeCenter()
         center.add(UNNotificationRequest(identifier: "daily_reminder", content: UNMutableNotificationContent(), trigger: nil), withCompletionHandler: nil)
@@ -184,7 +177,7 @@ final class NotificationPlanTests: XCTestCase {
 
     @MainActor
     func testCancelAllResetsPreferencesAndLeavesNothingPending() throws {
-        let defaults = try isolatedDefaults()
+        let defaults = try freshPreferences()
         let center = FakeCenter()
         let manager = NotificationManager(defaults: defaults, center: center)
         manager.updateAuthorizationStatus(.authorized)
@@ -216,6 +209,12 @@ final class NotificationPlanTests: XCTestCase {
                     "streakReminderEnabled", "streakReminderHour", "streakReminderMinute"] {
             XCTAssertNil(defaults.object(forKey: key), key)
         }
+
+        // The erased streak is forgotten too, and an equal new one is planned.
+        manager.streakReminderHour = 23
+        XCTAssertTrue(center.pending.isEmpty)
+        manager.syncStreakReminder(streak: 3, lastActiveDate: Date())
+        XCTAssertNotNil(center.pending["streak_reminder"])
     }
 
     // MARK: - Delivery

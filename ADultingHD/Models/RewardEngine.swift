@@ -103,7 +103,9 @@ enum RewardEngine {
         profile.coins += completion.totalXP
         profile.totalTasksCompleted += 1
         let ownAfter = ownCompletions + [completion]
-        let streak = Recurrence.computeStreak(from: ownAfter, asOf: now, calendar: calendar)
+        let streak = Recurrence.computeStreak(
+            from: ownAfter, retainedDays: profile.retainedActiveDays, asOf: now, calendar: calendar
+        )
         profile.currentStreak = streak.currentStreak
         profile.longestStreak = streak.longestStreak
         profile.lastActiveDate = streak.lastActiveDate

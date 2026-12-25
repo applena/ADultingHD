@@ -78,4 +78,11 @@ extension XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         return url
     }
+
+    /// Empty preferences for one test, removed when it ends.
+    func freshPreferences() throws -> UserDefaults {
+        let suite = UUID().uuidString
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        return try XCTUnwrap(UserDefaults(suiteName: suite))
+    }
 }

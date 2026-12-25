@@ -91,12 +91,6 @@ final class StorageRecoveryTests: XCTestCase {
         XCTAssertEqual(macAfterRemoval?.activeHouseholdId, cabin.id)
     }
 
-    private func freshPreferences() throws -> UserDefaults {
-        let suite = UUID().uuidString
-        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        return try XCTUnwrap(UserDefaults(suiteName: suite))
-    }
-
     @MainActor
     func testLegacyMigrationWaitsForAnEmptyCloudScanBeforeMirroringDefaults() async throws {
         let root = try temporaryDirectory()

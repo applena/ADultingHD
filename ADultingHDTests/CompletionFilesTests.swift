@@ -184,11 +184,7 @@ final class CompletionFilesTests: XCTestCase {
     ) async throws {
         let app = fixture.app
         let mine = TestFixtures.completion(profileId: app.profile.id, householdId: removed)
-        var theirs = TaskCompletion(
-            id: UUID(), taskId: UUID(), taskName: "Theirs", completedAt: Date(),
-            xpEarned: 10, streakBonus: 0, notes: "Private note", profileId: UUID()
-        )
-        theirs.householdId = removed
+        let theirs = TestFixtures.completion(taskName: "Theirs", profileId: UUID(), householdId: removed)
         let kept = completion("Elsewhere", household: other)
         let orphan = completion("Legacy", household: nil)
         app.completions = [mine, theirs, kept, orphan]
@@ -276,6 +272,41 @@ final class CompletionFilesTests: XCTestCase {
             await fixture.app.leaveJoinedHouseholdForOnboarding()
         }
         XCTAssertEqual(try cachedZones(fixture), 0)
+    }
+
+    /// The delete dialog promises that XP, level and streak are unaffected.
+    @MainActor
+    func testRemovingAHouseholdKeepsTheStreakButNotItsHistory() async throws {
+        let fixture = try await fixture()
+        let app = fixture.app
+        let removed = app.activeHouseholdId
+        app.completions = (0..<3).flatMap { daysAgo in
+            (0..<2).map { _ in
+                TestFixtures.completion(
+                    at: Calendar.current.date(byAdding: .day, value: -daysAgo, to: Date())!,
+                    profileId: app.profile.id, householdId: removed
+                )
+            }
+        }
+        app.refreshStreakState()
+        XCTAssertEqual(app.profile.currentStreak, 3)
+
+        try await app.deleteHousehold(removed)
+        await app.load()
+
+        XCTAssertTrue(app.completions.isEmpty)
+        XCTAssertEqual(app.profile.currentStreak, 3)
+        XCTAssertEqual(app.profile.longestStreak, 3)
+        XCTAssertEqual(app.profile.retainedActiveDays.count, 3)
+
+        // The next completion continues it rather than starting over.
+        await app.addCustomTask(HouseholdTask(
+            id: UUID(), name: "Dishes", description: "", frequency: .daily,
+            estimatedMinutes: 5, difficulty: .easy, supplies: [], isActive: true
+        ))
+        let task = try XCTUnwrap(app.tasks.first)
+        await app.completeTask(task)
+        XCTAssertEqual(app.profile.currentStreak, 3)
     }
 
     /// An older build on another device can leave a household's records in the

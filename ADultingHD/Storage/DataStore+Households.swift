@@ -13,7 +13,10 @@ extension DataStore {
     private func performHouseholdTransitionWhileSerialized(
         _ transition: HouseholdWorkspaceStore.Transition
     ) async {
-        let previousHouseholds = householdIndex.households
+        let removed = transition.removedID.flatMap { id in householdIndex.households.first { $0.id == id } }
+        // Before the index changes: once a household is unlisted, any copy of
+        // its history left in the global file would load again after a crash.
+        if let removed { await eraseHistory(of: removed.id) }
         let snapshot = await householdWorkspaceStore.commit(
             transition,
             to: householdIndex,
@@ -29,26 +32,28 @@ extension DataStore {
             updateWidgetData()
             notificationManager?.reconcileTaskReminders()
         }
-        // Last, so no suspension separates the new index from its workspace.
-        let remainingIDs = Set(snapshot.householdIndex.households.map(\.id))
-        await purgeRemovedHouseholds(previousHouseholds.filter { !remainingIDs.contains($0.id) })
+        if let removed {
+            ckSync.forgetZoneCache(for: removed)
+            cloudSync.forget(householdID: removed.id)
+            lostAccessHouseholdIDs.remove(removed.id)
+        }
     }
 
-    /// Drops what is still held for households removed from this device: their
-    /// history (which the next save would otherwise write to the global,
-    /// iCloud-mirrored completions file), cached zone and sync bookkeeping.
-    private func purgeRemovedHouseholds(_ removed: [Household]) async {
-        guard !removed.isEmpty else { return }
-        for household in removed {
-            ckSync.forgetZoneCache(for: household)
-            cloudSync.forget(householdID: household.id)
-            lostAccessHouseholdIDs.remove(household.id)
+    /// Drops every member's completions in a household being removed, in
+    /// memory and in the global, iCloud-mirrored file. The household's own
+    /// file goes with its directory.
+    private func eraseHistory(of removedID: UUID) async {
+        // Removing a household promises to leave the streak alone, and streaks
+        // are recomputed from history. Saved first, so a crash loses no days.
+        let ownDays = personalCompletions.filter { $0.householdId == removedID }.map(\.completedAt)
+        if !ownDays.isEmpty {
+            profile.retainedActiveDays = Recurrence.onePerDay(profile.retainedActiveDays + ownDays)
+            await store.saveProfile(profile)
         }
-        let removedIDs = Set(removed.map(\.id))
-        completions.removeAll { $0.householdId.map(removedIDs.contains) ?? false }
-        // Even with nothing loaded for them: a stale global copy, ignored
-        // while the household had its own file, would otherwise load again.
-        await store.saveCompletions(completions, mirrors: householdIndex.taskMirrors)
+        completions.removeAll { $0.householdId == removedID }
+        // Even with nothing loaded for it: a stale global copy, ignored while
+        // the household had its own file, would otherwise load again.
+        await store.saveCompletions(completions, mirrors: householdIndex.taskMirrors.filter { $0.key != removedID })
     }
 
     /// Creates a new household and makes it active. UI gates this on Pro for

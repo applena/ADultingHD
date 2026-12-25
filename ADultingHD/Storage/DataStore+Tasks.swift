@@ -520,6 +520,7 @@ extension DataStore {
     func refreshStreakState(asOf date: Date = Date()) {
         let summary = Recurrence.computeStreak(
             from: personalCompletions,
+            retainedDays: profile.retainedActiveDays,
             asOf: date,
             calendar: .current
         )

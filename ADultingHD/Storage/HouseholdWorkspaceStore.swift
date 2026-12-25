@@ -16,6 +16,15 @@ final class HouseholdWorkspaceStore {
         case activate(UUID)
         case removeAndActivate(removedID: UUID, activeID: UUID)
         case removeInactive(UUID)
+
+        /// The household this removes from the device, if any.
+        nonisolated var removedID: UUID? {
+            switch self {
+            case .upsertAndActivate, .activate: nil
+            case .replaceAndActivate(let removedID, let household): removedID == household.id ? nil : removedID
+            case .removeAndActivate(let removedID, _), .removeInactive(let removedID): removedID
+            }
+        }
     }
 
     /// Deleting `id`: drop it if inactive, else switch to another household,
