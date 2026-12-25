@@ -1,5 +1,10 @@
 import XCTest
 import os
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 @testable import ADultingHD
 
 @MainActor
@@ -327,6 +332,65 @@ final class ICloudMonitorTests: XCTestCase {
         monitor.start()
         await fulfillment(of: [secondFinished], timeout: 2.0)
 
+        XCTAssertEqual(firstQuery.startCount, 1)
+        XCTAssertEqual(secondQuery.startCount, 1)
+    }
+
+    func testForegroundRestartsFailedMetadataQueryAndDeliversUpdates() async {
+        let center = NotificationCenter()
+        let firstFinished = expectation(description: "first query.start() finished")
+        let secondFinished = expectation(description: "replacement query.start() finished")
+        let firstQuery = FakeMetadataQuery(startResult: false, onStartFinished: { firstFinished.fulfill() })
+        let secondQuery = FakeMetadataQuery(startResult: true, onStartFinished: { secondFinished.fulfill() })
+
+        let attempt = OSAllocatedUnfairLock(initialState: 0)
+        let monitor = ICloudMonitor(
+            isRunningUnitTests: { false },
+            queryFactory: {
+                let current = attempt.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                return current == 1 ? firstQuery : secondQuery
+            },
+            checkICloudAvailability: { false },
+            notificationCenter: center,
+            debounceInterval: 0.05
+        )
+        defer { monitor.stop() }
+
+        monitor.start()
+        await fulfillment(of: [firstFinished], timeout: 2.0)
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while monitor.isQueryActive && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(monitor.isQueryActive)
+
+        #if os(iOS)
+        let foregroundNotification = UIApplication.willEnterForegroundNotification
+        #else
+        let foregroundNotification = NSApplication.willBecomeActiveNotification
+        #endif
+        center.post(name: foregroundNotification, object: nil)
+        await fulfillment(of: [secondFinished], timeout: 2.0)
+
+        // Wait past the foreground proactive reload debounce before testing an
+        // update from the replacement query.
+        try? await Task.sleep(for: .milliseconds(100))
+
+        let updateSyncReceived = expectation(description: "replacement query update triggers reload")
+        let syncObserver = center.addObserver(forName: .dataDidSync, object: nil, queue: nil) { _ in
+            updateSyncReceived.fulfill()
+        }
+        defer { center.removeObserver(syncObserver) }
+
+        secondQuery.operationQueue?.addOperation {
+            center.post(name: .NSMetadataQueryDidUpdate, object: secondQuery)
+        }
+
+        await fulfillment(of: [updateSyncReceived], timeout: 2.0)
         XCTAssertEqual(firstQuery.startCount, 1)
         XCTAssertEqual(secondQuery.startCount, 1)
     }

@@ -372,6 +372,9 @@ final class ICloudMonitor {
     private func appDidEnterForeground(generation: UInt64) {
         guard isStarted, sessionGeneration == generation else { return }
         logger.info("☁️ app foregrounded — scheduling proactive iCloud sync")
+        if !isQueryActive {
+            start()
+        }
         refreshICloudAvailability(generation: generation)
         scheduleReload()
     }
