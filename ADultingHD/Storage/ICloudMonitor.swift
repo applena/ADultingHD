@@ -55,7 +55,8 @@ private final class MetadataQuerySession: @unchecked Sendable {
     func start(
         queryFactory: @escaping @Sendable () -> any MetadataQuerying,
         onGatherComplete: @escaping @Sendable () -> Void,
-        onUpdate: @escaping @Sendable () -> Void
+        onUpdate: @escaping @Sendable () -> Void,
+        onStartFailed: @escaping @Sendable () -> Void
     ) {
         queue.addOperation { [weak self] in
             guard let self, !self.stopped else { return }
@@ -96,6 +97,13 @@ private final class MetadataQuerySession: @unchecked Sendable {
                 logger.info("☁️ iCloud monitor started")
             } else {
                 logger.warning("☁️ iCloud metadata query failed to start")
+                self.stopped = true
+                for token in self.observerTokens {
+                    self.notificationCenter.removeObserver(token)
+                }
+                self.observerTokens.removeAll()
+                self.query = nil
+                onStartFailed()
             }
         }
     }
@@ -263,8 +271,18 @@ final class ICloudMonitor {
                 Task { @MainActor in
                     self?.queryDidUpdate(generation: generation)
                 }
+            },
+            onStartFailed: { [weak self] in
+                Task { @MainActor in
+                    self?.queryDidFailToStart(generation: generation)
+                }
             }
         )
+    }
+
+    private func queryDidFailToStart(generation: UInt64) {
+        guard isStarted, sessionGeneration == generation else { return }
+        stop()
     }
 
     func stop() {
@@ -310,20 +328,28 @@ final class ICloudMonitor {
 
     private func scheduleReload() {
         debounceTask?.cancel()
-        debounceTask = Task { @MainActor in
+        let debounceInterval = self.debounceInterval
+        let writeSuppressionWindow = self.writeSuppressionWindow
+        let generation = self.sessionGeneration
+        debounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(debounceInterval))
             // A change landing just after our own write may be a genuine
             // remote edit, not our echo: defer it past the window, never drop it.
-            while !Task.isCancelled, let wait = Self.reloadDeferral(
-                sinceLastWrite: Date().timeIntervalSince(lastWriteDate),
-                window: writeSuppressionWindow
-            ) {
+            while !Task.isCancelled {
+                let wait: TimeInterval? = {
+                    guard let self, self.isStarted, self.sessionGeneration == generation else { return nil }
+                    return Self.reloadDeferral(
+                        sinceLastWrite: Date().timeIntervalSince(self.lastWriteDate),
+                        window: writeSuppressionWindow
+                    )
+                }()
+                guard let wait else { break }
                 logger.info("☁️ deferring reload \(String(format: "%.1f", wait))s past a local write")
                 try? await Task.sleep(for: .seconds(wait))
             }
-            guard !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, self.isStarted, self.sessionGeneration == generation else { return }
 
-            notificationCenter.post(name: .dataDidSync, object: nil)
+            self.notificationCenter.post(name: .dataDidSync, object: nil)
             logger.info("☁️ remote sync: triggered data reload")
         }
     }

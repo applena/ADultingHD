@@ -12,6 +12,7 @@ final class ICloudMonitorTests: XCTestCase {
         var results: [Any] = []
 
         private let lock = NSLock()
+        private let startResult: Bool
         private let blockStartUntil: DispatchSemaphore?
         private let onStartEntered: (@Sendable () -> Void)?
         private let onStartFinished: (@Sendable () -> Void)?
@@ -27,11 +28,13 @@ final class ICloudMonitorTests: XCTestCase {
         private(set) var updateToggleEvents: [(name: String, isMainThread: Bool, onQueryQueue: Bool)] = []
 
         init(
+            startResult: Bool = true,
             blockStartUntil: DispatchSemaphore? = nil,
             onStartEntered: (@Sendable () -> Void)? = nil,
             onStartFinished: (@Sendable () -> Void)? = nil,
             onStop: (@Sendable () -> Void)? = nil
         ) {
+            self.startResult = startResult
             self.blockStartUntil = blockStartUntil
             self.onStartEntered = onStartEntered
             self.onStartFinished = onStartFinished
@@ -52,7 +55,7 @@ final class ICloudMonitorTests: XCTestCase {
                 lock.withLock { startGateTimedOut = timedOut }
             }
             onStartFinished?()
-            return true
+            return startResult
         }
 
         func stop() {
@@ -285,5 +288,42 @@ final class ICloudMonitorTests: XCTestCase {
         XCTAssertEqual(query.stopCount, 1)
         XCTAssertEqual(query.stopRanOnMainThread, false)
         XCTAssertTrue(query.stopQueue === query.operationQueue)
+    }
+
+    func testFailedQueryStartResetsStateSoSubsequentStartCanRetry() async {
+        let center = NotificationCenter()
+        let firstFinished = expectation(description: "first query.start() finished")
+        let secondFinished = expectation(description: "second query.start() finished")
+        let firstQuery = FakeMetadataQuery(startResult: false, onStartFinished: { firstFinished.fulfill() })
+        let secondQuery = FakeMetadataQuery(startResult: true, onStartFinished: { secondFinished.fulfill() })
+
+        let attempt = OSAllocatedUnfairLock(initialState: 0)
+        let monitor = ICloudMonitor(
+            isRunningUnitTests: { false },
+            queryFactory: {
+                let current = attempt.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                return current == 1 ? firstQuery : secondQuery
+            },
+            checkICloudAvailability: { false },
+            notificationCenter: center,
+            debounceInterval: 0.05
+        )
+        defer { monitor.stop() }
+
+        monitor.start()
+        await fulfillment(of: [firstFinished], timeout: 2.0)
+
+        // Allow the MainActor failure callback to reset the monitor before retrying.
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(20))
+
+        monitor.start()
+        await fulfillment(of: [secondFinished], timeout: 2.0)
+
+        XCTAssertEqual(firstQuery.startCount, 1)
+        XCTAssertEqual(secondQuery.startCount, 1)
     }
 }
