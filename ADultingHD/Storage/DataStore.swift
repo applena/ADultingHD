@@ -759,16 +759,52 @@ final class DataStore {
                   current.isCloudBacked == destination.isCloudBacked else {
                 throw BackupImportError.staleHousehold
             }
+            let previousSharedRecordIDs = destination.isCloudBacked
+                ? sharedRecordIDs(for: destination.id)
+                : []
             do {
                 try await store.importBackup(backup, householdId: destination.id, mirrors: householdIndex.taskMirrors)
             } catch BackupImportError.saveFailed {
                 // Atomic writes protect individual files, not the whole set.
                 // Publish any partial changes before another mutation saves.
                 await loadSerializedWorkspace()
+                await syncRestoredBackupToCloudIfNeeded(
+                    for: destination,
+                    previousSharedRecordIDs: previousSharedRecordIDs
+                )
                 throw BackupImportError.saveFailed
             }
             await loadSerializedWorkspace()
+            await syncRestoredBackupToCloudIfNeeded(
+                for: destination,
+                previousSharedRecordIDs: previousSharedRecordIDs
+            )
         }
+    }
+
+    private func sharedRecordIDs(for householdID: UUID) -> Set<UUID> {
+        let taskIDs = tasks.filter { !$0.isPersonal }.map(\.id)
+        let completionIDs = Self.completionsForSharing(completions, householdID: householdID).map(\.id)
+        return Set(taskIDs).union(completionIDs)
+    }
+
+    private func syncRestoredBackupToCloudIfNeeded(
+        for destination: Household,
+        previousSharedRecordIDs: Set<UUID>
+    ) async {
+        guard destination.isCloudBacked,
+              activeHouseholdId == destination.id,
+              activeHousehold.isCloudBacked else { return }
+        let restoredSharedRecordIDs = sharedRecordIDs(for: destination.id)
+        let removedIDs = previousSharedRecordIDs.subtracting(restoredSharedRecordIDs)
+        await queueCloudDeletion(of: removedIDs, in: destination.id)
+        if !restoredSharedRecordIDs.isEmpty {
+            await cloudSync.updateSyncState(for: destination.id) {
+                $0.pendingDeletions.subtract(restoredSharedRecordIDs)
+            }
+        }
+        cloudSync.forgetMirror(of: destination.id)
+        enqueueCloudPush(for: destination.id)
     }
 
     func resetAll() async throws {
