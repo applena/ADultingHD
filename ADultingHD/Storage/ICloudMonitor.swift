@@ -39,9 +39,14 @@ extension NSMetadataQuery: MetadataQuerying {}
 private final class MetadataQuerySession: @unchecked Sendable {
     private let queue: OperationQueue
     private let notificationCenter: NotificationCenter
+    private let stopRequested = OSAllocatedUnfairLock(initialState: false)
     private var query: (any MetadataQuerying)?
     private var observerTokens: [NSObjectProtocol] = []
-    private var stopped = false
+    private var tornDown = false
+
+    private var isStopRequested: Bool {
+        stopRequested.withLock { $0 }
+    }
 
     init(notificationCenter: NotificationCenter) {
         let queue = OperationQueue()
@@ -59,7 +64,7 @@ private final class MetadataQuerySession: @unchecked Sendable {
         onStartFailed: @escaping @Sendable () -> Void
     ) {
         queue.addOperation { [weak self] in
-            guard let self, !self.stopped else { return }
+            guard let self, !self.isStopRequested else { return }
 
             let query = queryFactory()
             query.operationQueue = self.queue
@@ -71,7 +76,7 @@ private final class MetadataQuerySession: @unchecked Sendable {
                 object: query,
                 queue: self.queue
             ) { [weak self] _ in
-                guard let self, !self.stopped, let query = self.query else { return }
+                guard let self, !self.isStopRequested, let query = self.query else { return }
                 query.disableUpdates()
                 // Trigger download for any evicted iCloud placeholders — covers
                 // fresh installs where files exist in iCloud but haven't been
@@ -86,23 +91,23 @@ private final class MetadataQuerySession: @unchecked Sendable {
                 object: query,
                 queue: self.queue
             ) { [weak self] _ in
-                guard let self, !self.stopped else { return }
+                guard let self, !self.isStopRequested else { return }
                 onUpdate()
             }
 
             self.query = query
             self.observerTokens = [gatherToken, updateToken]
 
+            guard !self.isStopRequested else {
+                self.tearDownOnQueue(stopQuery: false)
+                return
+            }
+
             if query.start() {
                 logger.info("☁️ iCloud monitor started")
             } else {
                 logger.warning("☁️ iCloud metadata query failed to start")
-                self.stopped = true
-                for token in self.observerTokens {
-                    self.notificationCenter.removeObserver(token)
-                }
-                self.observerTokens.removeAll()
-                self.query = nil
+                self.tearDownOnQueue(stopQuery: false)
                 onStartFailed()
             }
         }
@@ -115,19 +120,26 @@ private final class MetadataQuerySession: @unchecked Sendable {
     }
 
     func stop() {
+        stopRequested.withLock { $0 = true }
         // Retain self through teardown so observer removal, query.stop(), and
         // release of the NSMetadataQuery all happen on `queue` even after the
         // monitor drops its reference.
         queue.addOperation {
-            guard !self.stopped else { return }
-            self.stopped = true
-            for token in self.observerTokens {
-                self.notificationCenter.removeObserver(token)
-            }
-            self.observerTokens.removeAll()
-            self.query?.stop()
-            self.query = nil
+            self.tearDownOnQueue(stopQuery: true)
         }
+    }
+
+    private func tearDownOnQueue(stopQuery: Bool) {
+        guard !tornDown else { return }
+        tornDown = true
+        for token in observerTokens {
+            notificationCenter.removeObserver(token)
+        }
+        observerTokens.removeAll()
+        if stopQuery {
+            query?.stop()
+        }
+        query = nil
     }
 
     private static func triggerEvictedDownloads(from results: [Any]) {
@@ -246,11 +258,19 @@ final class ICloudMonitor {
     /// Apple says not to resolve the ubiquity container on the main thread:
     /// the first call can block while the container is set up.
     private func refreshICloudAvailability(generation: UInt64) {
-        availabilityTask?.cancel()
+        guard availabilityTask == nil else { return }
         let check = checkICloudAvailability
         availabilityTask = Task { @MainActor [weak self] in
-            let available = await Task.detached { check() }.value
-            guard let self, !Task.isCancelled, self.isStarted, self.sessionGeneration == generation else {
+            guard !Task.isCancelled else { return }
+            let available = await Task.detached {
+                guard !Task.isCancelled else { return nil as Bool? }
+                return check()
+            }.value
+            guard let self else { return }
+            if self.sessionGeneration == generation {
+                self.availabilityTask = nil
+            }
+            guard !Task.isCancelled, self.isStarted, self.sessionGeneration == generation, let available else {
                 return
             }
             self.isICloud = available
