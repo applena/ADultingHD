@@ -482,7 +482,7 @@ extension DataStore {
     private func grantAvatarItemWhileSerialized(_ item: AvatarItem) async {
         profile.avatarState.purchase(item)
         profile.avatarState.equip(item)
-        await store.saveProfile(profile)
+        await saveCurrentWorkspaceWhileSerialized()
     }
 
     func purchaseAvatarItem(_ item: AvatarItem) async {
@@ -496,7 +496,7 @@ extension DataStore {
     func equipAvatarItem(_ item: AvatarItem) async {
         await householdWorkspaceStore.withSerializedAccess {
             profile.avatarState.equip(item)
-            await store.saveProfile(profile)
+            await saveCurrentWorkspaceWhileSerialized()
         }
     }
 

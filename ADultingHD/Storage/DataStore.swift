@@ -649,6 +649,10 @@ final class DataStore {
     /// Persist the active workspace while `HouseholdWorkspaceStore` owns the
     /// serialized mutation transaction, so the active id and published state
     /// cannot change between mutation and disk writes.
+    ///
+    /// Invariant: no code outside `TaskStore` and this method should call
+    /// `store.saveProfile(_:)`, so profile mutations always update
+    /// `syncDeviceUser`, `householdIndex`, widgets, and CloudKit pushes.
     func saveCurrentWorkspaceWhileSerialized(savesProfile: Bool = true, enqueuesCloudPush: Bool = true) async {
         let householdID = activeHouseholdId
         if savesProfile { await store.saveProfile(profile) }
