@@ -7,6 +7,7 @@ enum HouseholdActivityEvent {
     case completedTask(name: String, xp: Int)
     case leveledUp(level: Int)
     case achievementUnlocked(name: String)
+    case achievementsUnlocked(count: Int)
     case passedYou(newRank: Int)
 }
 
@@ -28,6 +29,8 @@ struct HouseholdActivity: Identifiable {
             return "\(profileName) reached Level \(level)!"
         case .achievementUnlocked(let name):
             return "\(profileName) unlocked \(name)"
+        case .achievementsUnlocked(let count):
+            return "\(profileName) unlocked \(count) achievements"
         case .passedYou(let rank):
             return "\(profileName) passed you (you're now #\(rank))"
         }
@@ -39,6 +42,7 @@ struct HouseholdActivity: Identifiable {
         case .completedTask: return "\(profileName) is adulting!"
         case .leveledUp: return "\(profileName) leveled up!"
         case .achievementUnlocked: return "\(profileName) unlocked an achievement!"
+        case .achievementsUnlocked(let count): return "\(profileName) unlocked \(count) achievements!"
         case .passedYou: return "\(profileName) passed you!"
         }
     }
@@ -49,6 +53,7 @@ struct HouseholdActivity: Identifiable {
         case .completedTask(let name, let xp): return "Completed '\(name)' for +\(xp) XP"
         case .leveledUp(let level): return "Now Level \(level) on the household leaderboard"
         case .achievementUnlocked(let name): return name
+        case .achievementsUnlocked(let count): return "Unlocked \(count) new achievements"
         case .passedYou(let newRank): return "You dropped to #\(newRank) on the leaderboard. Time to catch up!"
         }
     }
