@@ -555,7 +555,7 @@ final class CloudKitPushTests: XCTestCase {
         owned.zoneNames = [household.zoneName]
         await data.cloudSync.updateSyncState(for: household.id) { $0.seenRecordIDs = [UUID()] }
 
-        try await data.discardLeftoverZone(of: household)
+        try await data.discardUnsharedZone(of: household)
 
         XCTAssertEqual(owned.deletedZoneNames, [household.zoneName])
         let state = await data.cloudSync.syncState(for: household.id)

@@ -79,12 +79,11 @@ extension DataStore {
             let target = activeHousehold
             guard target.ownerIsCurrentUser, target.shareRecordName != nil else { return }
             do {
-                guard try await !ckSync.ownedShareHasParticipants(for: target) else { return }
                 // Former members' last changes exist only in the zone.
                 if try await ckSync.hasCloudZone(for: target) {
                     guard await pullSerializedWorkspaceFromCloudKit(for: target) else { return }
                 }
-                try await discardZone(of: target)
+                guard try await discardUnsharedZone(of: target) else { return }
             } catch {
                 logger.warning("☁️ Kept the unshared household's zone: \(error.localizedDescription, privacy: .private)")
                 return
@@ -96,22 +95,25 @@ extension DataStore {
         }
     }
 
-    /// Before an unshared home is shared: a zone nobody is in, left by an
-    /// older build or an unfinished cleanup, may hold records deleted here
-    /// since. Deletes it, so the invite can't bring them back.
-    func discardLeftoverZone(of target: Household) async throws {
-        guard try await !ckSync.ownedShareHasParticipants(for: target) else { return }
-        try await discardZone(of: target)
-    }
-
-    /// Deletes an owned household's zone and forgets what this device knew
-    /// about it, so nothing missing from a later zone counts as deleted.
-    /// Local tasks, completions and supplies are untouched.
-    private func discardZone(of target: Household) async throws {
+    /// Deletes an owned household's zone, with everything uploaded to it,
+    /// unless someone is in its share, and returns whether it did. Also
+    /// forgets what this device knew about the zone, so nothing missing from
+    /// a later one counts as deleted. Local tasks, completions and supplies
+    /// are untouched.
+    ///
+    /// Run before an unshared home is shared too: a zone left by an older
+    /// build may hold records deleted here since, and the invite must not
+    /// bring them back.
+    @discardableResult
+    func discardUnsharedZone(of target: Household) async throws -> Bool {
         await waitForCloudPushes()
+        // Checked right before deleting: another of the owner's devices can
+        // send an invite at any time.
+        guard try await !ckSync.ownedShareHasParticipants(for: target) else { return false }
         try await ckSync.removeHouseholdCloudData(for: target)
         cloudSync.forgetMirror(of: target.id)
         await cloudSync.updateSyncState(for: target.id) { $0 = CloudSyncState() }
+        return true
     }
 
     /// Lets queued pushes land before a pull or cloud cleanup reads the zone.
@@ -386,7 +388,7 @@ extension DataStore {
         }
         let target = try await isolateLegacyOnboardingHouseholdWhileSerialized()
         if target.shareRecordName == nil {
-            try await discardLeftoverZone(of: target)
+            try await discardUnsharedZone(of: target)
         }
         let share = try await ckSync.createOrFetchShare(for: target)
         #if DEBUG

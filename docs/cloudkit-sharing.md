@@ -146,12 +146,13 @@ as before; only the ambiguous, likely-never-shared case is best-effort.
 ### Unsent invites and Stop Sharing
 
 When the invite sheet closes without sending, or after Stop Sharing,
-`reconcileShareAfterInvite()` checks the share found through the zone's root
-record. If nobody besides the owner is in it (pending invitations count) and
-it has no public link, the app pulls once, deletes the whole zone, resets the
-household's `CloudSyncState`, mirror and zone cache, and only then clears
-`shareRecordName`. Local data stays. If CloudKit can't be read or the deletion
-fails, the name stays so a later invite sheet, deletion or reset can clean up.
+`reconcileShareAfterInvite()` pulls once, then checks the share found through
+the zone's root record. If nobody besides the owner is in it (pending
+invitations count) and it has no public link, the app deletes the whole zone,
+resets the household's `CloudSyncState`, mirror and zone cache, and only then
+clears `shareRecordName`. Local data stays. If CloudKit can't be read or the
+deletion fails, the name stays so a later invite sheet, deletion or reset can
+clean up.
 Preparing an invite for a household with no `shareRecordName` likewise deletes
 a leftover zone that nobody is in before creating the share, so records
 deleted while unshared are never uploaded to a new invitee.
@@ -165,7 +166,7 @@ DataStore.prepareHouseholdShare()
   ├── AppDelegate.registerForRemoteNotifications()
   ├── ckSync.setup()                              ← account status check
   ├── isolateLegacyOnboardingHouseholdWhileSerialized() ← revoke stale reset share
-  ├── discardLeftoverZone(of:)                    ← unshared home: drop an empty-share zone
+  ├── discardUnsharedZone(of:)                    ← unshared home: drop an empty-share zone
   ├── ckSync.createOrFetchShare(for: target)
   │    ├── ensureOwnedZoneExists(for:)            ← idempotent zone create
   │    └── modifyRecords(saving: [root, share],   ← atomic both-or-nothing
