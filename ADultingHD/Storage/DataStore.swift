@@ -210,6 +210,11 @@ final class DataStore {
 
     @ObservationIgnored
     private var dayRolloverObserverTokens: [NSObjectProtocol] = []
+    /// Pre-restore shared record IDs preserved across a partial-write backup
+    /// import failure so a subsequent retry still deletes the original cloud
+    /// records.
+    @ObservationIgnored
+    private var pendingBackupImportBaselineIDs: [UUID: Set<UUID>] = [:]
 
     /// The user has opted into sharing on this device. The `CKContainer`
     /// trap on unsigned builds is guarded in `CloudKitSync.runtimeSupportsCloudKit`.
@@ -760,17 +765,22 @@ final class DataStore {
                 throw BackupImportError.staleHousehold
             }
             let previousSharedRecordIDs = destination.isCloudBacked
-                ? sharedRecordIDs(for: destination.id)
+                ? sharedRecordIDs(for: destination.id).union(pendingBackupImportBaselineIDs[destination.id] ?? [])
                 : []
             do {
                 try await store.importBackup(backup, householdId: destination.id, mirrors: householdIndex.taskMirrors)
             } catch BackupImportError.saveFailed {
                 // Atomic writes protect individual files, not the whole set.
                 // Publish any partial changes before another mutation saves,
-                // without propagating a failed restore to CloudKit.
+                // without propagating a failed restore to CloudKit, while
+                // preserving the pre-restore baseline for a subsequent retry.
+                if destination.isCloudBacked {
+                    pendingBackupImportBaselineIDs[destination.id] = previousSharedRecordIDs
+                }
                 await loadSerializedWorkspace()
                 throw BackupImportError.saveFailed
             }
+            pendingBackupImportBaselineIDs.removeValue(forKey: destination.id)
             await loadSerializedWorkspace()
             await syncRestoredBackupToCloudIfNeeded(
                 for: destination,
@@ -827,6 +837,7 @@ final class DataStore {
         defaults.removeObject(forKey: PrefKey.defaultHouseholdId)
         PrefKey.clearOnboardingState(defaults)
         defaults.removeObject(forKey: PrefKey.householdSharingEnabled)
+        pendingBackupImportBaselineIDs.removeAll()
         tasks = []
         profile = UserProfile()
         completions = []

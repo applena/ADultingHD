@@ -391,9 +391,11 @@ final class BackupImportTests: XCTestCase {
         let household = data.activeHousehold
 
         let existingTask = sampleTask("Existing Shared")
+        let oldProfileID = data.profile.id
         await data.addCustomTask(existingTask)
         await data.completeTask(existingTask)
         await data.waitForCloudPushes()
+        let existingCompletion = try XCTUnwrap(data.completions.first { $0.taskId == existingTask.id })
         owned.reset()
 
         // Block the completions file so writeTaskFiles succeeds but saveCompletions fails.
@@ -402,12 +404,14 @@ final class BackupImportTests: XCTestCase {
         try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
 
         let restoredTask = sampleTask("Partial Restored")
+        let restoredCompletion = TestFixtures.completion(taskId: restoredTask.id, householdId: household.id)
+        let restoredProfile = UserProfile(name: "New Profile")
         let restoredBackup = TaskStore.AppBackup(
             version: 1,
             exported: "2026-02-01T12:00:00Z",
             tasks: [restoredTask],
-            profile: UserProfile(name: "New Profile"),
-            completions: [TestFixtures.completion(taskId: restoredTask.id, householdId: household.id)]
+            profile: restoredProfile,
+            completions: [restoredCompletion]
         )
 
         do {
@@ -417,7 +421,22 @@ final class BackupImportTests: XCTestCase {
 
         await data.waitForCloudPushes()
         XCTAssertTrue(owned.requests.isEmpty)
-        let syncState = await data.cloudSync.syncState(for: household.id)
-        XCTAssertTrue(syncState.pendingDeletions.isEmpty)
+        let syncStateAfterFailure = await data.cloudSync.syncState(for: household.id)
+        XCTAssertTrue(syncStateAfterFailure.pendingDeletions.isEmpty)
+
+        // Unblock and retry: the original pre-failure shared records must still
+        // be deleted from CloudKit when the restore succeeds.
+        try FileManager.default.removeItem(at: blocked)
+        try await data.importData(restoredBackup, into: household)
+        await data.waitForCloudPushes()
+
+        let deletedIDs = Set(owned.requests.flatMap(\.deleted))
+        XCTAssertEqual(deletedIDs, [
+            existingTask.id.uuidString,
+            existingCompletion.id.uuidString,
+            oldProfileID.uuidString,
+        ])
+        let savedTasks = owned.savedRecords.filter { $0.recordType == RecordType.task }.map(\.recordID.recordName)
+        XCTAssertEqual(savedTasks, [restoredTask.id.uuidString])
     }
 }
