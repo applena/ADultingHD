@@ -624,6 +624,64 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         let hasWork = await coordinator.hasUnsentSyncWork(for: household.id, unsent: unsent)
         XCTAssertFalse(hasWork)
     }
+
+    func testPullSeedsTaskBaselineFromFetchedRecordNotMergedLocalCompletion() async throws {
+        let owned = FakeRecordDatabase()
+        owned.persistSavesToStored = true
+        let data = try await makeSharedDataStore(directory: root, owned: owned)
+        await data.pullFromCloudKit()
+
+        var dishes = task("Dishes")
+        let oldDate = TestFixtures.date(2026, 1, 1)
+        dishes.lastCompleted = oldDate
+        await data.addCustomTask(dishes)
+        await data.waitForCloudPushes()
+
+        let householdID = data.activeHouseholdId
+        let zone = CKRecordZone.ID(zoneName: data.activeHousehold.zoneName)
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
+
+        // Simulate an offline completion recorded before the baseline exists.
+        await data.cloudSync.updateSyncState(for: householdID) { $0.baseline = nil }
+        await data.completeTask(dishes)
+        let completion = try XCTUnwrap(data.completions.first { $0.taskId == dishes.id })
+        owned.reset()
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        await data.waitForCloudPushes()
+
+        let savedTask = owned.savedRecords.first { $0.recordID.recordName == dishes.id.uuidString }
+        XCTAssertNotNil(savedTask, "Task timestamp must still be pushed when zone holds an older lastCompleted")
+        XCTAssertEqual(
+            (savedTask?["lastCompleted"] as? Date)?.timeIntervalSince1970 ?? 0,
+            completion.completedAt.timeIntervalSince1970,
+            accuracy: 1.0
+        )
+        XCTAssertTrue(owned.savedRecords.contains { $0.recordID.recordName == completion.id.uuidString })
+    }
+
+    func testRevertingFailedEditToConfirmedValueClearsUnsentChangesWarning() async {
+        let profile = UserProfile()
+        let dishes = task("Dishes")
+        await coordinator.recordShareSnapshot(
+            of: household.id, tasks: [dishes], completionIDs: [], profile: profile, supplyStock: [:]
+        )
+
+        var renamed = dishes
+        renamed.name = "Wash dishes"
+        database.rejectedRecordNames = [dishes.id.uuidString]
+        coordinator.enqueue(snapshot(tasks: [renamed], profile: profile))
+        await coordinator.waitForPushes()
+        XCTAssertEqual(results, [true])
+
+        database.reset()
+        database.rejectedRecordNames = []
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        await coordinator.waitForPushes()
+        XCTAssertTrue(database.requests.isEmpty)
+        XCTAssertEqual(results, [true, false])
+    }
 }
 
 private actor ScriptedRecordDatabase: CloudKitRecordDatabase {

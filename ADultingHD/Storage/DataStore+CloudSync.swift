@@ -365,10 +365,14 @@ extension DataStore {
             }
         }
 
+        let fetchedTasksByID = Dictionary(
+            payload.tasks.filter { merge.cloudTaskIDs.contains($0.id) }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         await cloudSync.recordPull(
             into: target.id,
             remotelyDeleted: merge.remotelyDeleted,
-            tasks: tasks.filter { merge.cloudTaskIDs.contains($0.id) },
+            tasks: Array(fetchedTasksByID.values),
             completionIDs: payload.completions.map(\.id),
             supplyStock: Self.shareableSupplyStock(payload.supplyStock, for: tasks),
             unsent: unsent,

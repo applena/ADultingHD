@@ -304,6 +304,7 @@ final class HouseholdSyncCoordinator {
         var mirror = mirrors[householdID] ?? baseline.map(CloudMirror.init(baseline:)) ?? CloudMirror()
         let profileFingerprint = CloudMirror.fingerprint(of: snapshot.profile)
 
+        let hadUnconfirmed = !(unconfirmed[householdID]?.isEmpty ?? true)
         var changes: CloudMirror.Changes?
         if hasBaseline {
             reconcileUnconfirmed(
@@ -364,6 +365,17 @@ final class HouseholdSyncCoordinator {
                         await self.store.saveCloudSyncState(updated, for: householdID)
                     }
                 }
+            }
+            if hadUnconfirmed,
+               unconfirmed[householdID]?.isEmpty ?? true,
+               syncStates[householdID]?.pendingDeletions.isEmpty ?? true,
+               pendingSupplyDeletions.isEmpty,
+               syncStates[householdID]?.pendingFullPush != true,
+               syncStates[householdID]?.pendingEditTaskIDs.isEmpty ?? true,
+               syncStates[householdID]?.pendingEditSupplyNames.isEmpty ?? true,
+               mirror.deletionsInFlight.isEmpty,
+               mirror.supplyDeletionsInFlight.isEmpty {
+                onPushFinished?(false)
             }
             return
         }
