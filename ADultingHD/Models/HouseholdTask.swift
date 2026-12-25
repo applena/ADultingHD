@@ -358,6 +358,6 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
 // MARK: - Array Extensions
 
 extension Array where Element == HouseholdTask {
-    var totalMinutes: Int { reduce(0) { $0.saturatingAdding($1.estimatedMinutes) } }
-    var totalXP: Int { reduce(0) { $0.saturatingAdding($1.xpReward) } }
+    var totalMinutes: Int { reduce(0) { $0.saturatingAdding(Swift.max(0, $1.estimatedMinutes)) } }
+    var totalXP: Int { reduce(0) { $0.saturatingAdding(Swift.max(0, $1.xpReward)) } }
 }

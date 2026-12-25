@@ -16,7 +16,8 @@ struct UserProfile: Codable, Identifiable {
     var joinDate: Date = Date()
     var avatarState: AvatarState = AvatarState()
 
-    static let maxTotalXP = 1_000_000_000
+    static let maxLevel = 4_472
+    static let maxTotalXP = xpThreshold(for: maxLevel)
     static let maxCoins = 1_000_000_000
     static let maxStreak = 100_000
     static let maxTasksCompleted = 10_000_000
@@ -35,9 +36,10 @@ struct UserProfile: Codable, Identifiable {
         // Total XP for level L = sum(1..L) * 100 = L*(L+1)/2 * 100
         let xp = clampedTotalXP
         guard xp >= 100 else { return 0 }
+        if xp >= Self.maxTotalXP { return Self.maxLevel }
         let k = xp / 100
-        var lvl = max(0, Int((Double(1 + 8 * k).squareRoot() - 1.0) / 2.0))
-        while Self.xpThreshold(for: lvl + 1) <= xp {
+        var lvl = min(Self.maxLevel - 1, max(0, Int((Double(1 + 8 * k).squareRoot() - 1.0) / 2.0)))
+        while lvl < Self.maxLevel && Self.xpThreshold(for: lvl + 1) <= xp {
             lvl += 1
         }
         while lvl > 0 && Self.xpThreshold(for: lvl) > xp {
@@ -51,16 +53,17 @@ struct UserProfile: Codable, Identifiable {
     }
 
     var xpForNextLevel: Int {
-        Self.xpThreshold(for: level + 1)
+        let lvl = level
+        return lvl >= Self.maxLevel ? Self.maxTotalXP : Self.xpThreshold(for: lvl + 1)
     }
 
     var xpProgress: Double {
-        let currentXP = clampedTotalXP
         let lvl = level
+        if lvl >= Self.maxLevel { return 1 }
         let currentLevelXP = Self.xpThreshold(for: lvl)
         let needed = Self.xpThreshold(for: lvl + 1) - currentLevelXP
         guard needed > 0 else { return 0 }
-        let progress = Double(currentXP - currentLevelXP) / Double(needed)
+        let progress = Double(clampedTotalXP - currentLevelXP) / Double(needed)
         return min(max(progress, 0), 1)
     }
 
@@ -69,7 +72,7 @@ struct UserProfile: Codable, Identifiable {
         copy.totalXP = totalXP.clamped(to: 0...Self.maxTotalXP)
         copy.coins = coins.clamped(to: 0...Self.maxCoins)
         copy.currentStreak = currentStreak.clamped(to: 0...Self.maxStreak)
-        copy.longestStreak = longestStreak.clamped(to: 0...Self.maxStreak)
+        copy.longestStreak = max(copy.currentStreak, longestStreak.clamped(to: 0...Self.maxStreak))
         copy.totalTasksCompleted = totalTasksCompleted.clamped(to: 0...Self.maxTasksCompleted)
         return copy
     }

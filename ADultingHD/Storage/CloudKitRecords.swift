@@ -228,10 +228,12 @@ extension UserProfile {
         self.id = id
         self.name = name
         self.avatar = record["avatar"] as? String ?? "person.crop.circle.fill"
+        let sanitizedCurrentStreak = (record["currentStreak"] as? Int ?? 0).clamped(to: 0...Self.maxStreak)
+        let sanitizedLongestStreak = (record["longestStreak"] as? Int ?? 0).clamped(to: 0...Self.maxStreak)
         self.totalXP = (record["totalXP"] as? Int ?? 0).clamped(to: 0...Self.maxTotalXP)
         self.coins = (record["coins"] as? Int ?? 0).clamped(to: 0...Self.maxCoins)
-        self.currentStreak = (record["currentStreak"] as? Int ?? 0).clamped(to: 0...Self.maxStreak)
-        self.longestStreak = (record["longestStreak"] as? Int ?? 0).clamped(to: 0...Self.maxStreak)
+        self.currentStreak = sanitizedCurrentStreak
+        self.longestStreak = max(sanitizedCurrentStreak, sanitizedLongestStreak)
         self.totalTasksCompleted = (record["totalTasksCompleted"] as? Int ?? 0).clamped(to: 0...Self.maxTasksCompleted)
         self.joinDate = record["joinDate"] as? Date ?? Date()
         self.lastActiveDate = record["lastActiveDate"] as? Date

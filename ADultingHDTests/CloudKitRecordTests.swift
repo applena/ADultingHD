@@ -490,5 +490,12 @@ final class CloudKitRecordTests: XCTestCase {
         XCTAssertEqual(decodedMin.longestStreak, 0)
         XCTAssertEqual(decodedMin.totalTasksCompleted, 0)
         XCTAssertEqual(decodedMin.level, 0)
+
+        let inconsistentStreakRecord = profile.toCKRecord(zoneID: zone.zoneID)
+        inconsistentStreakRecord["currentStreak"] = 12 as CKRecordValue
+        inconsistentStreakRecord["longestStreak"] = 3 as CKRecordValue
+        let decodedInconsistent = try XCTUnwrap(UserProfile(from: inconsistentStreakRecord))
+        XCTAssertEqual(decodedInconsistent.currentStreak, 12)
+        XCTAssertEqual(decodedInconsistent.longestStreak, 12)
     }
 }
