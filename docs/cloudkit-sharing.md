@@ -279,11 +279,15 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   personal). Supply stock follows the same rule too: local
   `households/<id>/supply_stock.json` holds the full map, while a cloud-backed
   household mirrors only supplies not referenced by any shared task to
-  `private_supply_stock.json`. Shared-task supplies load from the local copy
-  alone (synced via CloudKit), and personal-only supplies load from whichever
-  of local and `private_supply_stock.json` is newer (falling back once to
-  legacy iCloud `supply_stock.json` on upgrade until the private copy is
-  written). The profile is still mirrored whole, newest copy wins. A save that
+  `private_supply_stock.json`. On upgrade before `private_supply_stock.json`
+  exists, a cloud-backed load falls back once to legacy iCloud
+  `supply_stock.json` for personal supplies and any shared supply missing
+  locally (preserving existing local shared-supply values) until the private
+  copy is written. Once `private_supply_stock.json` exists, shared-task
+  supplies load from the local copy alone (synced via CloudKit), and
+  personal-only supplies load from whichever of local and
+  `private_supply_stock.json` is newer. The profile is still mirrored whole,
+  newest copy wins. A save that
   changes nothing locally never replaces a newer iCloud copy, so switching
   households or joining can't roll back XP earned on another device.
 - **Personal tasks across the user's devices.** Making a shared task personal

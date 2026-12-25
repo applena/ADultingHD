@@ -690,10 +690,10 @@ final class DataStore {
 
         let tasksSaved = await store.saveTasks(tasks, for: householdID, mirror: household.taskMirror)
         syncDeviceUser(profile, into: householdID)
-        await store.saveHouseholdIndex(householdIndex)
+        let indexSaved = await store.saveHouseholdIndex(householdIndex)
         updateWidgetData()
         if enqueuesCloudPush { enqueueCloudPush(for: householdID) }
-        return tasksSaved && completionsSaved
+        return tasksSaved && completionsSaved && indexSaved
     }
 
     // MARK: - iCloud Documents Sync

@@ -410,7 +410,8 @@ extension DataStore {
                 supplyStock,
                 for: householdID,
                 mirror: activeHousehold.taskMirror,
-                sharedSupplies: remainingSharedSupplies
+                sharedSupplies: remainingSharedSupplies,
+                forceMirrorUpdate: true
             )
         }
         await saveCurrentWorkspaceWhileSerialized(savesProfile: false)
