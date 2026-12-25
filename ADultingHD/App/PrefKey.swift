@@ -8,6 +8,10 @@ enum PrefKey {
     static let hasCompletedOnboarding = "hasCompletedOnboarding"
     static let lastKnownPro = "lastKnownPro"
     static let taskDueAlertsEnabled = "taskDueAlertsEnabled"
+    static let dailyReminderEnabled = "dailyReminderEnabled"
+    static let householdActivityEnabled = "householdActivityEnabled"
+    static let reminderHour = "reminderHour"
+    static let reminderMinute = "reminderMinute"
     static let onboardingPlayerName = "onboardingPlayerName"
     /// The onboarding step to resume after a relaunch mid-setup.
     static let onboardingStep = "onboardingStep"

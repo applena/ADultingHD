@@ -4,6 +4,17 @@ import os
 
 private let logger = Logger(subsystem: "net.shadowpuppet.ADultingHD", category: "Notifications")
 
+/// The slice of `UNUserNotificationCenter` that scheduling needs, so tests
+/// can record requests instead of scheduling real ones.
+protocol NotificationScheduling: Sendable {
+    func add(_ request: UNNotificationRequest, withCompletionHandler completionHandler: (@Sendable (Error?) -> Void)?)
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
+    func removeAllPendingNotificationRequests()
+    func pendingNotificationRequests() async -> [UNNotificationRequest]
+}
+
+extension UNUserNotificationCenter: NotificationScheduling {}
+
 @MainActor
 @Observable
 final class NotificationManager {
@@ -16,7 +27,10 @@ final class NotificationManager {
     /// doesn't remove valid task alerts before permission is known.
     private(set) var authorizationStatus: UNAuthorizationStatus? {
         didSet {
-            if oldValue != authorizationStatus { reconcileTaskReminders() }
+            if oldValue != authorizationStatus {
+                reconcileDailyReminder()
+                reconcileTaskReminders()
+            }
             guard isAuthorized != Self.isAuthorized(oldValue) else { return }
             rescheduleStreakReminderFromSnapshot()
         }
@@ -28,10 +42,10 @@ final class NotificationManager {
     /// most one scheduled notification a day; installs from before this
     /// setting existed keep receiving them (decided once, on first launch of
     /// this version).
-    var taskDueAlertsEnabled: Bool = NotificationManager.initialTaskDueAlertsEnabled() {
+    var taskDueAlertsEnabled: Bool {
         didSet {
             guard taskDueAlertsEnabled != oldValue else { return }
-            UserDefaults.standard.set(taskDueAlertsEnabled, forKey: PrefKey.taskDueAlertsEnabled)
+            defaults.set(taskDueAlertsEnabled, forKey: PrefKey.taskDueAlertsEnabled)
             reconcileTaskReminders()
         }
     }
@@ -49,32 +63,28 @@ final class NotificationManager {
 
     /// Reminder Time drives both the daily reminder and per-task alerts.
     var reminderTimeIsUsed: Bool { dailyReminderEnabled || taskDueAlertsEnabled }
-    var householdActivityEnabled: Bool = UserDefaults.standard.bool(forKey: "householdActivityEnabled") {
-        didSet { UserDefaults.standard.set(householdActivityEnabled, forKey: "householdActivityEnabled") }
+    var householdActivityEnabled: Bool {
+        didSet { defaults.set(householdActivityEnabled, forKey: PrefKey.householdActivityEnabled) }
     }
-    var dailyReminderEnabled: Bool = UserDefaults.standard.bool(forKey: "dailyReminderEnabled") {
+    var dailyReminderEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(dailyReminderEnabled, forKey: "dailyReminderEnabled")
-            if dailyReminderEnabled {
-                scheduleDailyReminder()
-            } else {
-                cancelDailyReminder()
-            }
+            defaults.set(dailyReminderEnabled, forKey: PrefKey.dailyReminderEnabled)
+            reconcileDailyReminder()
         }
     }
-    var reminderHour: Int = UserDefaults.standard.object(forKey: "reminderHour") as? Int ?? 9 {
+    var reminderHour: Int {
         didSet {
             guard reminderHour != oldValue else { return }
-            UserDefaults.standard.set(reminderHour, forKey: "reminderHour")
-            if dailyReminderEnabled { scheduleDailyReminder() }
+            defaults.set(reminderHour, forKey: PrefKey.reminderHour)
+            reconcileDailyReminder()
             if taskDueAlertsEnabled { reconcileTaskReminders() }
         }
     }
-    var reminderMinute: Int = UserDefaults.standard.object(forKey: "reminderMinute") as? Int ?? 0 {
+    var reminderMinute: Int {
         didSet {
             guard reminderMinute != oldValue else { return }
-            UserDefaults.standard.set(reminderMinute, forKey: "reminderMinute")
-            if dailyReminderEnabled { scheduleDailyReminder() }
+            defaults.set(reminderMinute, forKey: PrefKey.reminderMinute)
+            reconcileDailyReminder()
             if taskDueAlertsEnabled { reconcileTaskReminders() }
         }
     }
@@ -83,23 +93,23 @@ final class NotificationManager {
     /// warned before losing the streak. It only ever fires while a live
     /// streak is one missed day from dying — see
     /// `Recurrence.streakReminderFireDate`.
-    var streakReminderEnabled: Bool = UserDefaults.standard.object(forKey: PrefKey.streakReminderEnabled) as? Bool ?? true {
+    var streakReminderEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(streakReminderEnabled, forKey: PrefKey.streakReminderEnabled)
+            defaults.set(streakReminderEnabled, forKey: PrefKey.streakReminderEnabled)
             rescheduleStreakReminderFromSnapshot()
         }
     }
-    var streakReminderHour: Int = UserDefaults.standard.object(forKey: PrefKey.streakReminderHour) as? Int ?? 18 {
+    var streakReminderHour: Int {
         didSet {
             guard streakReminderHour != oldValue else { return }
-            UserDefaults.standard.set(streakReminderHour, forKey: PrefKey.streakReminderHour)
+            defaults.set(streakReminderHour, forKey: PrefKey.streakReminderHour)
             rescheduleStreakReminderFromSnapshot()
         }
     }
-    var streakReminderMinute: Int = UserDefaults.standard.object(forKey: PrefKey.streakReminderMinute) as? Int ?? 0 {
+    var streakReminderMinute: Int {
         didSet {
             guard streakReminderMinute != oldValue else { return }
-            UserDefaults.standard.set(streakReminderMinute, forKey: PrefKey.streakReminderMinute)
+            defaults.set(streakReminderMinute, forKey: PrefKey.streakReminderMinute)
             rescheduleStreakReminderFromSnapshot()
         }
     }
@@ -116,11 +126,33 @@ final class NotificationManager {
     /// on this compare instead of paying notification-center round-trips.
     private var appliedStreakPlan: (streak: Int, fireDate: Date?)?
 
-    private let center = UNUserNotificationCenter.current()
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let center: any NotificationScheduling
+
+    private enum Default {
+        static let reminderHour = 9
+        static let reminderMinute = 0
+        static let streakReminderEnabled = true
+        static let streakReminderHour = 18
+        static let streakReminderMinute = 0
+    }
+
+    init(defaults: UserDefaults = .standard, center: any NotificationScheduling = UNUserNotificationCenter.current()) {
+        self.defaults = defaults
+        self.center = center
+        taskDueAlertsEnabled = Self.initialTaskDueAlertsEnabled(defaults: defaults)
+        householdActivityEnabled = defaults.bool(forKey: PrefKey.householdActivityEnabled)
+        dailyReminderEnabled = defaults.bool(forKey: PrefKey.dailyReminderEnabled)
+        reminderHour = defaults.object(forKey: PrefKey.reminderHour) as? Int ?? Default.reminderHour
+        reminderMinute = defaults.object(forKey: PrefKey.reminderMinute) as? Int ?? Default.reminderMinute
+        streakReminderEnabled = defaults.object(forKey: PrefKey.streakReminderEnabled) as? Bool ?? Default.streakReminderEnabled
+        streakReminderHour = defaults.object(forKey: PrefKey.streakReminderHour) as? Int ?? Default.streakReminderHour
+        streakReminderMinute = defaults.object(forKey: PrefKey.streakReminderMinute) as? Int ?? Default.streakReminderMinute
+    }
 
     func requestAuthorization() async {
         do {
-            _ = try await center.requestAuthorization(options: [.alert, .badge, .sound])
+            _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])
         } catch {
             logger.error("Notification auth error: \(error.localizedDescription)")
         }
@@ -130,7 +162,11 @@ final class NotificationManager {
 
     func checkAuthorizationStatus() async {
         guard !ProcessInfo.processInfo.isRunningUnitTests else { return }
-        authorizationStatus = await center.notificationSettings().authorizationStatus
+        updateAuthorizationStatus(await UNUserNotificationCenter.current().notificationSettings().authorizationStatus)
+    }
+
+    func updateAuthorizationStatus(_ status: UNAuthorizationStatus) {
+        authorizationStatus = status
     }
 
     private static func isAuthorized(_ status: UNAuthorizationStatus?) -> Bool {
@@ -143,7 +179,18 @@ final class NotificationManager {
         }
     }
 
-    func scheduleDailyReminder() {
+    /// Makes the pending daily reminder match the toggle and permission.
+    /// While permission is still unknown, an enabled reminder is left alone.
+    private func reconcileDailyReminder() {
+        guard !dailyReminderEnabled || authorizationStatus != nil else { return }
+        if dailyReminderEnabled && isAuthorized {
+            scheduleDailyReminder()
+        } else {
+            cancelDailyReminder()
+        }
+    }
+
+    private func scheduleDailyReminder() {
         var components = DateComponents()
         components.hour = reminderHour
         components.minute = reminderMinute
@@ -156,7 +203,7 @@ final class NotificationManager {
         logger.info("Daily reminder scheduled for \(self.reminderHour):\(String(format: "%02d", self.reminderMinute))")
     }
 
-    func cancelDailyReminder() {
+    private func cancelDailyReminder() {
         center.removePendingNotificationRequests(withIdentifiers: ["daily_reminder"])
     }
 
@@ -287,10 +334,34 @@ final class NotificationManager {
         return (Array(existing.keys), additions)
     }
 
+    /// Removes every pending notification and returns the preferences to a
+    /// fresh install's, so no toggle stays on with nothing scheduled.
     func cancelAll() {
+        resetPreferences()
+        // After the reset, whose observers may enqueue a sync or a request.
         taskReminderSync?.cancel()
         taskReminderSync = nil
         center.removeAllPendingNotificationRequests()
+    }
+
+    private func resetPreferences() {
+        // Toggles first, so the time observers have nothing to reschedule.
+        dailyReminderEnabled = false
+        taskDueAlertsEnabled = false
+        householdActivityEnabled = false
+        reminderHour = Default.reminderHour
+        reminderMinute = Default.reminderMinute
+        streakReminderEnabled = Default.streakReminderEnabled
+        streakReminderHour = Default.streakReminderHour
+        streakReminderMinute = Default.streakReminderMinute
+        // Last, because the observers above write the keys back. Task alerts
+        // keep their stored `false`: an absent value is re-decided from the
+        // onboarding flag, which would turn alerts on after the next setup.
+        for key in [PrefKey.dailyReminderEnabled, PrefKey.householdActivityEnabled,
+                    PrefKey.reminderHour, PrefKey.reminderMinute, PrefKey.streakReminderEnabled,
+                    PrefKey.streakReminderHour, PrefKey.streakReminderMinute] {
+            defaults.removeObject(forKey: key)
+        }
     }
 
     func notifyHouseholdActivity(_ activity: HouseholdActivity) {
