@@ -993,7 +993,7 @@ final class DataStoreTests: XCTestCase {
 
         // Seed HouseholdSyncCoordinator state.
         await dataStore.cloudSync.queueDeletion(of: [UUID()], in: previousHouseholdID)
-        dataStore.cloudSync.recordShareSnapshot(
+        await dataStore.cloudSync.recordShareSnapshot(
             of: previousHouseholdID,
             tasks: [],
             completionIDs: [],

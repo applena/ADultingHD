@@ -867,19 +867,26 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
     func testResetAllClearsMirrorsAndSyncStates() async {
         let profile = UserProfile()
         let dishes = task("Dishes")
-        coordinator.recordShareSnapshot(
+        await coordinator.recordShareSnapshot(
             of: household.id, tasks: [dishes], completionIDs: [], profile: profile,
             supplyStock: ["Soap": .low]
         )
         await coordinator.queueDeletion(of: [UUID()], in: household.id)
 
+        await store.resetAllData()
         coordinator.resetAll()
 
-        // Mirror cleared: re-enqueueing the same snapshot sends dishes again.
+        // Cached sync state and mirror are cleared: syncState reloads empty
+        // (no stale baseline or pending deletions) and enqueue sends nothing
+        // until a new baseline is established.
+        let reloadedState = await coordinator.syncState(for: household.id)
+        XCTAssertTrue(reloadedState.pendingDeletions.isEmpty)
+        XCTAssertNil(reloadedState.baseline)
+
         coordinator.enqueue(snapshot(tasks: [dishes], profile: profile, supplyStock: ["Soap": .low]))
         await coordinator.waitForPushes()
-        let savedTasks = database.savedRecords.filter { $0.recordType == RecordType.task }
-        XCTAssertEqual(savedTasks.map(\.recordID.recordName), [dishes.id.uuidString])
+        XCTAssertTrue(database.requests.flatMap(\.deleted).isEmpty)
+        XCTAssertTrue(database.savedRecords.isEmpty)
     }
 }
 
