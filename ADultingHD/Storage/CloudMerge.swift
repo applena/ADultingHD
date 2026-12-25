@@ -71,10 +71,14 @@ enum CloudMerge {
         ) + localOnly.filter { !remotelyDeleted.contains($0.id) }
 
         // Queued pushes landed before this pull, so the zone's levels are
-        // the newest anyone set.
-        let stockChanged = payload.supplyStock.contains { local.supplyStock[$0.key] != $0.value }
+        // the newest anyone set — but only apply levels for supplies still
+        // referenced by a shared task so stale/legacy cloud records never
+        // overwrite a newer local level for a personal-only supply.
+        let sharedSupplies = Set(tasks.lazy.filter { !$0.isPersonal }.flatMap(\.supplies))
+        let sharedCloudStock = payload.supplyStock.filter { sharedSupplies.contains($0.key) }
+        let stockChanged = sharedCloudStock.contains { local.supplyStock[$0.key] != $0.value }
         let supplyStock = stockChanged
-            ? local.supplyStock.merging(payload.supplyStock) { _, remote in remote }
+            ? local.supplyStock.merging(sharedCloudStock) { _, remote in remote }
             : nil
 
         return Result(
