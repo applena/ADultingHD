@@ -119,6 +119,7 @@ final class CloudKitSync {
     /// zone I/O.
     private let recordDatabases: (owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase)?
     private let recordAuthorship: (CKRecord) -> (creator: String?, lastModifier: String?)
+    private var currentUserRecordName: String?
     private let zoneCache: CloudKitZoneCache
     private let usesSystemCloudKit: Bool
 
@@ -126,6 +127,7 @@ final class CloudKitSync {
         self.usesSystemCloudKit = usesSystemCloudKit
         recordDatabases = nil
         recordAuthorship = Self.systemRecordAuthorship
+        currentUserRecordName = nil
         zoneCache = CloudKitZoneCache(directory: usesSystemCloudKit ? CloudKitZoneCache.defaultDirectory : nil)
     }
 
@@ -144,11 +146,13 @@ final class CloudKitSync {
         owned: any CloudKitRecordDatabase,
         joined: any CloudKitRecordDatabase,
         zoneCacheDirectory: URL? = nil,
-        recordAuthorship: @escaping (CKRecord) -> (creator: String?, lastModifier: String?) = CloudKitSync.systemRecordAuthorship
+        recordAuthorship: @escaping (CKRecord) -> (creator: String?, lastModifier: String?) = CloudKitSync.systemRecordAuthorship,
+        currentUserRecordName: String? = nil
     ) {
         usesSystemCloudKit = true
         recordDatabases = (owned, joined)
         self.recordAuthorship = recordAuthorship
+        self.currentUserRecordName = currentUserRecordName
         zoneCache = CloudKitZoneCache(directory: zoneCacheDirectory)
         isAvailable = true
     }
@@ -174,6 +178,7 @@ final class CloudKitSync {
                 isAvailable = false
                 return
             }
+            currentUserRecordName = try? await container.userRecordID().recordName
             isAvailable = true
             syncError = nil
             logger.info("☁️ CloudKit ready")
@@ -723,13 +728,22 @@ final class CloudKitSync {
             throw CloudKitSyncError.iCloudUnavailable(status: syncError ?? "unknown")
         }
         do {
+            if currentUserRecordName == nil, recordDatabases == nil, usesSystemCloudKit {
+                currentUserRecordName = try? await container.userRecordID().recordName
+            }
+            let currentUser = currentUserRecordName
+            let normalizeUser: (String?) -> String? = { name in
+                guard let name else { return nil }
+                if let currentUser, name == currentUser { return CKCurrentUserDefaultName }
+                return name
+            }
             let zone = Dictionary(grouping: try await fetchZone(of: household), by: \.recordType)
             let t = zone[RecordType.task] ?? []
             let c = zone[RecordType.completion] ?? []
             let p = zone[RecordType.profile] ?? []
             let s = zone[RecordType.supplyStock] ?? []
             let profilePairs = p.compactMap { record in
-                UserProfile(from: record).map { (profile: $0, creator: recordAuthorship(record).creator) }
+                UserProfile(from: record).map { (profile: $0, creator: normalizeUser(recordAuthorship(record).creator)) }
             }
             let decodedProfiles = profilePairs.map(\.profile)
             let profileCreators = Dictionary(
@@ -737,13 +751,14 @@ final class CloudKitSync {
                 uniquingKeysWith: { first, _ in first }
             )
             let formerMemberIDs = zone[CKRecord.SystemType.share]?.lazy.compactMap { $0 as? CKShare }.first
-                .flatMap { Self.acceptedUserRecordNames(of: $0, household: household) }
+                .flatMap { Self.acceptedUserRecordNames(of: $0, household: household, currentUserRecordName: currentUser) }
                 .map { accepted in
                     Self.formerMemberIDs(profiles: profilePairs.map { ($0.profile.id, $0.creator) }, acceptedUserRecordNames: accepted)
                 }
             let inviterName = household.ownerUserRecordName.flatMap { ownerRecordName in
-                profilePairs.lazy
-                    .filter { $0.creator == ownerRecordName }
+                let normalizedOwner = normalizeUser(ownerRecordName)
+                return profilePairs.lazy
+                    .filter { $0.creator == normalizedOwner }
                     .compactMap { $0.profile.name.trimmedNilIfEmpty }
                     .first
             }
@@ -755,16 +770,18 @@ final class CloudKitSync {
                 // previously cached spoofs can still be evicted.
                 if let id = UUID(uuidString: record.recordID.recordName) {
                     let authorship = recordAuthorship(record)
-                    if authorship.creator != nil || authorship.lastModifier != nil {
+                    let creator = normalizeUser(authorship.creator)
+                    let lastModifier = normalizeUser(authorship.lastModifier)
+                    if creator != nil || lastModifier != nil {
                         completionAuthorship[id] = .init(
-                            creator: authorship.creator,
-                            lastModifier: authorship.lastModifier
+                            creator: creator,
+                            lastModifier: lastModifier
                         )
                     }
-                    if Self.isOtherCloudKitUser(authorship.creator) {
+                    if Self.isOtherCloudKitUser(creator, currentUserRecordName: currentUser) {
                         otherUserCreatedCompletionIDs.insert(id)
                     }
-                    if Self.isOtherCloudKitUser(authorship.lastModifier) {
+                    if Self.isOtherCloudKitUser(lastModifier, currentUserRecordName: currentUser) {
                         otherUserModifiedCompletionIDs.insert(id)
                     }
                 }
@@ -799,9 +816,14 @@ final class CloudKitSync {
     /// Whether a user record name identifies a CloudKit user other than the
     /// current signed-in user. Nil metadata (e.g. unsaved in-memory records in
     /// unit tests) is not flagged.
-    nonisolated static func isOtherCloudKitUser(_ userRecordName: String?) -> Bool {
+    nonisolated static func isOtherCloudKitUser(
+        _ userRecordName: String?,
+        currentUserRecordName: String? = nil
+    ) -> Bool {
         guard let userRecordName else { return false }
-        return userRecordName != CKCurrentUserDefaultName
+        if userRecordName == CKCurrentUserDefaultName { return false }
+        if let currentUserRecordName, userRecordName == currentUserRecordName { return false }
+        return true
     }
 
     /// Members whose profile was written by someone no longer in the share.
@@ -818,8 +840,13 @@ final class CloudKitSync {
     /// Who has accepted `share`, by user record name, including the owner and
     /// this device's user. Nil when an accepted participant's identity isn't
     /// known, since their profiles can't be told apart from former members'.
-    private static func acceptedUserRecordNames(of share: CKShare, household: Household) -> Set<String>? {
+    private static func acceptedUserRecordNames(
+        of share: CKShare,
+        household: Household,
+        currentUserRecordName: String? = nil
+    ) -> Set<String>? {
         var names: Set<String> = [CKCurrentUserDefaultName]
+        if let currentUserRecordName { names.insert(currentUserRecordName) }
         if let owner = household.ownerUserRecordName { names.insert(owner) }
         for participant in share.participants where participant.acceptanceStatus == .accepted {
             guard let name = participant.userIdentity.userRecordID?.recordName else { return nil }

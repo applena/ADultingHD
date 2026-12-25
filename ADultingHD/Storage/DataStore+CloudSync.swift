@@ -457,7 +457,9 @@ extension DataStore {
         // The throwing upload prevents a newer task/profile save from reaching
         // CloudKit first and prevents presenting an incomplete share.
         let sharedTasks = tasks.filter { !$0.isPersonal }
-        let shareableCompletions = Self.completionsForSharing(completions, householdID: sharedTarget.id)
+        let shareableCompletions = Self.completionsForSharing(
+            completions, householdID: sharedTarget.id, authoredBy: profile.id
+        )
         let shareableStock = Self.shareableSupplyStock(supplyStock, for: sharedTasks)
         // A household shared before may still hold records of tasks made
         // personal while it wasn't shared, or supplies only personal tasks use.

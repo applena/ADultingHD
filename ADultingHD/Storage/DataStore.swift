@@ -281,8 +281,16 @@ final class DataStore {
     /// Unknown legacy provenance stays local unless migration can attribute it
     /// to exactly one workspace. Catalog task IDs alone are not ownership.
     /// Personal completions never leave the user's devices.
-    static func completionsForSharing(_ completions: [TaskCompletion], householdID: UUID) -> [TaskCompletion] {
-        completions.filter { $0.householdId == householdID && !$0.isPersonal }
+    static func completionsForSharing(
+        _ completions: [TaskCompletion],
+        householdID: UUID,
+        authoredBy profileID: UUID? = nil
+    ) -> [TaskCompletion] {
+        completions.filter { completion in
+            completion.householdId == householdID
+                && !completion.isPersonal
+                && (profileID.map { completion.isBy($0) } ?? true)
+        }
     }
 
     /// Optional spatial organization for screens that explicitly opt into a
@@ -807,7 +815,9 @@ final class DataStore {
 
     private func sharedRecordIDs(for householdID: UUID) -> Set<UUID> {
         let taskIDs = tasks.filter { !$0.isPersonal }.map(\.id)
-        let completionIDs = Self.completionsForSharing(completions, householdID: householdID).map(\.id)
+        let completionIDs = Self.completionsForSharing(
+            completions, householdID: householdID, authoredBy: profile.id
+        ).map(\.id)
         return Set(taskIDs).union(completionIDs).union([profile.id])
     }
 

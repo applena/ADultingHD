@@ -54,9 +54,14 @@ struct TaskCompletion: Codable, Identifiable {
     /// `periodBonuses` (those are added straight to `profile.totalXP`, not
     /// attributed to a single task) — the canonical sum wherever a single
     /// completion's XP is displayed or totaled.
-    var totalXP: Int { max(0, xpEarned).saturatingAdding(max(0, streakBonus)) }
+    var totalXP: Int {
+        xpEarned.clamped(to: 0...Self.maxXPEarned)
+            .saturatingAdding(streakBonus.clamped(to: 0...Self.maxStreakBonus))
+    }
     /// The consistency bonuses this completion earned.
-    var periodBonusTotal: Int { periodBonuses?.values.reduce(0) { $0.saturatingAdding(max(0, $1)) } ?? 0 }
+    var periodBonusTotal: Int {
+        periodBonuses?.values.reduce(0) { $0.saturatingAdding($1.clamped(to: 0...Self.maxPeriodBonus)) } ?? 0
+    }
 
     static func sanitizedPeriodBonuses(_ bonuses: [String: Int]?) -> [String: Int]? {
         bonuses?.mapValues { $0.clamped(to: 0...maxPeriodBonus) }

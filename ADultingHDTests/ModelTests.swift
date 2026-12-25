@@ -308,8 +308,8 @@ final class ModelTests: XCTestCase {
             xpEarned: Int.max, streakBonus: Int.max, notes: nil,
             periodBonuses: ["daily": Int.max, "weekly": Int.max]
         )
-        XCTAssertEqual(maxCompletion.totalXP, Int.max)
-        XCTAssertEqual(maxCompletion.periodBonusTotal, Int.max)
+        XCTAssertEqual(maxCompletion.totalXP, TaskCompletion.maxXPEarned + TaskCompletion.maxStreakBonus)
+        XCTAssertEqual(maxCompletion.periodBonusTotal, TaskCompletion.maxPeriodBonus * 2)
 
         let minCompletion = TaskCompletion(
             id: UUID(), taskId: UUID(), taskName: "Min", completedAt: Date(),
@@ -389,7 +389,8 @@ final class ModelTests: XCTestCase {
         let entriesB = WeeklyLeaderboard.entries(
             members: [alice], completions: orderB, referenceDate: now, calendar: calendar
         )
-        XCTAssertEqual(entriesA.first?.weeklyXP, Int.max)
+        let expectedClampedXP = TaskCompletion.maxXPEarned + TaskCompletion.maxStreakBonus + 1
+        XCTAssertEqual(entriesA.first?.weeklyXP, expectedClampedXP)
         XCTAssertEqual(entriesA.first?.weeklyXP, entriesB.first?.weeklyXP)
         XCTAssertEqual(entriesA.first?.taskCount, 3)
 
@@ -403,7 +404,7 @@ final class ModelTests: XCTestCase {
         )
         let today = calendar.startOfDay(for: now)
         XCTAssertEqual(statsA.completionCount, 3)
-        XCTAssertEqual(statsA.days[today]?.xp, Int.max)
+        XCTAssertEqual(statsA.days[today]?.xp, expectedClampedXP)
         XCTAssertEqual(statsA.days[today]?.xp, statsB.days[today]?.xp)
         XCTAssertEqual(statsA.days[today]?.count, 3)
     }

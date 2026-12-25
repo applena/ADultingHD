@@ -136,7 +136,9 @@ final class HouseholdSyncCoordinator {
         let unsent = snapshot.completions.filter { !mirror.completionIDs.contains($0.id) }
         let changes = mirror.takeChanges(
             tasks: snapshot.tasks,
-            shareableCompletions: DataStore.completionsForSharing(unsent, householdID: householdID),
+            shareableCompletions: DataStore.completionsForSharing(
+                unsent, householdID: householdID, authoredBy: snapshot.profile.id
+            ),
             profileData: try? CloudMirror.encoder.encode(snapshot.profile),
             supplyStock: snapshot.supplyStock
         )

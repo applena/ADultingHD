@@ -936,4 +936,43 @@ final class CloudKitPushTests: XCTestCase {
         XCTAssertTrue(data.canUndoCompletion(syncedSameAppleID))
         XCTAssertFalse(data.canUndoCompletion(syncedHousemate))
     }
+
+    func testPullAcceptsCurrentUsersOwnCompletionsWithConcreteUserRecordName() async throws {
+        let concreteUser = "_currentAccountRecordID"
+        var authorshipByRecordName: [String: (creator: String?, lastModifier: String?)] = [:]
+        let sync = CloudKitSync(
+            owned: owned,
+            joined: FakeRecordDatabase(),
+            recordAuthorship: { record in
+                authorshipByRecordName[record.recordID.recordName] ?? (nil, nil)
+            },
+            currentUserRecordName: concreteUser
+        )
+        let data = try await sharedStore(ckSync: sync)
+        let dishes = task("Dishes")
+        await data.addCustomTask(dishes)
+        await data.waitForCloudPushes()
+        let zone = zoneID(data.activeHousehold)
+
+        let ownFromOtherDevice = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 2, 1),
+            profileId: data.profile.id, householdId: data.activeHouseholdId
+        )
+        let spoofedFromOtherUser = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 2, 2),
+            profileId: data.profile.id, householdId: data.activeHouseholdId
+        )
+        authorshipByRecordName[ownFromOtherDevice.id.uuidString] = (concreteUser, concreteUser)
+        authorshipByRecordName[spoofedFromOtherUser.id.uuidString] = ("_otherUser", "_otherUser")
+
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
+        owned.stored[RecordType.completion] = [
+            ownFromOtherDevice.toCKRecord(zoneID: zone),
+            spoofedFromOtherUser.toCKRecord(zoneID: zone),
+        ]
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        XCTAssertEqual(data.completions.map(\.id), [ownFromOtherDevice.id])
+    }
 }
