@@ -141,16 +141,51 @@ private final class MetadataQuerySession: @unchecked Sendable {
 final class ICloudMonitor {
     static let shared = ICloudMonitor()
 
+    private final class CleanupToken: @unchecked Sendable {
+        private let lock = NSLock()
+        private let notificationCenter: NotificationCenter
+        private var foregroundObserver: NSObjectProtocol?
+        private var session: MetadataQuerySession?
+
+        init(notificationCenter: NotificationCenter) {
+            self.notificationCenter = notificationCenter
+        }
+
+        func install(foregroundObserver: NSObjectProtocol, session: MetadataQuerySession) {
+            lock.withLock {
+                self.foregroundObserver = foregroundObserver
+                self.session = session
+            }
+        }
+
+        func tearDown() {
+            let (observer, session) = lock.withLock {
+                let current = (foregroundObserver, self.session)
+                foregroundObserver = nil
+                self.session = nil
+                return current
+            }
+            if let observer {
+                notificationCenter.removeObserver(observer)
+            }
+            session?.stop()
+        }
+
+        deinit {
+            tearDown()
+        }
+    }
+
     private let isRunningUnitTests: () -> Bool
     private let queryFactory: @Sendable () -> any MetadataQuerying
     private let checkICloudAvailability: @Sendable () -> Bool
     private let notificationCenter: NotificationCenter
     private let debounceInterval: TimeInterval
     private let writeSuppressionWindow: TimeInterval
+    private let cleanup: CleanupToken
 
-    private var querySession: MetadataQuerySession?
+    private var isStarted = false
     private var sessionGeneration: UInt64 = 0
-    private var foregroundObserver: NSObjectProtocol?
     private var availabilityTask: Task<Void, Never>?
     private var debounceTask: Task<Void, Never>?
     private var lastWriteDate = Date.distantPast
@@ -173,6 +208,7 @@ final class ICloudMonitor {
         self.notificationCenter = notificationCenter
         self.debounceInterval = debounceInterval
         self.writeSuppressionWindow = writeSuppressionWindow
+        self.cleanup = CleanupToken(notificationCenter: notificationCenter)
     }
 
     /// Apple says not to resolve the ubiquity container on the main thread:
@@ -182,7 +218,7 @@ final class ICloudMonitor {
         let check = checkICloudAvailability
         availabilityTask = Task { @MainActor [weak self] in
             let available = await Task.detached { check() }.value
-            guard let self, !Task.isCancelled, self.querySession != nil, self.sessionGeneration == generation else {
+            guard let self, !Task.isCancelled, self.isStarted, self.sessionGeneration == generation else {
                 return
             }
             self.isICloud = available
@@ -190,13 +226,13 @@ final class ICloudMonitor {
     }
 
     func start() {
-        guard !isRunningUnitTests(), querySession == nil else { return }
+        guard !isRunningUnitTests(), !isStarted else { return }
 
+        isStarted = true
         sessionGeneration &+= 1
         let generation = sessionGeneration
 
         let session = MetadataQuerySession(notificationCenter: notificationCenter)
-        querySession = session
 
         refreshICloudAvailability(generation: generation)
 
@@ -205,7 +241,7 @@ final class ICloudMonitor {
         #else
         let foregroundNotification = NSApplication.willBecomeActiveNotification
         #endif
-        foregroundObserver = notificationCenter.addObserver(
+        let foregroundObserver = notificationCenter.addObserver(
             forName: foregroundNotification,
             object: nil,
             queue: .main
@@ -214,6 +250,7 @@ final class ICloudMonitor {
                 self?.appDidEnterForeground(generation: generation)
             }
         }
+        cleanup.install(foregroundObserver: foregroundObserver, session: session)
 
         session.start(
             queryFactory: queryFactory,
@@ -231,17 +268,13 @@ final class ICloudMonitor {
     }
 
     func stop() {
+        isStarted = false
         sessionGeneration &+= 1
         availabilityTask?.cancel()
         availabilityTask = nil
         debounceTask?.cancel()
         debounceTask = nil
-        if let foregroundObserver {
-            notificationCenter.removeObserver(foregroundObserver)
-            self.foregroundObserver = nil
-        }
-        querySession?.stop()
-        querySession = nil
+        cleanup.tearDown()
     }
 
     func markLocalWrite() {
@@ -249,21 +282,21 @@ final class ICloudMonitor {
     }
 
     private func queryDidFinishGathering(generation: UInt64) {
-        guard querySession != nil, sessionGeneration == generation else { return }
+        guard isStarted, sessionGeneration == generation else { return }
         logger.info("☁️ initial iCloud gather complete")
         notificationCenter.post(name: .iCloudInitialGatherDidFinish, object: nil)
-        guard querySession != nil, sessionGeneration == generation else { return }
+        guard isStarted, sessionGeneration == generation else { return }
         scheduleReload()
     }
 
     private func queryDidUpdate(generation: UInt64) {
-        guard querySession != nil, sessionGeneration == generation else { return }
+        guard isStarted, sessionGeneration == generation else { return }
         logger.info("☁️ iCloud files changed, scheduling reload")
         scheduleReload()
     }
 
     private func appDidEnterForeground(generation: UInt64) {
-        guard querySession != nil, sessionGeneration == generation else { return }
+        guard isStarted, sessionGeneration == generation else { return }
         logger.info("☁️ app foregrounded — scheduling proactive iCloud sync")
         refreshICloudAvailability(generation: generation)
         scheduleReload()

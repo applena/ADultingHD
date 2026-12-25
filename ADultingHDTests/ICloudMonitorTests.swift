@@ -15,22 +15,27 @@ final class ICloudMonitorTests: XCTestCase {
         private let blockStartUntil: DispatchSemaphore?
         private let onStartEntered: (@Sendable () -> Void)?
         private let onStartFinished: (@Sendable () -> Void)?
+        private let onStop: (@Sendable () -> Void)?
 
         private(set) var startCount = 0
         private(set) var stopCount = 0
         private(set) var startRanOnMainThread: Bool?
         private(set) var startQueue: OperationQueue?
+        private(set) var stopRanOnMainThread: Bool?
+        private(set) var stopQueue: OperationQueue?
         private(set) var startGateTimedOut = false
         private(set) var updateToggleEvents: [(name: String, isMainThread: Bool, onQueryQueue: Bool)] = []
 
         init(
             blockStartUntil: DispatchSemaphore? = nil,
             onStartEntered: (@Sendable () -> Void)? = nil,
-            onStartFinished: (@Sendable () -> Void)? = nil
+            onStartFinished: (@Sendable () -> Void)? = nil,
+            onStop: (@Sendable () -> Void)? = nil
         ) {
             self.blockStartUntil = blockStartUntil
             self.onStartEntered = onStartEntered
             self.onStartFinished = onStartFinished
+            self.onStop = onStop
         }
 
         func start() -> Bool {
@@ -51,9 +56,14 @@ final class ICloudMonitorTests: XCTestCase {
         }
 
         func stop() {
+            let isMain = Thread.isMainThread
+            let currentQueue = OperationQueue.current
             lock.withLock {
                 stopCount += 1
+                stopRanOnMainThread = isMain
+                stopQueue = currentQueue
             }
+            onStop?()
         }
 
         func disableUpdates() {
@@ -247,5 +257,33 @@ final class ICloudMonitorTests: XCTestCase {
         wait(for: [syncReceived], timeout: 2.0)
         wait(for: [gatherNotPosted], timeout: 0.1)
         XCTAssertTrue(syncOnMainThread.withLock { $0 })
+    }
+
+    func testReleasingStartedMonitorWithoutStopTearsDownQueryOnQueue() {
+        let center = NotificationCenter()
+        let startFinished = expectation(description: "query.start() finished")
+        let stopFinished = expectation(description: "query.stop() called on teardown")
+        let query = FakeMetadataQuery(
+            onStartFinished: { startFinished.fulfill() },
+            onStop: { stopFinished.fulfill() }
+        )
+
+        var monitor: ICloudMonitor? = ICloudMonitor(
+            isRunningUnitTests: { false },
+            queryFactory: { query },
+            checkICloudAvailability: { false },
+            notificationCenter: center,
+            debounceInterval: 0.05
+        )
+        monitor?.start()
+        wait(for: [startFinished], timeout: 2.0)
+
+        // Release without calling stop(); teardown must still run on the query queue.
+        monitor = nil
+        wait(for: [stopFinished], timeout: 2.0)
+
+        XCTAssertEqual(query.stopCount, 1)
+        XCTAssertEqual(query.stopRanOnMainThread, false)
+        XCTAssertTrue(query.stopQueue === query.operationQueue)
     }
 }
