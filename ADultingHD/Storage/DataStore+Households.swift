@@ -43,20 +43,19 @@ extension DataStore {
     }
 
     /// Drops every member's completions in a household being removed, in
-    /// memory and in the global, iCloud-mirrored file. The household's own
-    /// file goes with its directory.
+    /// memory and on disk, including the global, iCloud-mirrored file.
     private func eraseHistory(of removedID: UUID) async {
         // Removing a household promises to leave the streak alone, and streaks
-        // are recomputed from history. Saved first, so a crash loses no days.
+        // are recomputed from history. The profile is saved before the
+        // completions, so a crash loses no days.
         let ownDays = personalCompletions.filter { $0.householdId == removedID }.map(\.completedAt)
         if !ownDays.isEmpty {
             profile.retainedActiveDays = Recurrence.onePerDay(profile.retainedActiveDays + ownDays)
-            await store.saveProfile(profile)
         }
         completions.removeAll { $0.householdId == removedID }
         // Even with nothing loaded for it: a stale global copy, ignored while
         // the household had its own file, would otherwise load again.
-        await store.saveCompletions(completions, mirrors: householdIndex.taskMirrors.filter { $0.key != removedID })
+        await saveCurrentWorkspaceWhileSerialized(enqueuesCloudPush: false)
     }
 
     /// Creates a new household and makes it active. UI gates this on Pro for

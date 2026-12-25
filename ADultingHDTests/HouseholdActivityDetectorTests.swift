@@ -203,10 +203,11 @@ final class HouseholdActivityDetectorTests: XCTestCase {
             xpEarned: 30, streakBonus: 0, notes: nil, profileId: alexNow.id
         )
 
-        let result = HouseholdActivityDetector.activities(
-            before: .init(profiles: [me, alexBefore], completionIDs: [], rank: 1),
-            members: [me, alexNow], leaderboard: [me, alexNow],
-            completions: [completion], currentUser: me, now: now
+        let mine = chore(by: me, xp: 50)
+
+        let result = detect(
+            me: me, known: [me, alexBefore], members: [me, alexNow],
+            before: [mine], after: [mine, completion]
         )
 
         XCTAssertEqual(events(result).sorted(), [

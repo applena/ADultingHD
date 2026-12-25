@@ -1036,7 +1036,9 @@ final class DataStoreTests: XCTestCase {
         dataStore.cloudSyncProblem = .unreachable
 
         // Seed NotificationManager streak state.
-        let notificationManager = NotificationManager()
+        let notificationManager = NotificationManager(
+            defaults: try freshPreferences(), center: NotificationPlanTests.FakeCenter()
+        )
         notificationManager.syncStreakReminder(streak: 5, lastActiveDate: Date())
         XCTAssertEqual(notificationManager.streakSnapshot.streak, 5)
         XCTAssertNotNil(notificationManager.appliedStreakPlan)

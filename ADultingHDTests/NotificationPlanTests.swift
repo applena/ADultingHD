@@ -126,7 +126,7 @@ final class NotificationPlanTests: XCTestCase {
 
     // MARK: - Daily reminder and reset
 
-    private final class FakeCenter: NotificationScheduling, @unchecked Sendable {
+    final class FakeCenter: NotificationScheduling, @unchecked Sendable {
         private(set) var pending: [String: UNNotificationRequest] = [:]
 
         func add(_ request: UNNotificationRequest, withCompletionHandler completionHandler: (@Sendable (Error?) -> Void)?) {
@@ -136,6 +136,7 @@ final class NotificationPlanTests: XCTestCase {
             identifiers.forEach { pending[$0] = nil }
         }
         func removeAllPendingNotificationRequests() { pending = [:] }
+        func removeAllDeliveredNotifications() {}
         func pendingNotificationRequests() async -> [UNNotificationRequest] { Array(pending.values) }
     }
 

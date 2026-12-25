@@ -685,8 +685,6 @@ final class HouseholdSyncCoordinator {
         if !cancelledWhileInFlight.isEmpty {
             mirrors[householdID]?.forgetSupplies(cancelledWhileInFlight)
         }
-        // Missing only once forgotten: don't bring its state back.
-        guard syncStates[householdID] != nil else { return }
         await updateSyncState(for: householdID) {
             $0.pendingDeletions.subtract(recordDeletions)
             $0.seenRecordIDs.subtract(recordDeletions)
@@ -903,10 +901,14 @@ final class HouseholdSyncCoordinator {
     }
 
     /// The household was removed from this device: drop everything held for
-    /// it. Pushes already queued still send, but record nothing.
+    /// it. Unlike `forgetMirror`, saves nothing, because its directory is
+    /// gone; a push still in flight or queued stops and records nothing.
     func forget(householdID: UUID) {
-        forgetMirror(of: householdID)
+        baselineGenerations[householdID, default: 0] &+= 1
+        mirrors[householdID] = nil
         syncStates[householdID] = nil
+        unconfirmed[householdID] = nil
+        enqueueRevisions[householdID] = nil
     }
 
     /// Lets queued pushes land before a pull or cloud cleanup reads the zone.

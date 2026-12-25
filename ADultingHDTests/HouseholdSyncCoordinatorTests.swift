@@ -10,7 +10,6 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
     private var database: FakeRecordDatabase!
     private var coordinator: HouseholdSyncCoordinator!
     private var household: Household!
-    private var store: TaskStore!
     private var results: [Bool] = []
 
     override func setUp() async throws {
@@ -20,7 +19,6 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: cleanupRoot) }
         store = TaskStore(directory: root)
         database = FakeRecordDatabase()
-        store = TaskStore(directory: root)
         coordinator = HouseholdSyncCoordinator(
             ckSync: CloudKitSync(owned: database, joined: FakeRecordDatabase()),
             store: store
@@ -918,6 +916,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
     func testForgettingAHouseholdDropsItsStateEvenWithAPushInFlight() async {
         let profile = UserProfile()
         let dishes = task("Dishes")
+        await seedEmptyBaseline(profile: profile)
         coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
         await coordinator.queueDeletion(of: [UUID()], in: household.id)
         let stored = await store.loadCloudSyncState(for: household.id)
@@ -936,6 +935,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(afterPush, stored, "The forgotten push wrote nothing")
         var onDisk = CloudSyncState()
         onDisk.seenRecordIDs = [UUID()]
+        onDisk.baseline = CloudSyncBaseline()
         await store.saveCloudSyncState(onDisk, for: household.id)
         let state = await coordinator.syncState(for: household.id)
         XCTAssertEqual(state, onDisk, "Nothing was cached for the forgotten household")

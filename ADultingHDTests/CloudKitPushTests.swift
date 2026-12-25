@@ -1024,7 +1024,8 @@ final class CloudKitPushTests: XCTestCase {
             line: line
         )
         XCTAssertEqual(
-            data.leaderboard.first?.avatarState.equipped(slot: .character),
+            WeeklyLeaderboard.entries(members: data.householdProfiles, completions: data.householdContributions)
+                .first?.profile.avatarState.equipped(slot: .character),
             item.id,
             file: file,
             line: line

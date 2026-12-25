@@ -10,6 +10,7 @@ protocol NotificationScheduling: Sendable {
     func add(_ request: UNNotificationRequest, withCompletionHandler completionHandler: (@Sendable (Error?) -> Void)?)
     func removePendingNotificationRequests(withIdentifiers identifiers: [String])
     func removeAllPendingNotificationRequests()
+    func removeAllDeliveredNotifications()
     func pendingNotificationRequests() async -> [UNNotificationRequest]
 }
 
@@ -334,18 +335,17 @@ final class NotificationManager {
         return (Array(existing.keys), additions)
     }
 
-    /// Removes every pending notification and returns the preferences to a
+    /// Removes every pending and delivered notification and returns the preferences to a
     /// fresh install's, so no toggle stays on with nothing scheduled.
     func cancelAll() {
         // Forget the streak first, so the observers can't plan a warning for it.
-        syncStreakReminder(streak: 0, lastActiveDate: nil)
+        streakSnapshot = (0, nil)
         resetPreferences()
         // After the reset, whose observers may enqueue a sync or a request.
         taskReminderSync?.cancel()
         taskReminderSync = nil
         center.removeAllPendingNotificationRequests()
         center.removeAllDeliveredNotifications()
-        streakSnapshot = (0, nil)
         appliedStreakPlan = nil
     }
 
