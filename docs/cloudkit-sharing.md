@@ -21,7 +21,8 @@ separate household without accepting the share.
 Adding keeps all existing homes separate. Merging copies missing shared
 chores from a selected owned home, retaining destination edits and clearing
 assignees who are not members of the invited home. Personal chores are skipped,
-and no stock is copied for their supplies. The original home stays available as a backup;
+and stock is not copied for supplies used only by them. The original home
+stays available as a backup;
 membership and completion history are not copied, and XP is not duplicated.
 The merge copies supply stock only for supplies used by shared chores. Those
 levels are not part of the merge upload, which sends only chores; they reach
