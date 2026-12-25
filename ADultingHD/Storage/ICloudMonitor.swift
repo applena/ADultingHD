@@ -230,7 +230,8 @@ final class ICloudMonitor {
     private(set) var isQueryActive = false
     private var sessionGeneration: UInt64 = 0
     private var queryGeneration: UInt64 = 0
-    private var availabilityTask: Task<Void, Never>?
+    private var availabilityWorker: Task<Bool?, Never>?
+    private var needsFollowUpAvailabilityRefresh = false
     private var debounceTask: Task<Void, Never>?
     private var lastWriteDate = Date.distantPast
 
@@ -258,22 +259,28 @@ final class ICloudMonitor {
     /// Apple says not to resolve the ubiquity container on the main thread:
     /// the first call can block while the container is set up.
     private func refreshICloudAvailability(generation: UInt64) {
-        guard availabilityTask == nil else { return }
+        if availabilityWorker != nil {
+            needsFollowUpAvailabilityRefresh = true
+            return
+        }
+        needsFollowUpAvailabilityRefresh = false
         let check = checkICloudAvailability
-        availabilityTask = Task { @MainActor [weak self] in
-            guard !Task.isCancelled else { return }
-            let available = await Task.detached {
-                guard !Task.isCancelled else { return nil as Bool? }
-                return check()
-            }.value
+        let worker = Task.detached { () -> Bool? in
+            guard !Task.isCancelled else { return nil }
+            return check()
+        }
+        availabilityWorker = worker
+        Task { @MainActor [weak self] in
+            let available = await worker.value
             guard let self else { return }
-            if self.sessionGeneration == generation {
-                self.availabilityTask = nil
+            self.availabilityWorker = nil
+            if self.isStarted, self.sessionGeneration == generation, let available {
+                self.isICloud = available
             }
-            guard !Task.isCancelled, self.isStarted, self.sessionGeneration == generation, let available else {
-                return
+            if self.isStarted, self.needsFollowUpAvailabilityRefresh {
+                self.needsFollowUpAvailabilityRefresh = false
+                self.refreshICloudAvailability(generation: self.sessionGeneration)
             }
-            self.isICloud = available
         }
     }
 
@@ -344,8 +351,8 @@ final class ICloudMonitor {
         isQueryActive = false
         sessionGeneration &+= 1
         queryGeneration &+= 1
-        availabilityTask?.cancel()
-        availabilityTask = nil
+        needsFollowUpAvailabilityRefresh = false
+        availabilityWorker?.cancel()
         debounceTask?.cancel()
         debounceTask = nil
         cleanup.tearDown()

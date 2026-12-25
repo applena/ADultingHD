@@ -373,12 +373,13 @@ final class ICloudMonitorTests: XCTestCase {
         #else
         let foregroundNotification = NSApplication.willBecomeActiveNotification
         #endif
+        let foregroundSyncReceived = expectation(description: "proactive foreground reload fires")
+        let foregroundSyncObserver = center.addObserver(forName: .dataDidSync, object: nil, queue: nil) { _ in
+            foregroundSyncReceived.fulfill()
+        }
         center.post(name: foregroundNotification, object: nil)
-        await fulfillment(of: [secondFinished], timeout: 2.0)
-
-        // Wait past the foreground proactive reload debounce before testing an
-        // update from the replacement query.
-        try? await Task.sleep(for: .milliseconds(100))
+        await fulfillment(of: [secondFinished, foregroundSyncReceived], timeout: 2.0)
+        center.removeObserver(foregroundSyncObserver)
 
         let updateSyncReceived = expectation(description: "replacement query update triggers reload")
         let syncObserver = center.addObserver(forName: .dataDidSync, object: nil, queue: nil) { _ in
