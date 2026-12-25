@@ -766,6 +766,7 @@ final class DataStore {
                   current.isCloudBacked == destination.isCloudBacked else {
                 throw BackupImportError.staleHousehold
             }
+            let previousProfileID = profile.id
             let existingState = destination.isCloudBacked
                 ? await cloudSync.syncState(for: destination.id)
                 : nil
@@ -791,6 +792,7 @@ final class DataStore {
                 // Publish any partial changes before another mutation saves,
                 // without propagating a failed restore to CloudKit, keeping the
                 // persisted pre-restore baseline for a subsequent retry.
+                await replacePreviousMemberIfNeeded(previousProfileID: previousProfileID)
                 await loadSerializedWorkspace()
                 throw BackupImportError.saveFailed
             } catch {
@@ -804,12 +806,48 @@ final class DataStore {
                 }
                 throw error
             }
+            await replacePreviousMemberIfNeeded(previousProfileID: previousProfileID)
             await loadSerializedWorkspace()
             await syncRestoredBackupToCloudIfNeeded(
                 for: destination,
                 previousSharedRecordIDs: previousSharedRecordIDs,
                 previousSharedSupplies: previousSharedSupplies
             )
+        }
+    }
+
+    /// Removes `previousProfileID` from `members` in non-cloud-backed households
+    /// and replaces it with `restoredProfile` when a backup restores a different
+    /// profile identity, preventing a duplicate solo-user entry.
+    nonisolated static func replacingPreviousMember(
+        in index: HouseholdIndex,
+        previousProfileID: UUID,
+        with restoredProfile: UserProfile
+    ) -> HouseholdIndex {
+        guard previousProfileID != restoredProfile.id else { return index }
+        var updated = index
+        for position in updated.households.indices where !updated.households[position].isCloudBacked {
+            guard updated.households[position].members.contains(where: { $0.id == previousProfileID }) else {
+                continue
+            }
+            updated.households[position].members.removeAll { $0.id == previousProfileID }
+            updated.households[position].formerMemberIDs.remove(previousProfileID)
+            updated.households[position].upsertMember(restoredProfile)
+        }
+        return updated
+    }
+
+    private func replacePreviousMemberIfNeeded(previousProfileID: UUID) async {
+        let savedProfile = await store.loadProfile()
+        guard savedProfile.id != previousProfileID,
+              let savedIndex = await store.loadHouseholdIndex() else { return }
+        let updated = Self.replacingPreviousMember(
+            in: savedIndex,
+            previousProfileID: previousProfileID,
+            with: savedProfile
+        )
+        if updated.households.map({ $0.members.map(\.id) }) != savedIndex.households.map({ $0.members.map(\.id) }) {
+            await store.saveHouseholdIndex(updated)
         }
     }
 
