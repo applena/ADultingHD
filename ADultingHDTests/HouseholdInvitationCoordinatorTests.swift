@@ -76,4 +76,28 @@ final class HouseholdInvitationCoordinatorTests: XCTestCase {
         XCTAssertEqual(info("one").invitationID, info("one").invitationID)
         XCTAssertNotEqual(info("one").invitationID, info("two").invitationID)
     }
+
+    func testResetAllClearsPendingQueuedOnboardingAcceptedAndLinkError() async throws {
+        let share = info("zone")
+        var accepts = 0
+        let accept: @MainActor () async throws -> HouseholdShareInfo = { accepts += 1; return share }
+
+        coordinator.stage(Invite(id: "a"))
+        coordinator.stage(Invite(id: "b"))
+        coordinator.stageOnboarding(Invite(id: "onboard"))
+        coordinator.linkError = HouseholdShareDiagnostic(message: "Err", code: "E1", technicalDetails: "detail")
+        _ = try await coordinator.accepted(share.invitationID, accept: accept)
+        XCTAssertEqual(accepts, 1)
+
+        coordinator.resetAll()
+
+        XCTAssertNil(coordinator.pending)
+        XCTAssertNil(coordinator.onboardingShare)
+        XCTAssertNil(coordinator.linkError)
+        coordinator.decline()
+        XCTAssertNil(coordinator.pending, "Queued invitations must also be cleared")
+
+        _ = try await coordinator.accepted(share.invitationID, accept: accept)
+        XCTAssertEqual(accepts, 2, "Accepted share cache must be cleared on resetAll")
+    }
 }

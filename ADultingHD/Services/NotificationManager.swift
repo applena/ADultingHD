@@ -107,14 +107,14 @@ final class NotificationManager {
     /// Last streak state handed to `syncStreakReminder` — kept so the
     /// Settings toggles/time picker and the `isAuthorized` flip can re-plan
     /// the pending warning without a back-reference to `DataStore`.
-    private var streakSnapshot: (streak: Int, lastActiveDate: Date?) = (0, nil)
+    private(set) var streakSnapshot: (streak: Int, lastActiveDate: Date?) = (0, nil)
 
     /// The (streak, fireDate) pair last applied to the notification center
     /// (`fireDate == nil` means "nothing pending"). Re-syncs that compute
     /// an identical plan — the dominant case: every iCloud-triggered
     /// reload, every completion's pre-insert streak refresh — early-return
     /// on this compare instead of paying notification-center round-trips.
-    private var appliedStreakPlan: (streak: Int, fireDate: Date?)?
+    private(set) var appliedStreakPlan: (streak: Int, fireDate: Date?)?
 
     private let center = UNUserNotificationCenter.current()
 
@@ -291,6 +291,9 @@ final class NotificationManager {
         taskReminderSync?.cancel()
         taskReminderSync = nil
         center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+        streakSnapshot = (0, nil)
+        appliedStreakPlan = nil
     }
 
     func notifyHouseholdActivity(_ activity: HouseholdActivity) {

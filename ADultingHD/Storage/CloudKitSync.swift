@@ -1065,6 +1065,11 @@ final class CloudKitSync {
         zoneCache.remove(zoneKey(for: household))
     }
 
+    /// Drops every cached zone copy (in memory and on disk).
+    func forgetAllZoneCaches() {
+        zoneCache.removeAll()
+    }
+
     private func zoneKey(for household: Household) -> String {
         let zoneID = zoneID(for: household)
         return "\(zoneID.ownerName)|\(zoneID.zoneName)"

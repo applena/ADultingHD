@@ -133,4 +133,22 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         await coordinator.waitForPushes()
         XCTAssertFalse(database.requests.isEmpty, "A forgotten mirror sends everything again")
     }
+
+    func testResetAllClearsMirrorsAndSyncStates() async {
+        let profile = UserProfile()
+        let dishes = task("Dishes")
+        coordinator.recordShareSnapshot(
+            of: household.id, tasks: [dishes], completionIDs: [], profile: profile,
+            supplyStock: ["Soap": .low]
+        )
+        await coordinator.queueDeletion(of: [UUID()], in: household.id)
+
+        coordinator.resetAll()
+
+        // Mirror cleared: re-enqueueing the same snapshot sends dishes again.
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile, supplyStock: ["Soap": .low]))
+        await coordinator.waitForPushes()
+        let savedTasks = database.savedRecords.filter { $0.recordType == RecordType.task }
+        XCTAssertEqual(savedTasks.map(\.recordID.recordName), [dishes.id.uuidString])
+    }
 }
