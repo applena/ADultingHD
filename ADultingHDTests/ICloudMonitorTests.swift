@@ -11,26 +11,37 @@ import AppKit
 final class ICloudMonitorTests: XCTestCase {
 
     private final class FakeMetadataQuery: MetadataQuerying, @unchecked Sendable {
-        var operationQueue: OperationQueue?
+        struct Snapshot: @unchecked Sendable {
+            var operationQueue: OperationQueue?
+            var startCount = 0
+            var stopCount = 0
+            var startRanOnMainThread: Bool?
+            var startQueue: OperationQueue?
+            var stopRanOnMainThread: Bool?
+            var stopQueue: OperationQueue?
+            var startGateTimedOut = false
+            var updateToggleEvents: [(name: String, isMainThread: Bool, onQueryQueue: Bool)] = []
+        }
+
         var searchScopes: [Any] = []
         var predicate: NSPredicate?
         var results: [Any] = []
 
-        private let lock = NSLock()
+        private let state = OSAllocatedUnfairLock(initialState: Snapshot())
         private let startResult: Bool
         private let blockStartUntil: DispatchSemaphore?
         private let onStartEntered: (@Sendable () -> Void)?
         private let onStartFinished: (@Sendable () -> Void)?
         private let onStop: (@Sendable () -> Void)?
 
-        private(set) var startCount = 0
-        private(set) var stopCount = 0
-        private(set) var startRanOnMainThread: Bool?
-        private(set) var startQueue: OperationQueue?
-        private(set) var stopRanOnMainThread: Bool?
-        private(set) var stopQueue: OperationQueue?
-        private(set) var startGateTimedOut = false
-        private(set) var updateToggleEvents: [(name: String, isMainThread: Bool, onQueryQueue: Bool)] = []
+        var operationQueue: OperationQueue? {
+            get { state.withLock { $0.operationQueue } }
+            set { state.withLock { $0.operationQueue = newValue } }
+        }
+
+        var snapshot: Snapshot {
+            state.withLock { $0 }
+        }
 
         init(
             startResult: Bool = true,
@@ -49,15 +60,15 @@ final class ICloudMonitorTests: XCTestCase {
         func start() -> Bool {
             let isMain = Thread.isMainThread
             let currentQueue = OperationQueue.current
-            lock.withLock {
-                startCount += 1
-                startRanOnMainThread = isMain
-                startQueue = currentQueue
+            state.withLock {
+                $0.startCount += 1
+                $0.startRanOnMainThread = isMain
+                $0.startQueue = currentQueue
             }
             onStartEntered?()
             if let blockStartUntil {
                 let timedOut = blockStartUntil.wait(timeout: .now() + 2.0) == .timedOut
-                lock.withLock { startGateTimedOut = timedOut }
+                state.withLock { $0.startGateTimedOut = timedOut }
             }
             onStartFinished?()
             return startResult
@@ -66,27 +77,29 @@ final class ICloudMonitorTests: XCTestCase {
         func stop() {
             let isMain = Thread.isMainThread
             let currentQueue = OperationQueue.current
-            lock.withLock {
-                stopCount += 1
-                stopRanOnMainThread = isMain
-                stopQueue = currentQueue
+            state.withLock {
+                $0.stopCount += 1
+                $0.stopRanOnMainThread = isMain
+                $0.stopQueue = currentQueue
             }
             onStop?()
         }
 
         func disableUpdates() {
             let isMain = Thread.isMainThread
-            let onQueue = OperationQueue.current === operationQueue
-            lock.withLock {
-                updateToggleEvents.append(("disable", isMain, onQueue))
+            let currentQueue = OperationQueue.current
+            state.withLock {
+                let onQueue = currentQueue === $0.operationQueue
+                $0.updateToggleEvents.append(("disable", isMain, onQueue))
             }
         }
 
         func enableUpdates() {
             let isMain = Thread.isMainThread
-            let onQueue = OperationQueue.current === operationQueue
-            lock.withLock {
-                updateToggleEvents.append(("enable", isMain, onQueue))
+            let currentQueue = OperationQueue.current
+            state.withLock {
+                let onQueue = currentQueue === $0.operationQueue
+                $0.updateToggleEvents.append(("enable", isMain, onQueue))
             }
         }
     }
@@ -148,14 +161,15 @@ final class ICloudMonitorTests: XCTestCase {
         gate.signal()
         wait(for: [startFinished], timeout: 2.0)
 
+        let snapshot = query.snapshot
         XCTAssertEqual(factoryCalls.withLock { $0 }, 1)
-        XCTAssertEqual(query.startCount, 1)
-        XCTAssertFalse(query.startGateTimedOut)
-        XCTAssertEqual(query.startRanOnMainThread, false)
-        XCTAssertNotNil(query.operationQueue)
-        XCTAssertFalse(query.operationQueue === OperationQueue.main)
-        XCTAssertEqual(query.operationQueue?.maxConcurrentOperationCount, 1)
-        XCTAssertTrue(query.startQueue === query.operationQueue)
+        XCTAssertEqual(snapshot.startCount, 1)
+        XCTAssertFalse(snapshot.startGateTimedOut)
+        XCTAssertEqual(snapshot.startRanOnMainThread, false)
+        XCTAssertNotNil(snapshot.operationQueue)
+        XCTAssertFalse(snapshot.operationQueue === OperationQueue.main)
+        XCTAssertEqual(snapshot.operationQueue?.maxConcurrentOperationCount, 1)
+        XCTAssertTrue(snapshot.startQueue === snapshot.operationQueue)
     }
 
     func testInitialGatherPostsGatherNotificationBeforeReload() {
@@ -209,10 +223,11 @@ final class ICloudMonitorTests: XCTestCase {
         wait(for: [gatherReceived, syncReceived], timeout: 2.0)
 
         let events = recorded.withLock { $0 }
+        let toggles = query.snapshot.updateToggleEvents
         XCTAssertEqual(events.map(\.name), [.iCloudInitialGatherDidFinish, .dataDidSync])
         XCTAssertEqual(events.map(\.isMainThread), [true, true])
-        XCTAssertEqual(query.updateToggleEvents.map(\.name), ["disable", "enable"])
-        XCTAssertTrue(query.updateToggleEvents.allSatisfy { !$0.isMainThread && $0.onQueryQueue })
+        XCTAssertEqual(toggles.map(\.name), ["disable", "enable"])
+        XCTAssertTrue(toggles.allSatisfy { !$0.isMainThread && $0.onQueryQueue })
     }
 
     func testQueryUpdateTriggersReload() {
@@ -290,9 +305,10 @@ final class ICloudMonitorTests: XCTestCase {
         monitor = nil
         wait(for: [stopFinished], timeout: 2.0)
 
-        XCTAssertEqual(query.stopCount, 1)
-        XCTAssertEqual(query.stopRanOnMainThread, false)
-        XCTAssertTrue(query.stopQueue === query.operationQueue)
+        let snapshot = query.snapshot
+        XCTAssertEqual(snapshot.stopCount, 1)
+        XCTAssertEqual(snapshot.stopRanOnMainThread, false)
+        XCTAssertTrue(snapshot.stopQueue === snapshot.operationQueue)
     }
 
     func testFailedQueryStartResetsStateSoSubsequentStartCanRetry() async {
@@ -332,8 +348,8 @@ final class ICloudMonitorTests: XCTestCase {
         monitor.start()
         await fulfillment(of: [secondFinished], timeout: 2.0)
 
-        XCTAssertEqual(firstQuery.startCount, 1)
-        XCTAssertEqual(secondQuery.startCount, 1)
+        XCTAssertEqual(firstQuery.snapshot.startCount, 1)
+        XCTAssertEqual(secondQuery.snapshot.startCount, 1)
     }
 
     func testForegroundRestartsFailedMetadataQueryAndDeliversUpdates() async {
@@ -392,7 +408,7 @@ final class ICloudMonitorTests: XCTestCase {
         }
 
         await fulfillment(of: [updateSyncReceived], timeout: 2.0)
-        XCTAssertEqual(firstQuery.startCount, 1)
-        XCTAssertEqual(secondQuery.startCount, 1)
+        XCTAssertEqual(firstQuery.snapshot.startCount, 1)
+        XCTAssertEqual(secondQuery.snapshot.startCount, 1)
     }
 }
