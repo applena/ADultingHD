@@ -18,11 +18,12 @@ tracking, and cross-device household sharing via iCloud.
 - Per-task XP with difficulty multipliers, streak bonuses, and
   period-consistency bonuses (daily / weekly / monthly)
 - Level-up and achievement celebrations
-- Supply tracking (toilet paper, paper towels, etc.) with low-stock
-  reminders
+- Supply tracking (toilet paper, paper towels, etc.) with
+  low/out-of-stock status tracking and a shopping list
 - Customizable avatar shop — earn coins, unlock gear
-- **Pro unlock** (`$9.99` one-time IAP) — more than one household,
-  advanced stats, full avatar shop, unlimited custom tasks
+- **Pro unlock** (`$9.99` one-time IAP) — multiple households, advanced
+  stats, all achievements, hero avatars, unlimited custom tasks,
+  seasonal suggestions, shopping list export, and backup export/import
 - **iCloud Documents sync** — tasks/completions/profile mirror to your
   iCloud so your data follows you across devices you own
 - **CloudKit household sharing** (free) — invite roommates or family
