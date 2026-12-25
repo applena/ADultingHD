@@ -555,6 +555,59 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(savedSupplies.map(\.stock), [.low])
     }
 
+    func testAuthoritativePullKeepsStillSharedSupplyBaselineToAvoidRecreatingDeletedRecord() async {
+        let profile = UserProfile()
+        let dishes = task("Dishes", supplies: ["Soap"])
+        await coordinator.recordShareSnapshot(
+            of: household.id, tasks: [dishes], completionIDs: [], profile: profile,
+            supplyStock: ["Soap": .low]
+        )
+
+        await coordinator.recordPull(
+            into: household.id,
+            remotelyDeleted: [],
+            tasks: [dishes],
+            completionIDs: [],
+            supplyStock: [:],
+            authoritativeStock: true,
+            sharedSupplies: ["Soap"]
+        )
+        let state = await coordinator.syncState(for: household.id)
+        XCTAssertEqual(state.baseline?.supplyStock["Soap"], .low)
+
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile, supplyStock: ["Soap": .low]))
+        await coordinator.waitForPushes()
+        XCTAssertTrue(database.requests.isEmpty)
+    }
+
+    func testPullWithNewerFetchedCompletionDoesNotReuploadTaskRecord() async throws {
+        let owned = FakeRecordDatabase()
+        owned.persistSavesToStored = true
+        let data = try await makeSharedDataStore(directory: root, owned: owned)
+        await data.pullFromCloudKit()
+
+        var dishes = task("Dishes")
+        dishes.lastCompleted = TestFixtures.date(2026, 1, 1)
+        await data.addCustomTask(dishes)
+        await data.waitForCloudPushes()
+
+        let zone = CKRecordZone.ID(zoneName: data.activeHousehold.zoneName)
+        let housemateDone = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: TestFixtures.date(2026, 1, 2),
+            profileId: UUID(), householdId: data.activeHouseholdId
+        )
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
+        owned.stored[RecordType.completion] = [housemateDone.toCKRecord(zoneID: zone)]
+        owned.reset()
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        await data.waitForCloudPushes()
+
+        XCTAssertEqual(data.tasks.first?.lastCompleted, housemateDone.completedAt)
+        XCTAssertTrue(owned.savedRecords.filter { $0.recordType == RecordType.task }.isEmpty)
+    }
+
     func testSuccessfulContentPushDoesNotClearWarningWhileDeletionIsPending() async {
         let scripted = ScriptedRecordDatabase()
         let localCoordinator = HouseholdSyncCoordinator(

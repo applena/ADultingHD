@@ -733,8 +733,10 @@ final class HouseholdSyncCoordinator {
     /// A pull read the zone: drop what someone else deleted and record what
     /// it holds (skipping still-unsent local edits), so only real local
     /// changes are pushed later. When `authoritativeStock` is true (a complete
-    /// fetch), supply entries absent from the zone snapshot are also removed
-    /// from the baseline and mirror so later re-sharing re-uploads them.
+    /// fetch), supply entries absent from both the zone snapshot and
+    /// `sharedSupplies` are removed from the baseline and mirror so later
+    /// re-sharing re-uploads them without recreating deleted stock records
+    /// during the pull itself.
     func recordPull(
         into householdID: UUID,
         remotelyDeleted: Set<UUID>,
@@ -742,7 +744,8 @@ final class HouseholdSyncCoordinator {
         completionIDs: [UUID],
         supplyStock: [String: SupplyStock],
         unsent: UnsentChanges = .init(),
-        authoritativeStock: Bool = false
+        authoritativeStock: Bool = false,
+        sharedSupplies: Set<String> = []
     ) async {
         let state = await syncState(for: householdID)
         let previousBaselineStock = state.baseline?.supplyStock ?? [:]
@@ -762,6 +765,7 @@ final class HouseholdSyncCoordinator {
             removedSupplies = Set(baseline.supplyStock.keys)
                 .subtracting(supplyStock.keys)
                 .subtracting(unsent.supplyNames)
+                .subtracting(sharedSupplies)
             for supply in removedSupplies {
                 baseline.supplyStock[supply] = nil
             }

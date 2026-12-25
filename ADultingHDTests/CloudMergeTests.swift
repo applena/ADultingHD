@@ -384,4 +384,26 @@ final class CloudMergeTests: XCTestCase {
         XCTAssertEqual(merged?.lastCompleted, housemateDone.completedAt)
         XCTAssertNil(merged?.scheduledOverrideDate)
     }
+
+    func testUnsentTaskEditAdoptsNewerCloudTimestampWhenCompletionHistoryMissing() {
+        var localDishes = task("Wash dishes")
+        localDishes.lastCompleted = TestFixtures.date(2026, 1, 1)
+        localDishes.scheduledOverrideDate = TestFixtures.date(2026, 1, 5)
+        var remoteDishes = localDishes
+        remoteDishes.name = "Dishes"
+        remoteDishes.lastCompleted = TestFixtures.date(2026, 1, 3)
+        remoteDishes.scheduledOverrideDate = nil
+
+        let result = CloudMerge.apply(
+            payload(tasks: [remoteDishes]),
+            to: local(tasks: [localDishes], unsentTaskIDs: [localDishes.id]),
+            householdID: household,
+            currentProfileID: currentProfileID
+        )
+
+        let merged = result.tasks.first { $0.id == localDishes.id }
+        XCTAssertEqual(merged?.name, "Wash dishes")
+        XCTAssertEqual(merged?.lastCompleted, TestFixtures.date(2026, 1, 3))
+        XCTAssertNil(merged?.scheduledOverrideDate)
+    }
 }

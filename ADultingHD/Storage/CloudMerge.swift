@@ -152,7 +152,8 @@ enum CloudMerge {
         return cloudTasks.map { cloudTask in
             if unsentTaskIDs.contains(cloudTask.id), let localTask = localByID[cloudTask.id] {
                 var merged = localTask
-                merged.lastCompleted = latestCompletion[cloudTask.id] ?? localTask.lastCompleted
+                let fallbackDate = [localTask.lastCompleted, cloudTask.lastCompleted].compactMap { $0 }.max()
+                merged.lastCompleted = latestCompletion[cloudTask.id] ?? fallbackDate
                 let completedElsewhere = (merged.lastCompleted ?? .distantPast) > (localTask.lastCompleted ?? .distantPast)
                 if completedElsewhere {
                     merged.scheduledOverrideDate = nil

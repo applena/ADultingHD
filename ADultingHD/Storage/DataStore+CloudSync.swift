@@ -365,10 +365,23 @@ extension DataStore {
             }
         }
 
+        let fetchedCompletionIDs = Set(payload.completions.map(\.id))
+        let zoneLatestByTask = CloudMerge.latestCompletionDates(
+            completions.lazy.filter {
+                $0.matchesHouseholdOrLegacy(target.id) && fetchedCompletionIDs.contains($0.id)
+            }
+        )
         let fetchedTasksByID = Dictionary(
-            payload.tasks.filter { merge.cloudTaskIDs.contains($0.id) }.map { ($0.id, $0) },
+            payload.tasks.filter { merge.cloudTaskIDs.contains($0.id) }.map { fetched -> (UUID, HouseholdTask) in
+                var baselineTask = fetched
+                if let zoneLatest = zoneLatestByTask[fetched.id] {
+                    baselineTask.lastCompleted = zoneLatest
+                }
+                return (fetched.id, baselineTask)
+            },
             uniquingKeysWith: { first, _ in first }
         )
+        let sharedSupplies = Self.sharedSupplyNames(in: tasks)
         await cloudSync.recordPull(
             into: target.id,
             remotelyDeleted: merge.remotelyDeleted,
@@ -376,7 +389,8 @@ extension DataStore {
             completionIDs: payload.completions.map(\.id),
             supplyStock: Self.shareableSupplyStock(payload.supplyStock, for: tasks),
             unsent: unsent,
-            authoritativeStock: payload.recordIDs != nil
+            authoritativeStock: payload.recordIDs != nil,
+            sharedSupplies: sharedSupplies
         )
         var needsPush = enqueuesCloudPush
         if let fetched = payload.recordIDs {
