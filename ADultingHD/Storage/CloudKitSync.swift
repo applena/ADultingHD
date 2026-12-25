@@ -685,15 +685,18 @@ final class CloudKitSync {
             var otherUserCreatedCompletionIDs: Set<UUID> = []
             var otherUserModifiedCompletionIDs: Set<UUID> = []
             let decodedCompletions = c.compactMap { record -> TaskCompletion? in
-                guard let completion = TaskCompletion(from: record) else { return nil }
-                let authorship = recordAuthorship(record)
-                if Self.isOtherCloudKitUser(authorship.creator) {
-                    otherUserCreatedCompletionIDs.insert(completion.id)
+                // Record authorship by record ID even if decoding fails so
+                // previously cached spoofs can still be evicted.
+                if let id = UUID(uuidString: record.recordID.recordName) {
+                    let authorship = recordAuthorship(record)
+                    if Self.isOtherCloudKitUser(authorship.creator) {
+                        otherUserCreatedCompletionIDs.insert(id)
+                    }
+                    if Self.isOtherCloudKitUser(authorship.lastModifier) {
+                        otherUserModifiedCompletionIDs.insert(id)
+                    }
                 }
-                if Self.isOtherCloudKitUser(authorship.lastModifier) {
-                    otherUserModifiedCompletionIDs.insert(completion.id)
-                }
-                return completion
+                return TaskCompletion(from: record)
             }
             let payload = CloudKitPayload(
                 tasks:       t.compactMap { HouseholdTask(from: $0) },

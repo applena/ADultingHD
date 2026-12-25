@@ -238,4 +238,29 @@ final class CloudMergeTests: XCTestCase {
         XCTAssertEqual(result.completions.first?.xpEarned, 20, "Genuine local copy is preserved untouched")
         XCTAssertEqual(result.tasks.first?.lastCompleted, genuineLocal.completedAt)
     }
+
+    func testCorrectedRemoteCompletionReplacesEvictedCachedSpoofInSamePull() {
+        let dishes = task("Dishes")
+        let housemateID = UUID()
+        let cachedSpoof = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 1, 3), profileId: currentProfileID, householdId: household
+        )
+        var correctedRemote = cachedSpoof
+        correctedRemote.profileId = housemateID
+
+        let result = CloudMerge.apply(
+            payload(
+                tasks: [dishes],
+                completions: [correctedRemote],
+                recordIDs: [dishes.id, cachedSpoof.id],
+                otherUserCreatedCompletionIDs: [cachedSpoof.id]
+            ),
+            to: local(tasks: [dishes], completions: [cachedSpoof]),
+            householdID: household,
+            currentProfileID: currentProfileID
+        )
+
+        XCTAssertEqual(result.completions.map(\.id), [cachedSpoof.id])
+        XCTAssertEqual(result.completions.first?.profileId, housemateID)
+    }
 }

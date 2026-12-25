@@ -499,11 +499,17 @@ final class CloudKitPushTests: XCTestCase {
         let tampered = TestFixtures.completion(taskId: dishes.id, profileId: UUID())
         let sameAppleID = TestFixtures.completion(taskId: dishes.id, profileId: UUID())
         let inMemory = TestFixtures.completion(taskId: dishes.id, profileId: UUID())
+        let undecodableID = UUID()
+        let undecodableRecord = CKRecord(
+            recordType: RecordType.completion,
+            recordID: CKRecord.ID(recordName: undecodableID.uuidString, zoneID: zone)
+        )
 
         let authorshipByRecordName: [String: (creator: String?, lastModifier: String?)] = [
             byOther.id.uuidString: ("_housemate", "_housemate"),
             tampered.id.uuidString: (CKCurrentUserDefaultName, "_attacker"),
             sameAppleID.id.uuidString: (CKCurrentUserDefaultName, CKCurrentUserDefaultName),
+            undecodableID.uuidString: ("_attacker", "_attacker"),
         ]
         let authoredSync = CloudKitSync(owned: owned, joined: FakeRecordDatabase()) { record in
             authorshipByRecordName[record.recordID.recordName] ?? (nil, nil)
@@ -511,14 +517,15 @@ final class CloudKitPushTests: XCTestCase {
 
         owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
         owned.stored[RecordType.completion] = [byOther, tampered, sameAppleID, inMemory]
-            .map { $0.toCKRecord(zoneID: zone) }
+            .map { $0.toCKRecord(zoneID: zone) } + [undecodableRecord]
 
         let payload = try await authoredSync.pullAllRequired(for: household)
 
-        XCTAssertEqual(payload.otherUserCreatedCompletionIDs, [byOther.id])
-        XCTAssertEqual(payload.otherUserModifiedCompletionIDs, [byOther.id, tampered.id])
+        XCTAssertEqual(payload.otherUserCreatedCompletionIDs, [byOther.id, undecodableID])
+        XCTAssertEqual(payload.otherUserModifiedCompletionIDs, [byOther.id, tampered.id, undecodableID])
         XCTAssertTrue(payload.isOtherUserCompletion(byOther.id))
         XCTAssertTrue(payload.isOtherUserCompletion(tampered.id))
+        XCTAssertTrue(payload.isOtherUserCompletion(undecodableID))
         XCTAssertFalse(payload.isOtherUserCompletion(sameAppleID.id))
         XCTAssertFalse(payload.isOtherUserCompletion(inMemory.id))
     }
