@@ -420,4 +420,82 @@ final class CloudKitRecordTests: XCTestCase {
         )
         XCTAssertNil(UserProfile(from: record))
     }
+
+    func testTaskDecodeClampsExtremeEstimatedMinutes() throws {
+        let baseTask = HouseholdTask(
+            id: UUID(), name: "Test", description: "", room: "Kitchen",
+            frequency: .daily, estimatedMinutes: 15, difficulty: .easy, supplies: [], isActive: true
+        )
+        let maxRecord = baseTask.toCKRecord(zoneID: zone.zoneID)
+        maxRecord["estimatedMinutes"] = Int.max as CKRecordValue
+        XCTAssertEqual(try XCTUnwrap(HouseholdTask(from: maxRecord)).estimatedMinutes, HouseholdTask.maxEstimatedMinutes)
+
+        for negative in [Int.min, -1] {
+            let minRecord = baseTask.toCKRecord(zoneID: zone.zoneID)
+            minRecord["estimatedMinutes"] = negative as CKRecordValue
+            XCTAssertEqual(try XCTUnwrap(HouseholdTask(from: minRecord)).estimatedMinutes, 0)
+        }
+    }
+
+    func testCompletionDecodeClampsExtremeXPAndBonuses() throws {
+        let base = TestFixtures.completion()
+        let maxRecord = base.toCKRecord(zoneID: zone.zoneID)
+        maxRecord["xpEarned"] = Int.max as CKRecordValue
+        maxRecord["streakBonus"] = Int.max as CKRecordValue
+        maxRecord["periodBonuses"] = try JSONEncoder().encode([
+            "daily": Int.max, "weekly": Int.min, "monthly": -10,
+        ]) as CKRecordValue
+        let decodedMax = try XCTUnwrap(TaskCompletion(from: maxRecord))
+        XCTAssertEqual(decodedMax.xpEarned, TaskCompletion.maxXPEarned)
+        XCTAssertEqual(decodedMax.streakBonus, TaskCompletion.maxStreakBonus)
+        XCTAssertEqual(decodedMax.periodBonuses, [
+            "daily": TaskCompletion.maxPeriodBonus, "weekly": 0, "monthly": 0,
+        ])
+
+        let minRecord = base.toCKRecord(zoneID: zone.zoneID)
+        minRecord["xpEarned"] = Int.min as CKRecordValue
+        minRecord["streakBonus"] = -5 as CKRecordValue
+        let decodedMin = try XCTUnwrap(TaskCompletion(from: minRecord))
+        XCTAssertEqual(decodedMin.xpEarned, 0)
+        XCTAssertEqual(decodedMin.streakBonus, 0)
+    }
+
+    func testProfileDecodeClampsExtremeCounters() throws {
+        var profile = UserProfile()
+        profile.name = "Remote"
+        let maxRecord = profile.toCKRecord(zoneID: zone.zoneID)
+        maxRecord["totalXP"] = Int.max as CKRecordValue
+        maxRecord["coins"] = Int.max as CKRecordValue
+        maxRecord["currentStreak"] = Int.max as CKRecordValue
+        maxRecord["longestStreak"] = Int.max as CKRecordValue
+        maxRecord["totalTasksCompleted"] = Int.max as CKRecordValue
+        let decodedMax = try XCTUnwrap(UserProfile(from: maxRecord))
+        XCTAssertEqual(decodedMax.totalXP, UserProfile.maxTotalXP)
+        XCTAssertEqual(decodedMax.coins, UserProfile.maxCoins)
+        XCTAssertEqual(decodedMax.currentStreak, UserProfile.maxStreak)
+        XCTAssertEqual(decodedMax.longestStreak, UserProfile.maxStreak)
+        XCTAssertEqual(decodedMax.totalTasksCompleted, UserProfile.maxTasksCompleted)
+        XCTAssertGreaterThan(decodedMax.level, 0)
+
+        let minRecord = profile.toCKRecord(zoneID: zone.zoneID)
+        minRecord["totalXP"] = Int.min as CKRecordValue
+        minRecord["coins"] = -1 as CKRecordValue
+        minRecord["currentStreak"] = Int.min as CKRecordValue
+        minRecord["longestStreak"] = -20 as CKRecordValue
+        minRecord["totalTasksCompleted"] = Int.min as CKRecordValue
+        let decodedMin = try XCTUnwrap(UserProfile(from: minRecord))
+        XCTAssertEqual(decodedMin.totalXP, 0)
+        XCTAssertEqual(decodedMin.coins, 0)
+        XCTAssertEqual(decodedMin.currentStreak, 0)
+        XCTAssertEqual(decodedMin.longestStreak, 0)
+        XCTAssertEqual(decodedMin.totalTasksCompleted, 0)
+        XCTAssertEqual(decodedMin.level, 0)
+
+        let inconsistentStreakRecord = profile.toCKRecord(zoneID: zone.zoneID)
+        inconsistentStreakRecord["currentStreak"] = 12 as CKRecordValue
+        inconsistentStreakRecord["longestStreak"] = 3 as CKRecordValue
+        let decodedInconsistent = try XCTUnwrap(UserProfile(from: inconsistentStreakRecord))
+        XCTAssertEqual(decodedInconsistent.currentStreak, 12)
+        XCTAssertEqual(decodedInconsistent.longestStreak, 12)
+    }
 }

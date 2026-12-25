@@ -119,7 +119,8 @@ extension HouseholdTask {
             ? legacyRoom
             : (planningSchemaVersion > 0 ? preferredRoom : legacyRoom)
         self.frequency = frequency
-        self.estimatedMinutes = record["estimatedMinutes"] as? Int ?? 30
+        self.estimatedMinutes = (record["estimatedMinutes"] as? Int ?? 30)
+            .clamped(to: 0...Self.maxEstimatedMinutes)
         self.difficulty = difficulty
         self.supplies = record["supplies"] as? [String] ?? []
         self.isActive = (record["isActive"] as? Int ?? 1) == 1
@@ -182,13 +183,15 @@ extension TaskCompletion {
         self.taskId = taskId
         self.taskName = taskName
         self.completedAt = completedAt
-        self.xpEarned = xpEarned
-        self.streakBonus = streakBonus
+        self.xpEarned = xpEarned.clamped(to: 0...Self.maxXPEarned)
+        self.streakBonus = streakBonus.clamped(to: 0...Self.maxStreakBonus)
         self.notes = record["notes"] as? String
         self.profileId = (record["profileId"] as? String).flatMap(UUID.init)
         self.oneTimeDueDate = record["oneTimeDueDate"] as? Date
-        self.periodBonuses = (record["periodBonuses"] as? Data)
-            .flatMap { try? sharedJSONDecoder.decode([String: Int].self, from: $0) }
+        self.periodBonuses = Self.sanitizedPeriodBonuses(
+            (record["periodBonuses"] as? Data)
+                .flatMap { try? sharedJSONDecoder.decode([String: Int].self, from: $0) }
+        )
     }
 }
 
@@ -225,11 +228,13 @@ extension UserProfile {
         self.id = id
         self.name = name
         self.avatar = record["avatar"] as? String ?? "person.crop.circle.fill"
-        self.totalXP = record["totalXP"] as? Int ?? 0
-        self.coins = record["coins"] as? Int ?? 0
-        self.currentStreak = record["currentStreak"] as? Int ?? 0
-        self.longestStreak = record["longestStreak"] as? Int ?? 0
-        self.totalTasksCompleted = record["totalTasksCompleted"] as? Int ?? 0
+        let sanitizedCurrentStreak = (record["currentStreak"] as? Int ?? 0).clamped(to: 0...Self.maxStreak)
+        let sanitizedLongestStreak = (record["longestStreak"] as? Int ?? 0).clamped(to: 0...Self.maxStreak)
+        self.totalXP = (record["totalXP"] as? Int ?? 0).clamped(to: 0...Self.maxTotalXP)
+        self.coins = (record["coins"] as? Int ?? 0).clamped(to: 0...Self.maxCoins)
+        self.currentStreak = sanitizedCurrentStreak
+        self.longestStreak = max(sanitizedCurrentStreak, sanitizedLongestStreak)
+        self.totalTasksCompleted = (record["totalTasksCompleted"] as? Int ?? 0).clamped(to: 0...Self.maxTasksCompleted)
         self.joinDate = record["joinDate"] as? Date ?? Date()
         self.lastActiveDate = record["lastActiveDate"] as? Date
         self.unlockedAchievements = record["unlockedAchievements"] as? [String] ?? []

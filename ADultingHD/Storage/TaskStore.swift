@@ -836,6 +836,16 @@ actor TaskStore {
             version == Self.currentVersion && Set(tasks.map(\.id)).count == tasks.count
                 && TaskStore.uniqueIDs(completions)
         }
+
+        func sanitized() -> AppBackup {
+            AppBackup(
+                version: version,
+                exported: exported,
+                tasks: tasks.map { $0.sanitized() },
+                profile: profile.sanitized(),
+                completions: completions.map { $0.sanitized() }
+            )
+        }
     }
 
     func exportBackup(householdId: UUID, mirrors: [UUID: TaskMirror]) -> Data? {
@@ -849,11 +859,11 @@ actor TaskStore {
         return try? encoder.encode(backup)
     }
 
-    /// Decodes and validates a backup without touching storage. Returns
-    /// `nil` for unreadable, unsupported, or duplicate-ID backups.
+    /// Decodes, validates, and sanitizes a backup without touching storage.
+    /// Returns `nil` for unreadable, unsupported, or duplicate-ID backups.
     nonisolated static func decodeBackup(_ data: Data) -> AppBackup? {
         guard let backup = try? makeDecoder().decode(AppBackup.self, from: data), backup.isValid else { return nil }
-        return backup
+        return backup.sanitized()
     }
 
     /// A provider may need to download the file. Keep that wait off both
@@ -869,7 +879,7 @@ actor TaskStore {
     }
 
     func importBackup(from data: Data, householdId: UUID, mirrors: [UUID: TaskMirror]) -> Bool {
-        guard let backup = try? decoder.decode(AppBackup.self, from: data) else { return false }
+        guard let backup = Self.decodeBackup(data) else { return false }
         return (try? importBackup(backup, householdId: householdId, mirrors: mirrors)) != nil
     }
 
@@ -880,16 +890,17 @@ actor TaskStore {
         guard !mirrors.contains(where: { isDownloadingCompletions($0.key, mirror: $0.value) }) else {
             throw BackupImportError.downloadingHistory
         }
+        let sanitized = backup.sanitized()
         do {
-            try writeTaskFiles(backup.tasks, for: householdId, mirror: mirrors[householdId] ?? .all)
+            try writeTaskFiles(sanitized.tasks, for: householdId, mirror: mirrors[householdId] ?? .all)
         } catch {
             logger.error("Could not restore tasks: \(error.localizedDescription)")
             throw BackupImportError.saveFailed
         }
-        guard saveProfile(backup.profile), saveCompletions(backup.completions, mirrors: mirrors, restoring: true) else {
+        guard saveProfile(sanitized.profile), saveCompletions(sanitized.completions, mirrors: mirrors, restoring: true) else {
             throw BackupImportError.saveFailed
         }
-        logger.info("Imported backup with \(backup.tasks.count) tasks into household \(householdId.uuidString, privacy: .public)")
+        logger.info("Imported backup with \(sanitized.tasks.count) tasks into household \(householdId.uuidString, privacy: .public)")
     }
 
     // MARK: - Reset

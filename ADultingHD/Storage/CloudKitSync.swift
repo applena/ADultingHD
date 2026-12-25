@@ -118,12 +118,16 @@ final class CloudKitSync {
     /// Test substitutes for the private and shared databases' record and
     /// zone I/O.
     private let recordDatabases: (owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase)?
+    private let recordAuthorship: (CKRecord) -> (creator: String?, lastModifier: String?)
+    private var currentUserRecordName: String?
     private let zoneCache: CloudKitZoneCache
     private let usesSystemCloudKit: Bool
 
     private init(usesSystemCloudKit: Bool = true) {
         self.usesSystemCloudKit = usesSystemCloudKit
         recordDatabases = nil
+        recordAuthorship = Self.systemRecordAuthorship
+        currentUserRecordName = nil
         zoneCache = CloudKitZoneCache(directory: usesSystemCloudKit ? CloudKitZoneCache.defaultDirectory : nil)
     }
 
@@ -138,9 +142,17 @@ final class CloudKitSync {
     /// available. Creating shares and subscriptions still uses the real
     /// container.
     /// The zone cache stays in memory unless `zoneCacheDirectory` is given.
-    init(owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase, zoneCacheDirectory: URL? = nil) {
+    init(
+        owned: any CloudKitRecordDatabase,
+        joined: any CloudKitRecordDatabase,
+        zoneCacheDirectory: URL? = nil,
+        recordAuthorship: @escaping (CKRecord) -> (creator: String?, lastModifier: String?) = CloudKitSync.systemRecordAuthorship,
+        currentUserRecordName: String? = nil
+    ) {
         usesSystemCloudKit = true
         recordDatabases = (owned, joined)
+        self.recordAuthorship = recordAuthorship
+        self.currentUserRecordName = currentUserRecordName
         zoneCache = CloudKitZoneCache(directory: zoneCacheDirectory)
         isAvailable = true
     }
@@ -166,6 +178,7 @@ final class CloudKitSync {
                 isAvailable = false
                 return
             }
+            currentUserRecordName = try? await container.userRecordID().recordName
             isAvailable = true
             syncError = nil
             logger.info("☁️ CloudKit ready")
@@ -376,12 +389,17 @@ final class CloudKitSync {
         return await saveRecords([record], in: recordDatabase(for: household))
     }
 
-    /// Delete task and completion records (by id) in one request.
-    func deleteRecords(_ ids: Set<UUID>, household: Household) async -> Bool {
+    /// Delete task, completion, and supply-stock records in one request.
+    func deleteRecords(
+        _ ids: Set<UUID>,
+        supplyNames: Set<String> = [],
+        household: Household
+    ) async -> Bool {
         guard isAvailable else { return false }
         let zoneID = zoneID(for: household)
-        return await saveRecords([], deleting: ids.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) },
-                                 in: recordDatabase(for: household))
+        let recordIDs = ids.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) }
+            + supplyNames.map { SupplyStockRecord.recordID(for: $0, zoneID: zoneID) }
+        return await saveRecords([], deleting: recordIDs, in: recordDatabase(for: household))
     }
 
     /// Changed supply levels in one batched request.
@@ -406,15 +424,17 @@ final class CloudKitSync {
     /// sheet is presented. Unlike ordinary best-effort sync, this path is
     /// fail-closed: every per-record result must succeed or invite preparation
     /// throws and the user can retry without sending an incomplete household.
-    /// `deleting` lists task and completion ids that must not be in the zone
-    /// (personal ones): a household shared before may still hold their
-    /// records. A record already gone counts as deleted.
+    /// `deleting` lists task and completion ids, and `deletingSupplies` lists
+    /// personal-only supply names, that must not be in the zone: a household
+    /// shared before may still hold their records. A record already gone
+    /// counts as deleted.
     func uploadInitialShareSnapshot(
         tasks: [HouseholdTask],
         profile: UserProfile,
         completions: [TaskCompletion],
         supplyStock: [String: SupplyStock] = [:],
         deleting deletedIDs: Set<UUID> = [],
+        deletingSupplies deletedSupplyNames: Set<String> = [],
         household: Household
     ) async throws {
         guard isAvailable else {
@@ -424,15 +444,46 @@ final class CloudKitSync {
         let zoneID = zoneID(for: household)
         let rootID = rootRecordID(for: household)
         let db = recordDatabase(for: household)
-        // Personal tasks and their completions stay on the user's devices
-        // and are not part of the snapshot a new participant receives.
-        let records = tasks.filter { !$0.isPersonal }.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
+        // Personal tasks, their completions, and supplies not referenced by
+        // any shared task stay on the user's devices and are not part of the
+        // snapshot a new participant receives.
+        let sharedTasks = tasks.filter { !$0.isPersonal }
+        let existingZoneRecords: [CKRecord]
+        do {
+            existingZoneRecords = try await fetchZone(of: household)
+        } catch {
+            let details = cloudKitErrorDetails(error)
+            syncError = details
+            throw CloudKitSyncError.shareCreationFailed(detail: "initial household upload failed: \(details)")
+        }
+        // Keep supplies referenced by either the snapshot's shared tasks or
+        // shared tasks already in the zone (e.g. added by another participant
+        // before this device pulled) that aren't being deleted or replaced.
+        let savedTaskIDs = Set(sharedTasks.map(\.id))
+        let survivingZoneSharedTasks = existingZoneRecords
+            .filter { $0.recordType == RecordType.task }
+            .compactMap { HouseholdTask(from: $0) }
+            .filter { !$0.isPersonal && !deletedIDs.contains($0.id) && !savedTaskIDs.contains($0.id) }
+        let effectiveSharedSupplies = DataStore.sharedSupplyNames(in: sharedTasks + survivingZoneSharedTasks)
+        let sharedSupplyRecordIDs = Set(
+            effectiveSharedSupplies.map { SupplyStockRecord.recordID(for: $0, zoneID: zoneID) }
+        )
+        let staleZoneSupplyRecordIDs = existingZoneRecords
+            .filter { $0.recordType == RecordType.supplyStock && !sharedSupplyRecordIDs.contains($0.recordID) }
+            .map(\.recordID)
+        let shareableSupplyStock = DataStore.shareableSupplyStock(supplyStock, for: sharedTasks)
+        let records = sharedTasks.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
             + completions.filter { !$0.isPersonal }.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
-            + SupplyStockRecord.records(supplyStock, zoneID: zoneID, parentRecordID: rootID)
+            + SupplyStockRecord.records(shareableSupplyStock, zoneID: zoneID, parentRecordID: rootID)
             // Other members' cached profiles may be stale. Only their own
             // devices can authoritatively publish their profile changes.
             + [profile.toCKRecord(zoneID: zoneID, parentRecordID: rootID)]
-        let recordsToDelete = deletedIDs.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) }
+        let recordsToDelete = Array(Set(
+            deletedIDs.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) }
+                + deletedSupplyNames.subtracting(effectiveSharedSupplies)
+                    .map { SupplyStockRecord.recordID(for: $0, zoneID: zoneID) }
+                + staleZoneSupplyRecordIDs
+        ))
 
         // Keep the combined save + delete count within CloudKit's operation
         // limit while retaining exact per-record validation for every batch.
@@ -677,34 +728,77 @@ final class CloudKitSync {
             throw CloudKitSyncError.iCloudUnavailable(status: syncError ?? "unknown")
         }
         do {
+            if currentUserRecordName == nil, recordDatabases == nil, usesSystemCloudKit {
+                currentUserRecordName = try? await container.userRecordID().recordName
+            }
+            let currentUser = currentUserRecordName
+            let normalizeUser: (String?) -> String? = { name in
+                guard let name else { return nil }
+                if let currentUser, name == currentUser { return CKCurrentUserDefaultName }
+                return name
+            }
             let zone = Dictionary(grouping: try await fetchZone(of: household), by: \.recordType)
             let t = zone[RecordType.task] ?? []
             let c = zone[RecordType.completion] ?? []
             let p = zone[RecordType.profile] ?? []
             let s = zone[RecordType.supplyStock] ?? []
             let profilePairs = p.compactMap { record in
-                UserProfile(from: record).map { (profile: $0, creator: record.creatorUserRecordID?.recordName) }
+                UserProfile(from: record).map { (profile: $0, creator: normalizeUser(recordAuthorship(record).creator)) }
             }
             let decodedProfiles = profilePairs.map(\.profile)
+            let profileCreators = Dictionary(
+                profilePairs.compactMap { pair in pair.creator.map { (pair.profile.id, $0) } },
+                uniquingKeysWith: { first, _ in first }
+            )
             let formerMemberIDs = zone[CKRecord.SystemType.share]?.lazy.compactMap { $0 as? CKShare }.first
-                .flatMap { Self.acceptedUserRecordNames(of: $0, household: household) }
+                .flatMap { Self.acceptedUserRecordNames(of: $0, household: household, currentUserRecordName: currentUser) }
                 .map { accepted in
                     Self.formerMemberIDs(profiles: profilePairs.map { ($0.profile.id, $0.creator) }, acceptedUserRecordNames: accepted)
                 }
             let inviterName = household.ownerUserRecordName.flatMap { ownerRecordName in
-                p.lazy
-                    .filter { $0.creatorUserRecordID?.recordName == ownerRecordName }
-                    .compactMap { UserProfile(from: $0)?.name.trimmedNilIfEmpty }
+                let normalizedOwner = normalizeUser(ownerRecordName)
+                return profilePairs.lazy
+                    .filter { $0.creator == normalizedOwner }
+                    .compactMap { $0.profile.name.trimmedNilIfEmpty }
                     .first
+            }
+            var otherUserCreatedCompletionIDs: Set<UUID> = []
+            var otherUserModifiedCompletionIDs: Set<UUID> = []
+            var completionAuthorship: [UUID: CloudKitPayload.RecordAuthorship] = [:]
+            let decodedCompletions = c.compactMap { record -> TaskCompletion? in
+                // Record authorship by record ID even if decoding fails so
+                // previously cached spoofs can still be evicted.
+                if let id = UUID(uuidString: record.recordID.recordName) {
+                    let authorship = recordAuthorship(record)
+                    let creator = normalizeUser(authorship.creator)
+                    let lastModifier = normalizeUser(authorship.lastModifier)
+                    if creator != nil || lastModifier != nil {
+                        completionAuthorship[id] = .init(
+                            creator: creator,
+                            lastModifier: lastModifier
+                        )
+                    }
+                    if Self.isOtherCloudKitUser(creator, currentUserRecordName: currentUser) {
+                        otherUserCreatedCompletionIDs.insert(id)
+                    }
+                    if Self.isOtherCloudKitUser(lastModifier, currentUserRecordName: currentUser) {
+                        otherUserModifiedCompletionIDs.insert(id)
+                    }
+                }
+                return TaskCompletion(from: record)
             }
             let payload = CloudKitPayload(
                 tasks:       t.compactMap { HouseholdTask(from: $0) },
-                completions: c.compactMap { TaskCompletion(from: $0) },
+                completions: decodedCompletions,
                 profiles:    decodedProfiles,
                 inviterName: inviterName,
                 recordIDs: Set((t + c).compactMap { UUID(uuidString: $0.recordID.recordName) }),
                 formerMemberIDs: formerMemberIDs,
-                supplyStock: Dictionary(s.compactMap(SupplyStockRecord.decode), uniquingKeysWith: { _, last in last })
+                supplyStock: Dictionary(s.compactMap(SupplyStockRecord.decode), uniquingKeysWith: { _, last in last }),
+                otherUserCreatedCompletionIDs: otherUserCreatedCompletionIDs,
+                otherUserModifiedCompletionIDs: otherUserModifiedCompletionIDs,
+                profileCreators: profileCreators,
+                completionAuthorship: completionAuthorship
             )
             logger.info("☁️ Pulled \(payload.tasks.count) tasks, \(payload.completions.count) completions, \(payload.profiles.count) profiles and \(payload.supplyStock.count) supply levels from \(household.zoneName, privacy: .private)")
             return payload
@@ -713,6 +807,23 @@ final class CloudKitSync {
             syncError = error.localizedDescription
             throw error
         }
+    }
+
+    private nonisolated static func systemRecordAuthorship(_ record: CKRecord) -> (creator: String?, lastModifier: String?) {
+        (record.creatorUserRecordID?.recordName, record.lastModifiedUserRecordID?.recordName)
+    }
+
+    /// Whether a user record name identifies a CloudKit user other than the
+    /// current signed-in user. Nil metadata (e.g. unsaved in-memory records in
+    /// unit tests) is not flagged.
+    nonisolated static func isOtherCloudKitUser(
+        _ userRecordName: String?,
+        currentUserRecordName: String? = nil
+    ) -> Bool {
+        guard let userRecordName else { return false }
+        if userRecordName == CKCurrentUserDefaultName { return false }
+        if let currentUserRecordName, userRecordName == currentUserRecordName { return false }
+        return true
     }
 
     /// Members whose profile was written by someone no longer in the share.
@@ -729,8 +840,13 @@ final class CloudKitSync {
     /// Who has accepted `share`, by user record name, including the owner and
     /// this device's user. Nil when an accepted participant's identity isn't
     /// known, since their profiles can't be told apart from former members'.
-    private static func acceptedUserRecordNames(of share: CKShare, household: Household) -> Set<String>? {
+    private static func acceptedUserRecordNames(
+        of share: CKShare,
+        household: Household,
+        currentUserRecordName: String? = nil
+    ) -> Set<String>? {
         var names: Set<String> = [CKCurrentUserDefaultName]
+        if let currentUserRecordName { names.insert(currentUserRecordName) }
         if let owner = household.ownerUserRecordName { names.insert(owner) }
         for participant in share.participants where participant.acceptanceStatus == .accepted {
             guard let name = participant.userIdentity.userRecordID?.recordName else { return nil }
@@ -1010,6 +1126,11 @@ struct HouseholdShareInfo: Sendable {
 // MARK: - Payload
 
 struct CloudKitPayload {
+    struct RecordAuthorship: Equatable {
+        let creator: String?
+        let lastModifier: String?
+    }
+
     let tasks: [HouseholdTask]
     let completions: [TaskCompletion]
     let profiles: [UserProfile]
@@ -1022,6 +1143,56 @@ struct CloudKitPayload {
     var formerMemberIDs: Set<UUID>? = nil
     /// Shared supply levels, by supply name.
     var supplyStock: [String: SupplyStock] = [:]
+    /// Completion IDs created by a different CloudKit user.
+    var otherUserCreatedCompletionIDs: Set<UUID> = []
+    /// Completion IDs last modified by a different CloudKit user.
+    var otherUserModifiedCompletionIDs: Set<UUID> = []
+    /// Known CloudKit creator user record name for each pulled `MemberProfile`.
+    var profileCreators: [UUID: String] = [:]
+    /// CloudKit creator and last-modifier user record names for pulled completions.
+    var completionAuthorship: [UUID: RecordAuthorship] = [:]
+
+    /// Whether a completion record was created or last modified by another CloudKit user.
+    func isOtherUserCompletion(_ id: UUID) -> Bool {
+        otherUserCreatedCompletionIDs.contains(id) || otherUserModifiedCompletionIDs.contains(id)
+    }
+
+    /// Whether a remote completion's CloudKit authorship contradicts the
+    /// profile it claims to belong to (for either the current user or any
+    /// other household member whose `MemberProfile` has a known creator).
+    func hasSpoofedAuthorship(
+        for completion: TaskCompletion,
+        currentProfileID: UUID,
+        creatorOnly: Bool = false
+    ) -> Bool {
+        if completion.isBy(currentProfileID) {
+            return creatorOnly
+                ? otherUserCreatedCompletionIDs.contains(completion.id)
+                : isOtherUserCompletion(completion.id)
+        }
+        guard let authorship = completionAuthorship[completion.id] else {
+            return false
+        }
+        // A legitimate completion is never modified by a different CloudKit user
+        // than its creator, even if the claimed MemberProfile is not yet loaded.
+        if !creatorOnly,
+           let creator = authorship.creator,
+           let modifier = authorship.lastModifier,
+           creator != modifier {
+            return true
+        }
+        guard let claimedProfileID = completion.profileId,
+              let expectedCreator = profileCreators[claimedProfileID] else {
+            return false
+        }
+        if let creator = authorship.creator, creator != expectedCreator {
+            return true
+        }
+        if !creatorOnly, let modifier = authorship.lastModifier, modifier != expectedCreator {
+            return true
+        }
+        return false
+    }
 }
 
 // MARK: - Errors
