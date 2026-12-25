@@ -4,6 +4,7 @@ struct AvatarShopView: View {
     @Environment(DataStore.self) private var dataStore
     @Environment(StoreManager.self) private var storeManager
     @State private var selectedFamily: String? = nil
+    @State private var showProUpgrade = false
 
     private let families = avatarFamilies
 
@@ -49,6 +50,7 @@ struct AvatarShopView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .sheet(isPresented: $showProUpgrade) { ProUpgradeView() }
     }
 
     #if os(macOS)
@@ -130,7 +132,7 @@ struct AvatarShopView: View {
     private var itemsGrid: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: Theme.gridColumns), spacing: 12) {
             ForEach(filteredItems) { item in
-                ShopItemCard(item: item)
+                ShopItemCard(item: item) { showProUpgrade = true }
             }
         }
     }
@@ -143,6 +145,7 @@ private struct ShopItemCard: View {
     @Environment(DataStore.self) private var dataStore
     @Environment(StoreManager.self) private var storeManager
     let item: AvatarItem
+    let onProLocked: () -> Void
 
     private var profile: UserProfile { dataStore.profile }
     private var owned: Bool { profile.avatarState.owns(item.id) }
@@ -243,7 +246,8 @@ private struct ShopItemCard: View {
             )
         }
         .buttonStyle(.plain)
-        .disabled((levelLocked && !owned) || proLocked)
+        .disabled(!owned && !proLocked && (levelLocked || (item.cost > 0 && !canAfford)))
+        .accessibilityHint(proLocked ? "Opens Pro upgrade" : "")
         .confirmationDialog(
             "Buy \(item.name) for \(item.cost) coins?",
             isPresented: $confirmingPurchase,
@@ -262,7 +266,9 @@ private struct ShopItemCard: View {
     }
 
     private func handleTap() {
-        if owned {
+        if proLocked {
+            onProLocked()
+        } else if owned {
             if !equipped {
                 Task { await dataStore.equipAvatarItem(item) }
             }
