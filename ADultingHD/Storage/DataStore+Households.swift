@@ -80,7 +80,7 @@ extension DataStore {
             do {
                 try await self.removeCloudKitDataBeforeLocalDeletion(from: [household])
             } catch {
-                logger.warning("🏠 Deferred household cleanup failed: \(error.localizedDescription, privacy: .public)")
+                logger.warning("🏠 Deferred household cleanup failed: \(error.localizedDescription, privacy: .private)")
             }
         }
     }
