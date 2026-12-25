@@ -20,6 +20,7 @@ final class ICloudMonitorTests: XCTestCase {
         private(set) var stopCount = 0
         private(set) var startRanOnMainThread: Bool?
         private(set) var startQueue: OperationQueue?
+        private(set) var startGateTimedOut = false
         private(set) var updateToggleEvents: [(name: String, isMainThread: Bool, onQueryQueue: Bool)] = []
 
         init(
@@ -41,7 +42,10 @@ final class ICloudMonitorTests: XCTestCase {
                 startQueue = currentQueue
             }
             onStartEntered?()
-            blockStartUntil?.wait()
+            if let blockStartUntil {
+                let timedOut = blockStartUntil.wait(timeout: .now() + 2.0) == .timedOut
+                lock.withLock { startGateTimedOut = timedOut }
+            }
             onStartFinished?()
             return true
         }
@@ -128,6 +132,7 @@ final class ICloudMonitorTests: XCTestCase {
 
         XCTAssertEqual(factoryCalls.withLock { $0 }, 1)
         XCTAssertEqual(query.startCount, 1)
+        XCTAssertFalse(query.startGateTimedOut)
         XCTAssertEqual(query.startRanOnMainThread, false)
         XCTAssertNotNil(query.operationQueue)
         XCTAssertFalse(query.operationQueue === OperationQueue.main)
