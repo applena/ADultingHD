@@ -767,6 +767,7 @@ final class DataStore {
                 throw BackupImportError.staleHousehold
             }
             let previousProfileID = profile.id
+            let priorPendingRemovedIDs = await store.loadPendingRemovedProfileIDs()
             let existingState = destination.isCloudBacked
                 ? await cloudSync.syncState(for: destination.id)
                 : nil
@@ -776,6 +777,12 @@ final class DataStore {
             let previousSharedSupplies = destination.isCloudBacked
                 ? Self.sharedSupplyNames(in: tasks).union(existingState?.pendingRestoreBaselineSupplies ?? [])
                 : []
+            if backup.profile.id != previousProfileID {
+                // Persist the replaced profile ID before writing the new profile
+                // so a retry after an index save failure or app relaunch still
+                // removes the previous member from local households.
+                await store.savePendingRemovedProfileIDs(priorPendingRemovedIDs.union([previousProfileID]))
+            }
             if destination.isCloudBacked {
                 // Persist the pre-restore baseline before writing local files so
                 // a failed partial restore still deletes replaced CloudKit records
@@ -798,6 +805,9 @@ final class DataStore {
             } catch {
                 // Pre-write validation failed; nothing on disk changed, so restore
                 // any prior baseline untouched.
+                if backup.profile.id != previousProfileID {
+                    await store.savePendingRemovedProfileIDs(priorPendingRemovedIDs)
+                }
                 if destination.isCloudBacked, let existingState {
                     await cloudSync.updateSyncState(for: destination.id) {
                         $0.pendingRestoreBaselineIDs = existingState.pendingRestoreBaselineIDs
@@ -818,10 +828,6 @@ final class DataStore {
             )
         }
     }
-
-    /// Profile IDs awaiting removal from local household member lists after a
-    /// backup restore whose index write failed, so a retry still cleans them up.
-    private var pendingRemovedProfileIDs: Set<UUID> = []
 
     /// Removes `previousProfileIDs` from `members` in non-cloud-backed households
     /// and replaces them with `restoredProfile` when a backup restores a different
@@ -847,12 +853,14 @@ final class DataStore {
 
     private func replacePreviousMemberIfNeeded(previousProfileID: UUID) async -> Bool {
         let savedProfile = await store.loadProfile()
+        var pending = await store.loadPendingRemovedProfileIDs()
         if savedProfile.id != previousProfileID {
-            pendingRemovedProfileIDs.insert(previousProfileID)
+            pending.insert(previousProfileID)
+            await store.savePendingRemovedProfileIDs(pending)
         }
-        let idsToRemove = pendingRemovedProfileIDs.subtracting([savedProfile.id])
+        let idsToRemove = pending.subtracting([savedProfile.id])
         guard !idsToRemove.isEmpty else {
-            pendingRemovedProfileIDs.removeAll()
+            if !pending.isEmpty { await store.savePendingRemovedProfileIDs([]) }
             return true
         }
         guard let savedIndex = await store.loadHouseholdIndex() else { return false }
@@ -865,7 +873,7 @@ final class DataStore {
         if changed {
             guard await store.saveHouseholdIndex(updated) else { return false }
         }
-        pendingRemovedProfileIDs.subtract(idsToRemove)
+        await store.savePendingRemovedProfileIDs([])
         return true
     }
 
@@ -928,7 +936,6 @@ final class DataStore {
         profile = UserProfile()
         completions = []
         supplyStock = [:]
-        pendingRemovedProfileIDs.removeAll()
         householdIndex = makeFreshDefaultIndex(members: [profile])
         await saveCurrentWorkspaceWhileSerialized()
     }

@@ -743,6 +743,30 @@ actor TaskStore {
     /// switching homes on a phone doesn't switch the Mac too.
     private struct DeviceState: Codable {
         var activeHouseholdId: UUID?
+        var pendingRemovedProfileIDs: Set<UUID>?
+    }
+
+    private func loadDeviceState() -> DeviceState {
+        guard let data = try? Data(contentsOf: deviceStateURL),
+              let state = try? decoder.decode(DeviceState.self, from: data) else {
+            return DeviceState()
+        }
+        return state
+    }
+
+    private func writeDeviceState(_ state: DeviceState) {
+        guard let data = try? encoder.encode(state) else { return }
+        _ = try? writeLocal(data, to: deviceStateURL)
+    }
+
+    func loadPendingRemovedProfileIDs() -> Set<UUID> {
+        loadDeviceState().pendingRemovedProfileIDs ?? []
+    }
+
+    func savePendingRemovedProfileIDs(_ ids: Set<UUID>) {
+        var state = loadDeviceState()
+        state.pendingRemovedProfileIDs = ids.isEmpty ? nil : ids
+        writeDeviceState(state)
     }
 
     /// The synced index with this device's own active household applied.
@@ -750,8 +774,7 @@ actor TaskStore {
     /// the household this device had open was removed elsewhere.
     func loadHouseholdIndex() -> HouseholdIndex? {
         guard var index = loadSyncedHouseholdIndex() else { return nil }
-        if let data = try? Data(contentsOf: deviceStateURL),
-           let localID = (try? decoder.decode(DeviceState.self, from: data))?.activeHouseholdId,
+        if let localID = loadDeviceState().activeHouseholdId,
            index.households.contains(where: { $0.id == localID }) {
             index.activeHouseholdId = localID
         }
@@ -763,8 +786,9 @@ actor TaskStore {
     private func saveDeviceState(activeHouseholdId: UUID) {
         guard activeHouseholdId != lastSavedActiveHouseholdId else { return }
         lastSavedActiveHouseholdId = activeHouseholdId
-        guard let data = try? encoder.encode(DeviceState(activeHouseholdId: activeHouseholdId)) else { return }
-        _ = try? writeLocal(data, to: deviceStateURL)
+        var state = loadDeviceState()
+        state.activeHouseholdId = activeHouseholdId
+        writeDeviceState(state)
     }
 
     private func loadSyncedHouseholdIndex() -> HouseholdIndex? {
@@ -782,8 +806,24 @@ actor TaskStore {
         return loadValid(HouseholdIndex.self, local: householdIndexURL, cloud: cloudURL(for: Self.indexFilename), validate: validate)?.value
     }
 
+    #if DEBUG
+    private var failNextHouseholdIndexSave = false
+    private(set) var householdIndexSaveAttempts = 0
+
+    func setFailNextHouseholdIndexSave(_ fail: Bool) {
+        failNextHouseholdIndexSave = fail
+    }
+    #endif
+
     @discardableResult
     func saveHouseholdIndex(_ index: HouseholdIndex) -> Bool {
+        #if DEBUG
+        householdIndexSaveAttempts += 1
+        if failNextHouseholdIndexSave {
+            failNextHouseholdIndexSave = false
+            return false
+        }
+        #endif
         saveDeviceState(activeHouseholdId: index.activeHouseholdId)
         guard let data = try? encoder.encode(index) else { return false }
         return dualWrite(data, local: householdIndexURL, filename: Self.indexFilename)
@@ -895,18 +935,22 @@ actor TaskStore {
             }
         }
         let backupTaskIds = Set(backup.tasks.map(\.id))
-        let unknownSourceIds = Set(
+        let matchedSourceIds = Set(
             backup.completions.compactMap { completion -> UUID? in
-                guard backupTaskIds.contains(completion.taskId),
-                      let id = completion.householdId,
-                      !knownHouseholdIds.contains(id) else { return nil }
-                return id
+                guard backupTaskIds.contains(completion.taskId) else { return nil }
+                return completion.householdId
             }
         )
-        // Only rescope non-nil legacy completions when the unknown source
-        // household is unambiguous; if multiple unknown households share a
-        // task ID, keep their original household IDs rather than mixing them.
-        let unambiguousSourceId = unknownSourceIds.count == 1 ? unknownSourceIds.first : nil
+        // Only rescope non-nil legacy completions when all matching completions
+        // identify a single source household and that household isn't on this
+        // device. If multiple households (known or unknown) share a task ID,
+        // preserve their original household IDs rather than mixing histories.
+        let unambiguousSourceId: UUID? = {
+            guard matchedSourceIds.count == 1,
+                  let onlyId = matchedSourceIds.first,
+                  !knownHouseholdIds.contains(onlyId) else { return nil }
+            return onlyId
+        }()
         return backup.completions.map { completion in
             guard backupTaskIds.contains(completion.taskId) else { return completion }
             let shouldRescope: Bool

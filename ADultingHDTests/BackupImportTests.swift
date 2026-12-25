@@ -626,7 +626,7 @@ final class BackupImportTests: XCTestCase {
 
         let fromUnknownHome = TestFixtures.completion(taskId: taskInBackup.id, householdId: unknownHome)
         let withNilHome = TestFixtures.completion(taskId: taskInBackup.id, householdId: nil)
-        let fromKnownOtherHome = TestFixtures.completion(taskId: taskInBackup.id, householdId: knownOtherHome)
+        let unrelatedFromKnownHome = TestFixtures.completion(taskId: taskNotInBackup.id, householdId: knownOtherHome)
         let unrelatedTask = TestFixtures.completion(taskId: taskNotInBackup.id, householdId: unknownHome)
 
         let backup = TaskStore.AppBackup(
@@ -634,7 +634,7 @@ final class BackupImportTests: XCTestCase {
             exported: "2026-02-01T12:00:00Z",
             tasks: [taskInBackup],
             profile: UserProfile(),
-            completions: [fromUnknownHome, withNilHome, fromKnownOtherHome, unrelatedTask]
+            completions: [fromUnknownHome, withNilHome, unrelatedFromKnownHome, unrelatedTask]
         )
 
         let rescoped = TaskStore.rescopingCompletions(
@@ -645,7 +645,7 @@ final class BackupImportTests: XCTestCase {
         let byID = Dictionary(uniqueKeysWithValues: rescoped.map { ($0.id, $0.householdId) })
         XCTAssertEqual(byID[fromUnknownHome.id] ?? nil, destHome)
         XCTAssertEqual(byID[withNilHome.id] ?? nil, destHome)
-        XCTAssertEqual(byID[fromKnownOtherHome.id] ?? nil, knownOtherHome)
+        XCTAssertEqual(byID[unrelatedFromKnownHome.id] ?? nil, knownOtherHome)
         XCTAssertEqual(byID[unrelatedTask.id] ?? nil, unknownHome)
     }
 
@@ -814,6 +814,7 @@ final class BackupImportTests: XCTestCase {
     func testRescopingCompletionsForAmbiguousLegacyBackupPreservesOriginalHouseholdIDs() {
         let unknownHomeA = UUID()
         let unknownHomeB = UUID()
+        let knownHome = UUID()
         let destHome = UUID()
         let sharedTask = sampleTask("Shared Catalog Task")
 
@@ -821,27 +822,46 @@ final class BackupImportTests: XCTestCase {
         let fromB = TestFixtures.completion(taskId: sharedTask.id, householdId: unknownHomeB)
         let withNil = TestFixtures.completion(taskId: sharedTask.id, householdId: nil)
 
-        let backup = TaskStore.AppBackup(
+        // Two unknown households sharing a task ID are ambiguous.
+        let twoUnknownBackup = TaskStore.AppBackup(
             version: 1,
             exported: "2026-02-01T12:00:00Z",
             tasks: [sharedTask],
             profile: UserProfile(),
             completions: [fromA, fromB, withNil]
         )
-
-        let rescoped = TaskStore.rescopingCompletions(
-            from: backup,
+        let rescopedTwoUnknown = TaskStore.rescopingCompletions(
+            from: twoUnknownBackup,
             destinationHouseholdId: destHome,
             knownHouseholdIds: [destHome]
         )
-        let byID = Dictionary(uniqueKeysWithValues: rescoped.map { ($0.id, $0.householdId) })
-        XCTAssertEqual(byID[fromA.id] ?? nil, unknownHomeA)
-        XCTAssertEqual(byID[fromB.id] ?? nil, unknownHomeB)
-        XCTAssertEqual(byID[withNil.id] ?? nil, destHome)
+        let twoUnknownByID = Dictionary(uniqueKeysWithValues: rescopedTwoUnknown.map { ($0.id, $0.householdId) })
+        XCTAssertEqual(twoUnknownByID[fromA.id] ?? nil, unknownHomeA)
+        XCTAssertEqual(twoUnknownByID[fromB.id] ?? nil, unknownHomeB)
+        XCTAssertEqual(twoUnknownByID[withNil.id] ?? nil, destHome)
+
+        // A known household and a removed (unknown) household sharing a task ID
+        // are also ambiguous and must not reassign the removed household's history.
+        let fromKnown = TestFixtures.completion(taskId: sharedTask.id, householdId: knownHome)
+        let mixedBackup = TaskStore.AppBackup(
+            version: 1,
+            exported: "2026-02-01T12:00:00Z",
+            tasks: [sharedTask],
+            profile: UserProfile(),
+            completions: [fromKnown, fromA]
+        )
+        let rescopedMixed = TaskStore.rescopingCompletions(
+            from: mixedBackup,
+            destinationHouseholdId: destHome,
+            knownHouseholdIds: [destHome, knownHome]
+        )
+        let mixedByID = Dictionary(uniqueKeysWithValues: rescopedMixed.map { ($0.id, $0.householdId) })
+        XCTAssertEqual(mixedByID[fromKnown.id] ?? nil, knownHome)
+        XCTAssertEqual(mixedByID[fromA.id] ?? nil, unknownHomeA)
     }
 
     @MainActor
-    func testHouseholdIndexWriteFailureThrowsAndRetryCleansUpOriginalMember() async throws {
+    func testHouseholdIndexWriteFailureThrowsAndRetryAfterRelaunchCleansUpOriginalMember() async throws {
         let root = try temporaryDirectory()
         let store = TaskStore(directory: root)
         let app = DataStore.isolated(store: store)
@@ -860,27 +880,39 @@ final class BackupImportTests: XCTestCase {
             supplyStock: [:]
         )
 
-        // Block households.json so the member-replacement index write fails.
-        let indexURL = root.appendingPathComponent("households.json")
-        try FileManager.default.removeItem(at: indexURL)
-        try FileManager.default.createDirectory(at: indexURL, withIntermediateDirectories: true)
+        // Keep households.json readable while injecting a failure at saveHouseholdIndex.
+        let attemptsBefore = await store.householdIndexSaveAttempts
+        await store.setFailNextHouseholdIndexSave(true)
 
         do {
             try await app.importData(backup, into: destination)
             XCTFail("Expected index save failure to throw BackupImportError.saveFailed")
         } catch BackupImportError.saveFailed {}
 
-        // Unblock and restore the pre-failure index (still containing originalProfileID),
-        // then retry: the original member must still be removed.
-        try FileManager.default.removeItem(at: indexURL)
-        let saved = await store.saveHouseholdIndex(app.householdIndex)
-        XCTAssertTrue(saved)
+        let attemptsAfter = await store.householdIndexSaveAttempts
+        XCTAssertGreaterThan(attemptsAfter, attemptsBefore, "Expected saveHouseholdIndex to be attempted")
+        let persistedAfterFailure = await store.loadHouseholdIndex()
+        XCTAssertTrue(
+            persistedAfterFailure?.activeHousehold?.members.contains { $0.id == originalProfileID } == true,
+            "Persisted index should still contain the original member after index save failure"
+        )
+        let pendingAfterFailure = await store.loadPendingRemovedProfileIDs()
+        XCTAssertEqual(pendingAfterFailure, [originalProfileID])
 
-        try await app.importData(backup, into: app.activeHousehold)
+        // Simulate a full app relaunch with a brand-new TaskStore and DataStore,
+        // then retry the same backup: the original member must be removed.
+        let relaunchedStore = TaskStore(directory: root)
+        let relaunched = DataStore.isolated(store: relaunchedStore)
+        await relaunched.load()
+        XCTAssertEqual(relaunched.profile.id, restoredProfile.id)
 
-        XCTAssertEqual(app.activeHousehold.members.map(\.id), [restoredProfile.id])
-        XCTAssertFalse(app.activeHousehold.members.contains { $0.id == originalProfileID })
-        XCTAssertFalse(app.hasMultipleAssignees)
+        try await relaunched.importData(backup, into: relaunched.activeHousehold)
+
+        XCTAssertEqual(relaunched.activeHousehold.members.map(\.id), [restoredProfile.id])
+        XCTAssertFalse(relaunched.activeHousehold.members.contains { $0.id == originalProfileID })
+        XCTAssertFalse(relaunched.hasMultipleAssignees)
+        let pendingAfterRetry = await relaunchedStore.loadPendingRemovedProfileIDs()
+        XCTAssertTrue(pendingAfterRetry.isEmpty)
     }
 
     func testSupplyStockWriteFailureFailsImport() async throws {
