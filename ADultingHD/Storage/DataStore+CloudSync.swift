@@ -329,7 +329,12 @@ extension DataStore {
         tasks = merge.tasks
         if let mergedStock = merge.supplyStock {
             supplyStock = mergedStock
-            await store.saveSupplyStock(supplyStock, for: target.id)
+            await store.saveSupplyStock(
+                supplyStock,
+                for: target.id,
+                mirror: target.taskMirror,
+                sharedSupplies: Self.sharedSupplyNames(in: tasks)
+            )
         }
 
         // Refresh other members from their latest shared profile. The device

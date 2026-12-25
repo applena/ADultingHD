@@ -545,11 +545,13 @@ actor TaskStore {
         for householdId: UUID,
         mirror: TaskMirror
     ) throws {
-        let stock = try encoder.encode(supplyStock)
         try writeTaskFiles(tasks, for: householdId, mirror: mirror)
-        let stockURL = scopedLocal("supply_stock.json", householdId: householdId)
-        let changed = try writeLocal(stock, to: stockURL)
-        mirrorToCloud(stock, at: scopedCloud("supply_stock.json", householdId: householdId), after: stockURL, changed: changed)
+        try writeSupplyStock(
+            supplyStock,
+            for: householdId,
+            mirror: mirror,
+            sharedSupplies: DataStore.sharedSupplyNames(in: tasks)
+        )
     }
 
     static func restoringPlanningMetadata(
@@ -712,10 +714,34 @@ actor TaskStore {
 
     // MARK: - Supply Stock (per-household scoped)
 
-    func loadSupplyStock(for householdId: UUID) -> [String: SupplyStock] {
-        loadValid([String: SupplyStock].self,
-                  local: scopedLocal("supply_stock.json", householdId: householdId),
-                  cloud: scopedCloud("supply_stock.json", householdId: householdId))?.value ?? [:]
+    private static let supplyStockFilename = "supply_stock.json"
+
+    func loadSupplyStock(
+        for householdId: UUID,
+        mirror: TaskMirror,
+        sharedSupplies: Set<String> = []
+    ) -> [String: SupplyStock] {
+        let local = scopedLocal(Self.supplyStockFilename, householdId: householdId)
+        let legacyCloud = scopedCloud(Self.supplyStockFilename, householdId: householdId)
+        guard mirror == .privateOnly else {
+            return loadValid([String: SupplyStock].self, local: local, cloud: legacyCloud)?.value ?? [:]
+        }
+        let privateName = Self.cloudFilename(Self.supplyStockFilename, mirror: .privateOnly)
+        let privateCloud = scopedCloud(privateName, householdId: householdId)
+        let hasPrivateCloud = iCloudURL.map { root in
+            let entry = cloudEntry(privateName, in: Self.householdDir(householdId, in: root))
+            return entry.file || entry.placeholder
+        } ?? false
+        guard hasPrivateCloud else {
+            // Upgrade path: before any `.privateOnly` save writes
+            // `private_supply_stock.json`, read legacy `supply_stock.json` once.
+            return loadValid([String: SupplyStock].self, local: local, cloud: legacyCloud)?.value ?? [:]
+        }
+        let localStock = loadValid([String: SupplyStock].self, local: local, cloud: nil)?.value ?? [:]
+        let newest = loadValid([String: SupplyStock].self, local: local, cloud: privateCloud)?.value ?? localStock
+        let sharedStock = localStock.filter { sharedSupplies.contains($0.key) }
+        let privateStock = newest.filter { !sharedSupplies.contains($0.key) }
+        return sharedStock.merging(privateStock) { _, privateValue in privateValue }
     }
 
     /// Local only: see `CloudSyncState`.
@@ -729,11 +755,36 @@ actor TaskStore {
         _ = try? writeLocal(data, to: scopedLocal("cloud_state.json", householdId: householdId))
     }
 
-    func saveSupplyStock(_ stock: [String: SupplyStock], for householdId: UUID) {
-        guard let data = try? encoder.encode(stock) else { return }
-        let local = scopedLocal("supply_stock.json", householdId: householdId)
-        let cloud = scopedCloud("supply_stock.json", householdId: householdId)
-        dualWriteAt(data, local: local, cloud: cloud)
+    private func writeSupplyStock(
+        _ stock: [String: SupplyStock],
+        for householdId: UUID,
+        mirror: TaskMirror,
+        sharedSupplies: Set<String>
+    ) throws {
+        let localData = try encoder.encode(stock)
+        let privateStock = stock.filter { !sharedSupplies.contains($0.key) }
+        let cloudData = mirror == .all ? localData : try encoder.encode(privateStock)
+        let localURL = scopedLocal(Self.supplyStockFilename, householdId: householdId)
+        try writeHouseholdFiles([(Self.supplyStockFilename, localData, cloudData)],
+                                householdId: householdId, mirror: mirror) {
+            guard let previous = loadValid([String: SupplyStock].self, local: localURL, cloud: nil)?.value else {
+                return false
+            }
+            return previous.filter { !sharedSupplies.contains($0.key) } == privateStock
+        }
+    }
+
+    func saveSupplyStock(
+        _ stock: [String: SupplyStock],
+        for householdId: UUID,
+        mirror: TaskMirror,
+        sharedSupplies: Set<String> = []
+    ) {
+        do {
+            try writeSupplyStock(stock, for: householdId, mirror: mirror, sharedSupplies: sharedSupplies)
+        } catch {
+            logger.error("Could not save supply stock for household \(householdId.uuidString, privacy: .public): \(error.localizedDescription)")
+        }
     }
 
     // MARK: - Household Index

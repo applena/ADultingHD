@@ -300,7 +300,11 @@ extension DataStore {
             // A failed fetch leaves every local home and the invitation intact.
             let payload = try await invitationClient.fetch(joined)
             let savedTasks = await store.loadTasks(for: joined.id, mirror: joined.taskMirror)
-            let savedStock = await store.loadSupplyStock(for: joined.id)
+            let savedStock = await store.loadSupplyStock(
+                for: joined.id,
+                mirror: joined.taskMirror,
+                sharedSupplies: Self.sharedSupplyNames(in: savedTasks)
+            )
             let savedPersonalIDs = Set(savedTasks.filter(\.isPersonal).map(\.id))
             let cloudTasks = payload.tasks.filter { !$0.isPersonal && !savedPersonalIDs.contains($0.id) }
             let cloudIDs = Set(cloudTasks.map(\.id))
@@ -313,7 +317,13 @@ extension DataStore {
             var mergedStock = savedStock
             if let source {
                 let sourceTasks = source.id == activeHouseholdId ? tasks : await store.loadTasks(for: source.id, mirror: source.taskMirror)
-                let sourceStock = source.id == activeHouseholdId ? supplyStock : await store.loadSupplyStock(for: source.id)
+                let sourceStock = source.id == activeHouseholdId
+                    ? supplyStock
+                    : await store.loadSupplyStock(
+                        for: source.id,
+                        mirror: source.taskMirror,
+                        sharedSupplies: Self.sharedSupplyNames(in: sourceTasks)
+                    )
                 let merge = HouseholdMerge(
                     sourceTasks: sourceTasks, sourceStock: sourceStock,
                     destinationTasks: destinationTasks, destinationStock: savedStock,

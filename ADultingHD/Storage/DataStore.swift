@@ -441,12 +441,18 @@ final class DataStore {
 
         let activeId = loadedIndex.activeHouseholdId
         let mirrors = loadedIndex.taskMirrors
-        async let loadedTasks = store.loadTasks(for: activeId, mirror: mirrors[activeId] ?? .all)
+        let activeMirror = mirrors[activeId] ?? .all
+        async let loadedTasks = store.loadTasks(for: activeId, mirror: activeMirror)
         async let loadedProfile = store.loadProfile()
         async let loadedCompletions = store.loadCompletions(mirrors: mirrors)
-        async let loadedStock = store.loadSupplyStock(for: activeId)
 
-        let loadedWorkspace = await (loadedTasks, loadedProfile, loadedCompletions, loadedStock)
+        let (resolvedTasks, resolvedProfile, resolvedCompletions) = await (loadedTasks, loadedProfile, loadedCompletions)
+        let resolvedStock = await store.loadSupplyStock(
+            for: activeId,
+            mirror: activeMirror,
+            sharedSupplies: Self.sharedSupplyNames(in: resolvedTasks)
+        )
+        let loadedWorkspace = (resolvedTasks, resolvedProfile, resolvedCompletions, resolvedStock)
         var scopedCompletions = loadedWorkspace.2
         if scopedCompletions.contains(where: { $0.householdId == nil }) {
             var ownersByTaskID: [UUID: Set<UUID>] = [:]
@@ -601,7 +607,7 @@ final class DataStore {
             await store.saveTasks(legacyTasks, for: defaultId, mirror: .all)
         }
         if let legacyStock {
-            await store.saveSupplyStock(legacyStock, for: defaultId)
+            await store.saveSupplyStock(legacyStock, for: defaultId, mirror: .all)
         }
 
         let index = HouseholdIndex(

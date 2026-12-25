@@ -4,9 +4,9 @@ import XCTest
 /// A shared household's tasks reach the user's other devices through CloudKit
 /// only; iCloud Documents carries just its private tasks (#110 step 2).
 final class TaskMirrorTests: XCTestCase {
-    private func makeTask(_ name: String, personal: Bool = false) -> HouseholdTask {
+    private func makeTask(_ name: String, personal: Bool = false, supplies: [String] = []) -> HouseholdTask {
         var task = HouseholdTask(id: UUID(), name: name, description: "", room: nil, frequency: .weekly,
-                                 estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true)
+                                 estimatedMinutes: 10, difficulty: .easy, supplies: supplies, isActive: true)
         task.isPersonal = personal
         return task
     }
@@ -180,5 +180,222 @@ final class TaskMirrorTests: XCTestCase {
         XCTAssertEqual(household.taskMirror, .all)
         household.shareRecordName = "share"
         XCTAssertEqual(household.taskMirror, .privateOnly)
+    }
+
+    // MARK: - Supply Stock Mirror
+
+    func testASharedHouseholdMirrorsOnlyPersonalOnlySupplyStockUnderItsOwnName() async throws {
+        let (store, local, cloud) = try stores()
+        let id = UUID()
+        let stock: [String: SupplyStock] = [
+            "Dish soap": .low,
+            "Sponges": .out,
+            "Journal ink": .low
+        ]
+        // "Sponges" is referenced by both a shared and a personal task, so it
+        // is a shared supply and stays off iCloud Documents.
+        await store.saveSupplyStock(stock, for: id, mirror: .privateOnly, sharedSupplies: ["Dish soap", "Sponges"])
+
+        let mirrored = try JSONDecoder().decode(
+            [String: SupplyStock].self,
+            from: Data(contentsOf: file("private_supply_stock.json", in: cloud, household: id))
+        )
+        XCTAssertEqual(mirrored, ["Journal ink": .low])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file("supply_stock.json", in: cloud, household: id).path),
+                       "The full iCloud supply stock copy is not written for a shared household")
+        let saved = try JSONDecoder().decode(
+            [String: SupplyStock].self,
+            from: Data(contentsOf: file("supply_stock.json", in: local, household: id))
+        )
+        XCTAssertEqual(saved, stock, "The local copy keeps every supply")
+    }
+
+    func testAStaleFullICloudSupplyStockCopyCannotUndoACloudKitAppliedLevel() async throws {
+        let (store, _, cloud) = try stores()
+        let id = UUID()
+        // Before sharing, iCloud held the whole-file copy.
+        await store.saveSupplyStock(["Dish soap": .inStock], for: id, mirror: .all)
+        // CloudKit updates the shared supply after sharing starts.
+        await store.saveSupplyStock(["Dish soap": .low], for: id, mirror: .privateOnly, sharedSupplies: ["Dish soap"])
+        try touch(file("supply_stock.json", in: cloud, household: id), secondsAgo: -60)
+
+        let loaded = await store.loadSupplyStock(for: id, mirror: .privateOnly, sharedSupplies: ["Dish soap"])
+
+        XCTAssertEqual(loaded, ["Dish soap": .low])
+    }
+
+    func testPersonalOnlySupplyStockFollowsTheNewerPrivateCopy() async throws {
+        let (device, local, cloud) = try stores()
+        let id = UUID()
+        await device.saveSupplyStock(
+            ["Dish soap": .low, "Journal ink": .inStock, "Old ink": .low],
+            for: id,
+            mirror: .privateOnly,
+            sharedSupplies: ["Dish soap"]
+        )
+        try touch(file("supply_stock.json", in: local, household: id), secondsAgo: 120)
+
+        let other = TaskStore(directory: local.deletingLastPathComponent().appendingPathComponent("other"),
+                              cloudDirectory: cloud)
+        await other.saveSupplyStock(
+            ["Dish soap": .inStock, "Journal ink": .out, "New pen": .low],
+            for: id,
+            mirror: .privateOnly,
+            sharedSupplies: ["Dish soap"]
+        )
+
+        let loaded = await device.loadSupplyStock(for: id, mirror: .privateOnly, sharedSupplies: ["Dish soap"])
+
+        XCTAssertEqual(loaded, ["Dish soap": .low, "Journal ink": .out, "New pen": .low])
+    }
+
+    func testAnUnsharedHouseholdMirrorsWholeSupplyStockAndIgnoresPrivateCopy() async throws {
+        let (store, local, cloud) = try stores()
+        let id = UUID()
+        await store.saveSupplyStock(["Dish soap": .low, "Journal ink": .inStock], for: id, mirror: .all)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file("supply_stock.json", in: cloud, household: id).path))
+
+        // Another device writes a newer partial private copy.
+        let other = TaskStore(directory: local.deletingLastPathComponent().appendingPathComponent("other"),
+                              cloudDirectory: cloud)
+        try touch(file("supply_stock.json", in: local, household: id), secondsAgo: 120)
+        try touch(file("supply_stock.json", in: cloud, household: id), secondsAgo: 120)
+        await other.saveSupplyStock(["Dish soap": .inStock, "Journal ink": .out],
+                                    for: id, mirror: .privateOnly, sharedSupplies: ["Dish soap"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file("private_supply_stock.json", in: cloud, household: id).path))
+
+        // A device that still treats the household as unshared must not load
+        // private_supply_stock.json as the whole map.
+        let loaded = await store.loadSupplyStock(for: id, mirror: .all)
+        XCTAssertEqual(loaded, ["Dish soap": .low, "Journal ink": .inStock])
+    }
+
+    func testUpgradeWithOnlyLegacySupplyStockLoadsOnceThenWritesPrivateCopy() async throws {
+        let (store, _, cloud) = try stores()
+        let id = UUID()
+        let legacyURL = file("supply_stock.json", in: cloud, household: id)
+        try FileManager.default.createDirectory(at: legacyURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(["Dish soap": SupplyStock.low, "Journal ink": SupplyStock.out]).write(to: legacyURL)
+
+        // First cloud-backed load before private_supply_stock.json exists reads legacy once.
+        let upgraded = await store.loadSupplyStock(for: id, mirror: .privateOnly, sharedSupplies: ["Dish soap"])
+        XCTAssertEqual(upgraded, ["Dish soap": .low, "Journal ink": .out])
+
+        // Next `.privateOnly` save writes the private copy.
+        await store.saveSupplyStock(
+            ["Dish soap": .out, "Journal ink": .out],
+            for: id,
+            mirror: .privateOnly,
+            sharedSupplies: ["Dish soap"]
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file("private_supply_stock.json", in: cloud, household: id).path))
+
+        // A stale legacy copy touched to be newer cannot override subsequent loads.
+        try touch(legacyURL, secondsAgo: -60)
+        let reloaded = await store.loadSupplyStock(for: id, mirror: .privateOnly, sharedSupplies: ["Dish soap"])
+        XCTAssertEqual(reloaded, ["Dish soap": .out, "Journal ink": .out])
+    }
+
+    func testASaveWithUnchangedPersonalSupplyStockKeepsANewerPrivateCopy() async throws {
+        let (deviceB, local, cloud) = try stores()
+        let id = UUID()
+        await deviceB.saveSupplyStock(
+            ["Dish soap": .inStock, "Journal ink": .inStock],
+            for: id,
+            mirror: .privateOnly,
+            sharedSupplies: ["Dish soap"]
+        )
+        try touch(file("supply_stock.json", in: local, household: id), secondsAgo: 120)
+
+        let deviceA = TaskStore(directory: local.deletingLastPathComponent().appendingPathComponent("a"),
+                                cloudDirectory: cloud)
+        await deviceA.saveSupplyStock(
+            ["Dish soap": .inStock, "Journal ink": .out],
+            for: id,
+            mirror: .privateOnly,
+            sharedSupplies: ["Dish soap"]
+        )
+
+        // Device B applies a CloudKit shared-supply update without changing personal supplies.
+        await deviceB.saveSupplyStock(
+            ["Dish soap": .low, "Journal ink": .inStock],
+            for: id,
+            mirror: .privateOnly,
+            sharedSupplies: ["Dish soap"]
+        )
+
+        let mirrored = try JSONDecoder().decode(
+            [String: SupplyStock].self,
+            from: Data(contentsOf: file("private_supply_stock.json", in: cloud, household: id))
+        )
+        XCTAssertEqual(mirrored, ["Journal ink": .out], "B's stale personal stock did not replace A's")
+        let loaded = await deviceB.loadSupplyStock(for: id, mirror: .privateOnly, sharedSupplies: ["Dish soap"])
+        XCTAssertEqual(loaded, ["Dish soap": .low, "Journal ink": .out])
+    }
+
+    func testReliableWorkspaceSaveWithPrivateOnlyMirrorsOnlyPersonalSupplyStock() async throws {
+        let (store, local, cloud) = try stores()
+        let id = UUID()
+        let shared = makeTask("Dishes", supplies: ["Dish soap"])
+        let personal = makeTask("Journal", personal: true, supplies: ["Journal ink"])
+        let stock: [String: SupplyStock] = ["Dish soap": .low, "Journal ink": .out]
+
+        try await store.saveWorkspaceReliably(tasks: [shared, personal], supplyStock: stock, for: id, mirror: .privateOnly)
+
+        let localSaved = try JSONDecoder().decode(
+            [String: SupplyStock].self,
+            from: Data(contentsOf: file("supply_stock.json", in: local, household: id))
+        )
+        XCTAssertEqual(localSaved, stock)
+        let privateMirrored = try JSONDecoder().decode(
+            [String: SupplyStock].self,
+            from: Data(contentsOf: file("private_supply_stock.json", in: cloud, household: id))
+        )
+        XCTAssertEqual(privateMirrored, ["Journal ink": .out])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file("supply_stock.json", in: cloud, household: id).path))
+    }
+
+    @MainActor
+    func testDataStoreReloadAfterCloudKitPullKeepsSharedSupplyLevelOverStaleICloudCopy() async throws {
+        let (store, _, cloud) = try stores()
+        let defaults = UserDefaults(suiteName: "TaskMirrorTests.\(UUID().uuidString)")!
+        let profile = UserProfile(name: "Alex")
+        var household = Household.newLocal(name: "Shared Home", members: [profile])
+        household.shareRecordName = "share-record"
+        let sharedTask = makeTask("Dishes", supplies: ["Dish soap"])
+        let personalTask = makeTask("Journal", personal: true, supplies: ["Journal ink"])
+
+        await store.saveProfile(profile)
+        await store.saveHouseholdIndex(HouseholdIndex(
+            households: [household],
+            activeHouseholdId: household.id,
+            schemaVersion: HouseholdIndex.currentSchemaVersion
+        ))
+        // Pre-sharing legacy whole-file iCloud copy.
+        await store.saveTasks([sharedTask, personalTask], for: household.id, mirror: .all)
+        await store.saveSupplyStock(["Dish soap": .inStock, "Journal ink": .inStock], for: household.id, mirror: .all)
+
+        let dataStore = DataStore(store: store, defaults: defaults)
+        await dataStore.load()
+        XCTAssertEqual(dataStore.supplyStock["Dish soap"], .inStock)
+
+        // CloudKit pull updates the shared supply to .low.
+        let payload = CloudKitPayload(
+            tasks: [sharedTask],
+            completions: [],
+            profiles: [profile],
+            inviterName: nil,
+            supplyStock: ["Dish soap": .low]
+        )
+        await dataStore.applyCloudKitPayloadWhileSerialized(payload, for: household)
+        XCTAssertEqual(dataStore.supplyStock["Dish soap"], .low)
+
+        // A stale full iCloud supply_stock.json arrives with a newer timestamp.
+        try touch(file("supply_stock.json", in: cloud, household: household.id), secondsAgo: -60)
+
+        // Reload (as triggered by .dataDidSync) must keep the CloudKit-applied level.
+        await dataStore.load()
+        XCTAssertEqual(dataStore.supplyStock["Dish soap"], .low)
+        XCTAssertEqual(dataStore.supplyStock["Journal ink"], .inStock)
     }
 }

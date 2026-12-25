@@ -256,10 +256,16 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   Completion history follows the same rule: each household keeps its own
   `households/<id>/completions.json`, and a cloud-backed one mirrors only its
   personal completions (`private_completions.json`; everything in it loads as
-  personal). Supply stock and the profile are still mirrored whole, newest copy
-  wins. A save that changes nothing locally never replaces a newer iCloud copy,
-  so switching households or joining can't roll back XP earned on another
-  device.
+  personal). Supply stock follows the same rule too: local
+  `households/<id>/supply_stock.json` holds the full map, while a cloud-backed
+  household mirrors only supplies not referenced by any shared task to
+  `private_supply_stock.json`. Shared-task supplies load from the local copy
+  alone (synced via CloudKit), and personal-only supplies load from whichever
+  of local and `private_supply_stock.json` is newer (falling back once to
+  legacy iCloud `supply_stock.json` on upgrade until the private copy is
+  written). The profile is still mirrored whole, newest copy wins. A save that
+  changes nothing locally never replaces a newer iCloud copy, so switching
+  households or joining can't roll back XP earned on another device.
 - **Personal tasks across the user's devices.** Making a shared task personal
   on device A deletes it from the zone, so device B (same Apple ID) pulls it as
   deleted and removes it with its completions. B's next save changes its
