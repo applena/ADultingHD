@@ -66,12 +66,14 @@ enum HouseholdActivityDetector {
            let meNow = boardNow.first(where: { $0.id == currentUser.id }) {
             let rankBefore = WeeklyLeaderboard.rank(of: meBefore, among: boardBefore, metric: .xp)
             let rankNow = WeeklyLeaderboard.rank(of: meNow, among: boardNow, metric: .xp)
-            let notAhead = Set(boardBefore.filter { $0.weeklyXP <= meBefore.weeklyXP }.map(\.id))
+            let xpBefore = Dictionary(boardBefore.map { ($0.id, $0.weeklyXP) }, uniquingKeysWith: { first, _ in first })
+            // They must have earned XP: undoing your own chore isn't a pass.
             // Someone not seen before only counts if you had XP to overtake;
             // otherwise joining a household would report everyone ahead of you.
             if rankNow > rankBefore, let passer = boardNow.first(where: { entry in
-                entry.weeklyXP > meNow.weeklyXP
-                    && notAhead.contains(entry.id)
+                guard let before = xpBefore[entry.id] else { return false }
+                return before <= meBefore.weeklyXP
+                    && entry.weeklyXP > max(before, meNow.weeklyXP)
                     && (known[entry.id] != nil || meBefore.weeklyXP > 0)
             }) {
                 add(passer.profile, .passedYou(newRank: rankNow))

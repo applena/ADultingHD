@@ -138,6 +138,19 @@ final class HouseholdActivityDetectorTests: XCTestCase {
         XCTAssertEqual(passes(result), [])
     }
 
+    func testUndoingYourOwnChoreDoesNotCountAsBeingPassed() {
+        let me = member("Me", xp: 60)
+        let alex = member("Alex", xp: 50)
+        let kept = [chore(by: me, xp: 40), chore(by: alex, xp: 50)]
+
+        let result = detect(
+            me: me, known: [me, alex], members: [me, alex],
+            before: kept + [chore(by: me, xp: 20)], after: kept
+        )
+
+        XCTAssertEqual(passes(result), [])
+    }
+
     func testLastWeeksRankingResettingDoesNotPassYou() {
         let me = member("Me", xp: 200)
         let alex = member("Alex", xp: 150)
