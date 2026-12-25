@@ -754,19 +754,21 @@ actor TaskStore {
         return state
     }
 
-    private func writeDeviceState(_ state: DeviceState) {
-        guard let data = try? encoder.encode(state) else { return }
-        _ = try? writeLocal(data, to: deviceStateURL)
+    @discardableResult
+    private func writeDeviceState(_ state: DeviceState) -> Bool {
+        guard let data = try? encoder.encode(state) else { return false }
+        return (try? writeLocal(data, to: deviceStateURL)) != nil
     }
 
     func loadPendingRemovedProfileIDs() -> Set<UUID> {
         loadDeviceState().pendingRemovedProfileIDs ?? []
     }
 
-    func savePendingRemovedProfileIDs(_ ids: Set<UUID>) {
+    @discardableResult
+    func savePendingRemovedProfileIDs(_ ids: Set<UUID>) -> Bool {
         var state = loadDeviceState()
         state.pendingRemovedProfileIDs = ids.isEmpty ? nil : ids
-        writeDeviceState(state)
+        return writeDeviceState(state)
     }
 
     /// The synced index with this device's own active household applied.

@@ -915,6 +915,45 @@ final class BackupImportTests: XCTestCase {
         XCTAssertTrue(pendingAfterRetry.isEmpty)
     }
 
+    @MainActor
+    func testPendingRemovalJournalWriteFailureAbortsImportBeforeReplacingProfile() async throws {
+        let root = try temporaryDirectory()
+        let store = TaskStore(directory: root)
+        let app = DataStore.isolated(store: store)
+        await app.load()
+
+        let originalProfileID = app.profile.id
+        let destination = app.activeHousehold
+        let restoredProfile = UserProfile(name: "Restored User")
+        let restoredTask = sampleTask("Should Not Be Written")
+        let backup = TaskStore.AppBackup(
+            version: 1,
+            exported: "2026-02-01T12:00:00Z",
+            tasks: [restoredTask],
+            profile: restoredProfile,
+            completions: [],
+            householdId: UUID(),
+            supplyStock: ["Soap": .out]
+        )
+
+        // Block device_state.json so persisting the pending member removal fails.
+        let deviceStateURL = root.appendingPathComponent("device_state.json")
+        try? FileManager.default.removeItem(at: deviceStateURL)
+        try FileManager.default.createDirectory(at: deviceStateURL, withIntermediateDirectories: true)
+
+        do {
+            try await app.importData(backup, into: destination)
+            XCTFail("Expected pending-removal journal write failure to throw BackupImportError.saveFailed")
+        } catch BackupImportError.saveFailed {}
+
+        let persistedProfile = await store.loadProfile()
+        let persistedTasks = await store.loadTasks(for: destination.id, mirror: .all)
+        XCTAssertEqual(persistedProfile.id, originalProfileID)
+        XCTAssertTrue(persistedTasks.isEmpty)
+        XCTAssertEqual(app.profile.id, originalProfileID)
+        XCTAssertEqual(app.activeHousehold.members.map(\.id), [originalProfileID])
+    }
+
     func testSupplyStockWriteFailureFailsImport() async throws {
         let local = try temporaryDirectory()
         let home = UUID()

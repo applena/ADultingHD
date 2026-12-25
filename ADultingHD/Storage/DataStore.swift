@@ -781,7 +781,9 @@ final class DataStore {
                 // Persist the replaced profile ID before writing the new profile
                 // so a retry after an index save failure or app relaunch still
                 // removes the previous member from local households.
-                await store.savePendingRemovedProfileIDs(priorPendingRemovedIDs.union([previousProfileID]))
+                guard await store.savePendingRemovedProfileIDs(priorPendingRemovedIDs.union([previousProfileID])) else {
+                    throw BackupImportError.saveFailed
+                }
             }
             if destination.isCloudBacked {
                 // Persist the pre-restore baseline before writing local files so
