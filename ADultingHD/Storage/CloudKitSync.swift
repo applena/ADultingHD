@@ -43,7 +43,7 @@ enum ZoneName {
 
 // MARK: - Record database seam
 
-/// The record reads and writes household sync makes. `CKDatabase` provides
+/// The record and zone calls household sync makes. `CKDatabase` provides
 /// them; tests substitute a fake to check exactly what each mutation sends.
 protocol CloudKitRecordDatabase: Sendable {
     func modifyRecords(
@@ -59,6 +59,9 @@ protocol CloudKitRecordDatabase: Sendable {
     /// What changed in `zoneID` since `token` (an archived
     /// `CKServerChangeToken`), or everything when `token` is nil.
     func zoneChanges(in zoneID: CKRecordZone.ID, since token: Data?) async throws -> CloudKitZoneChanges
+    func record(for recordID: CKRecord.ID) async throws -> CKRecord
+    func allRecordZones() async throws -> [CKRecordZone]
+    func deleteRecordZone(withID zoneID: CKRecordZone.ID) async throws -> CKRecordZone.ID
 }
 
 extension CKDatabase: CloudKitRecordDatabase {
@@ -112,7 +115,8 @@ final class CloudKitSync {
     /// CloudKit subscription persists server-side.
     private var configuredSubscriptionZones: Set<String> = []
 
-    /// Test substitutes for the private and shared databases' record I/O.
+    /// Test substitutes for the private and shared databases' record and
+    /// zone I/O.
     private let recordDatabases: (owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase)?
     private let zoneCache: CloudKitZoneCache
     private let usesSystemCloudKit: Bool
@@ -129,9 +133,10 @@ final class CloudKitSync {
     }
     #endif
 
-    /// A sync client whose record I/O goes to `owned` (households this user
-    /// owns) and `joined` (households shared with them), marked available.
-    /// Sharing, subscriptions, and `setup()` still use the real container.
+    /// A sync client whose record and zone I/O goes to `owned` (households
+    /// this user owns) and `joined` (households shared with them), marked
+    /// available. Creating shares and subscriptions still uses the real
+    /// container.
     /// The zone cache stays in memory unless `zoneCacheDirectory` is given.
     init(owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase, zoneCacheDirectory: URL? = nil) {
         usesSystemCloudKit = true
@@ -143,6 +148,7 @@ final class CloudKitSync {
     // MARK: - Setup
 
     func setup() async {
+        guard recordDatabases == nil else { return }
         guard usesSystemCloudKit else {
             syncError = "Household sharing is unavailable in this preview."
             return
@@ -255,11 +261,9 @@ final class CloudKitSync {
 
         do {
             if household.ownerIsCurrentUser {
-                let zones = try await privateDB.allRecordZones()
-                let exists = zones.contains { $0.zoneID.zoneName == household.zoneName }
-                if exists {
+                if try await hasCloudZone(for: household) {
                     do {
-                        _ = try await privateDB.deleteRecordZone(withID: zoneID(for: household))
+                        _ = try await recordDatabase(for: household).deleteRecordZone(withID: zoneID(for: household))
                         logger.info("☁️ Deleted household zone \(household.zoneName, privacy: .private) and revoked participants")
                     } catch {
                         // A second device may have completed the deletion
@@ -317,21 +321,40 @@ final class CloudKitSync {
         }
     }
 
-    /// Whether an owned household's recorded share exists and has anyone
-    /// in it besides the owner. Throws when CloudKit can't tell.
-    func ownedShareHasParticipants(for household: Household) async throws -> Bool {
+    /// Whether an owned household's zone exists, shared or not. Stop Sharing
+    /// removes the share and leaves the zone and every record in it.
+    func hasCloudZone(for household: Household) async throws -> Bool {
         guard isAvailable else {
             throw CloudKitSyncError.iCloudUnavailable(status: syncError ?? "unknown")
         }
-        guard let shareRecordName = household.shareRecordName else { return false }
+        guard household.ownerIsCurrentUser else { return false }
+        let zones = try await recordDatabase(for: household).allRecordZones()
+        return zones.contains { $0.zoneID.zoneName == household.zoneName }
+    }
+
+    /// Whether anyone may be holding an invitation to an owned household:
+    /// its share has someone besides the owner (invited or joined), or
+    /// anyone with the link can open it. The share is found through the root
+    /// record, since `shareRecordName` can be stale or missing. False only
+    /// when the zone, root or share reference is definitely absent; throws
+    /// when CloudKit can't tell.
+    func ownedShareHasParticipants(for household: Household) async throws -> Bool {
+        guard try await hasCloudZone(for: household) else { return false }
+        let db = recordDatabase(for: household)
+        let root: CKRecord
         do {
-            let shareID = CKRecord.ID(recordName: shareRecordName, zoneID: zoneID(for: household))
-            let share = try await privateDB.record(for: shareID) as? CKShare
-            return share?.participants.contains { $0.role != .owner } ?? false
+            root = try await db.record(for: rootRecordID(for: household))
         } catch {
             guard isMissingCloudKitObject(error) else { throw error }
             return false
         }
+        guard let reference = root.share else { return false }
+        guard let share = try await db.record(for: reference.recordID) as? CKShare else {
+            throw CloudKitSyncError.shareCreationFailed(detail: "the household share could not be read")
+        }
+        // Participants are invited by name, so the app never makes a public
+        // link; one made elsewhere may already have been sent.
+        return share.publicPermission != .none || share.participants.contains { $0.role != .owner }
     }
 
     // MARK: - Push (local → CloudKit)

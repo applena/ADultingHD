@@ -10,19 +10,28 @@ struct ADultingHDApp: App {
     #endif
 
     @State private var dataStore: DataStore
-    @State private var notificationManager = NotificationManager()
+    @State private var notificationManager: NotificationManager
     @State private var storeManager = StoreManager()
     @StateObject private var incomingShareInbox = IncomingShareInbox.shared
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        let notificationManager = NotificationManager()
+        _notificationManager = State(initialValue: notificationManager)
         #if DEBUG
         if LaunchArgument.usesFixture {
             _dataStore = State(initialValue: LaunchArgument.fixture.makeDataStore())
             return
         }
         #endif
-        _dataStore = State(initialValue: DataStore())
+        let dataStore = DataStore()
+        _dataStore = State(initialValue: dataStore)
+        guard !ProcessInfo.processInfo.isRunningUnitTests else { return }
+        // Here rather than in the view's task: a background launch for a push
+        // may never run it.
+        NotificationPresenter.install()
+        dataStore.configure(notificationManager: notificationManager)
+        RemoteCloudKitChange.handler = { await dataStore.handleRemoteCloudKitChange() }
     }
 
     var body: some Scene {
@@ -50,7 +59,9 @@ struct ADultingHDApp: App {
                     // Entitlement first: it is local, while the steps below
                     // can wait on a CloudKit pull.
                     Task { await storeManager.refreshEntitlement() }
-                    dataStore.configure(notificationManager: notificationManager)
+                    // A push may already be loading; `load()` would return
+                    // before the data is there.
+                    await dataStore.reloads.waitUntilIdle()
                     await dataStore.load()
                     ICloudMonitor.shared.start()
                     dataStore.startSyncObserver()

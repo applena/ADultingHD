@@ -314,8 +314,12 @@ struct ScheduleView: View {
         }
     }
 
+    @ViewBuilder
     private func todayTaskRow(_ task: HouseholdTask) -> some View {
-        HStack(spacing: 10) {
+        let isReschedulable = task.frequency != .daily
+        // The move actions sit on the name, not the whole row: the row holds
+        // CompleteTaskButton, which must stay its own reachable element.
+        let row = HStack(spacing: 10) {
             CompleteTaskButton(task: task) {
                 Image(systemName: "circle")
                     .foregroundStyle(.secondary)
@@ -324,19 +328,54 @@ struct ScheduleView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Complete \(task.name)")
 
-            Text(task.name)
-                .font(.subheadline)
+            if isReschedulable {
+                moveActions(Text(task.name).font(.subheadline), for: task)
+            } else {
+                Text(task.name)
+                    .font(.subheadline)
+            }
 
             Spacer()
 
             TaskRoomAndDuration(task: task)
-        }
-        .padding(.vertical, 3)
-        .contextMenu {
-            if task.frequency != .daily {
-                RescheduleMenuItems(task: task) { taskToReschedule = task }
+
+            if isReschedulable {
+                dragHandle
             }
         }
+        .padding(.vertical, 3)
+
+        if isReschedulable {
+            draggableForReschedule(row, task: task)
+        } else {
+            row
+        }
+    }
+
+    /// Drag-to-reschedule plus the context menu, shared by today's rows and
+    /// the future-day rows. Callers decide which daily tasks get neither.
+    private func draggableForReschedule<Row: View>(_ row: Row, task: HouseholdTask) -> some View {
+        row.draggable(task.id.uuidString)
+            .contextMenu {
+                RescheduleMenuItems(task: task) { taskToReschedule = task }
+            }
+    }
+
+    /// VoiceOver move actions, shared by today's rows and the future-day rows.
+    private func moveActions<Label: View>(_ label: Label, for task: HouseholdTask) -> some View {
+        label
+            .accessibilityAction(named: "Move to Tomorrow") {
+                Task { await dataStore.rescheduleTask(task, to: .tomorrow) }
+            }
+            .accessibilityAction(named: "Move to a Date") { taskToReschedule = task }
+    }
+
+    /// Visual cue that a row can be dragged to another day.
+    private var dragHandle: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+            .accessibilityHidden(true)
     }
 
     /// Today's tasks are listed in the Today card above, so today's day
@@ -397,22 +436,14 @@ struct ScheduleView: View {
                             .foregroundStyle(.secondary)
                     }
                     if isReschedulable {
-                        Image(systemName: "line.3.horizontal")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
+                        dragHandle
                     }
                 }
                 if isReschedulable {
-                    row.draggable(task.id.uuidString)
-                        .contextMenu {
-                            RescheduleMenuItems(task: task) { taskToReschedule = task }
-                        }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAction(named: "Move to Tomorrow") {
-                            Task { await dataStore.rescheduleTask(task, to: .tomorrow) }
-                        }
-                        .accessibilityAction(named: "Move to a Date") { taskToReschedule = task }
+                    moveActions(
+                        draggableForReschedule(row, task: task).accessibilityElement(children: .combine),
+                        for: task
+                    )
                 } else {
                     row
                 }

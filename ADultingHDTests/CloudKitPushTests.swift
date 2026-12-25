@@ -15,6 +15,33 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     /// The zone's records, by record type.
     var stored: [String: [CKRecord]] = [:]
     private var _zoneError: Error?
+    /// Names of the zones that exist. Deleting one drops its records.
+    var zoneNames: Set<String> = []
+    private(set) var deletedZoneNames: [String] = []
+    /// Thrown by single-record reads and zone deletions when set.
+    var recordError: Error?
+    var zoneDeletionError: Error?
+
+    func record(for recordID: CKRecord.ID) async throws -> CKRecord {
+        if let recordError { throw recordError }
+        guard let record = stored.values.joined().first(where: { $0.recordID == recordID }) else {
+            throw CKError(.unknownItem)
+        }
+        return record
+    }
+
+    func allRecordZones() async throws -> [CKRecordZone] {
+        zoneNames.map { CKRecordZone(zoneName: $0) }
+    }
+
+    func deleteRecordZone(withID zoneID: CKRecordZone.ID) async throws -> CKRecordZone.ID {
+        if let zoneDeletionError { throw zoneDeletionError }
+        zoneNames.remove(zoneID.zoneName)
+        deletedZoneNames.append(zoneID.zoneName)
+        stored = stored.mapValues { $0.filter { $0.recordID.zoneID.zoneName != zoneID.zoneName } }
+        return zoneID
+    }
+
     /// Thrown by every zone-change fetch when set.
     var zoneError: Error? {
         get { lock.withLock { _zoneError } }
@@ -442,6 +469,110 @@ final class CloudKitPushTests: XCTestCase {
         XCTAssertEqual(deviceB.completions.map(\.isPersonal), [true])
     }
 
+    // MARK: - Unshared zones
+
+    /// Puts the household's zone, root and share in the fake, with nobody
+    /// but the owner in the share unless `publicLink`.
+    @discardableResult
+    private func storeShare(of household: Household, publicLink: Bool = false) -> CKShare {
+        let root = CKRecord(
+            recordType: RecordType.householdRoot,
+            recordID: CKRecord.ID(recordName: "household-root", zoneID: zoneID(household))
+        )
+        let share = CKShare(rootRecord: root)
+        share.publicPermission = publicLink ? .readWrite : .none
+        owned.zoneNames.insert(household.zoneName)
+        owned.stored[RecordType.householdRoot] = [root]
+        owned.stored[CKRecord.SystemType.share] = [share]
+        return share
+    }
+
+    func testClosingAnUnsentInviteDeletesTheZoneAndKeepsLocalData() async throws {
+        let data = try await sharedStore()
+        await data.completeTask(try XCTUnwrap(data.tasks.first))
+        await data.setSupplyStock("Dish soap", stock: .low)
+        await data.waitForCloudPushes()
+        let household = data.activeHousehold
+        storeShare(of: household)
+        // A former member's change that no pull has seen yet.
+        let theirs = task("Laundry")
+        owned.stored[RecordType.task] = [try XCTUnwrap(data.tasks.first), theirs]
+            .map { $0.toCKRecord(zoneID: zoneID(household)) }
+
+        await data.reconcileShareAfterInvite()
+
+        XCTAssertEqual(owned.deletedZoneNames, [household.zoneName])
+        XCTAssertNil(data.activeHousehold.shareRecordName)
+        let state = await data.cloudSync.syncState(for: household.id)
+        XCTAssertEqual(state, CloudSyncState())
+
+        owned.reset()
+        await data.load()
+        XCTAssertEqual(Set(data.tasks.map(\.name)), ["Dishes", "Laundry"])
+        XCTAssertEqual(data.completions.count, 1)
+        XCTAssertEqual(data.supplyStock["Dish soap"], .low)
+
+        // Deleted while unshared: nothing is left in CloudKit to bring it back.
+        await data.deleteTask(theirs)
+        await data.waitForCloudPushes()
+        XCTAssertTrue(owned.requests.isEmpty)
+        XCTAssertTrue(owned.stored.values.allSatisfy(\.isEmpty))
+    }
+
+    func testAShareThatMayHaveBeenSentKeepsItsZone() async throws {
+        let data = try await sharedStore()
+        storeShare(of: data.activeHousehold, publicLink: true)
+
+        await data.reconcileShareAfterInvite()
+
+        XCTAssertTrue(owned.deletedZoneNames.isEmpty)
+        XCTAssertNotNil(data.activeHousehold.shareRecordName)
+    }
+
+    func testAnUnreadableShareOrFailedDeletionKeepsTheShareName() async throws {
+        let data = try await sharedStore()
+        storeShare(of: data.activeHousehold)
+
+        owned.recordError = CKError(.networkFailure)
+        await data.reconcileShareAfterInvite()
+        XCTAssertTrue(owned.deletedZoneNames.isEmpty)
+        XCTAssertNotNil(data.activeHousehold.shareRecordName)
+
+        owned.recordError = nil
+        owned.zoneDeletionError = CKError(.networkFailure)
+        await data.reconcileShareAfterInvite()
+        XCTAssertNotNil(data.activeHousehold.shareRecordName)
+
+        owned.zoneDeletionError = nil
+        await data.reconcileShareAfterInvite()
+        XCTAssertNil(data.activeHousehold.shareRecordName)
+    }
+
+    func testSharingAgainDiscardsALeftoverZoneAndItsBookkeeping() async throws {
+        let data = try await sharedStore()
+        var household = data.activeHousehold
+        household.shareRecordName = nil
+        owned.zoneNames = [household.zoneName]
+        await data.cloudSync.updateSyncState(for: household.id) { $0.seenRecordIDs = [UUID()] }
+
+        try await data.discardUnsharedZone(of: household)
+
+        XCTAssertEqual(owned.deletedZoneNames, [household.zoneName])
+        let state = await data.cloudSync.syncState(for: household.id)
+        XCTAssertEqual(state, CloudSyncState())
+    }
+
+    func testDeletingOrResettingRemovesAZoneLeftWithoutAShare() async throws {
+        let data = try await sharedStore()
+        var household = data.activeHousehold
+        household.shareRecordName = nil
+        owned.zoneNames = [household.zoneName]
+
+        try await data.removeCloudKitDataBeforeLocalDeletion(from: [household])
+
+        XCTAssertEqual(owned.deletedZoneNames, [household.zoneName])
+    }
+
     // MARK: - Supply stock
 
     func testChangingASupplyLevelSendsOnlyThatSupply() async throws {
@@ -480,5 +611,59 @@ final class CloudKitPushTests: XCTestCase {
         XCTAssertEqual(data.supplyStock["Sponges"], .out)
         XCTAssertEqual(data.supplyStock["Trash bags"], .low)
         XCTAssertFalse(owned.savedRecords.contains { $0.recordType == RecordType.supplyStock })
+    }
+
+    // MARK: - Silent pushes
+
+    func testAPushReportsNewDataOnlyAfterItsPull() async throws {
+        let data = try await sharedStore()
+        let journal = task("Journal")
+        owned.stored[RecordType.task] = [journal.toCKRecord(zoneID: zoneID(data.activeHousehold))]
+
+        let result = await data.handleRemoteCloudKitChange()
+
+        XCTAssertEqual(result, .newData)
+        XCTAssertTrue(data.tasks.contains { $0.id == journal.id })
+    }
+
+    func testPushesArrivingDuringAReloadShareOnePullAndWaitForIt() async throws {
+        let data = try await sharedStore()
+        let fetches = owned.zoneFetches.count
+        // Stands in for a reload that is still running when the pushes land.
+        let (gate, release) = AsyncStream.makeStream(of: Void.self)
+        let reload = Task { await data.reloads.run(.local) { for await _ in gate {} } }
+        while !data.reloads.isRunning { await Task.yield() }
+
+        let first = Task { await data.handleRemoteCloudKitChange() }
+        let second = Task { await data.handleRemoteCloudKitChange() }
+        // The main actor runs tasks in order, so both pushes are waiting now.
+        await Task {}.value
+        XCTAssertEqual(owned.zoneFetches.count, fetches)
+        release.finish()
+        await reload.value
+
+        let results = await [first.value, second.value]
+        XCTAssertEqual(results, [.newData, .newData])
+        XCTAssertEqual(owned.zoneFetches.count, fetches + 1)
+    }
+
+    func testAPushWhosePullFailsReportsFailure() async throws {
+        let data = try await sharedStore()
+        owned.zoneError = CKError(.networkFailure)
+
+        let result = await data.handleRemoteCloudKitChange()
+
+        XCTAssertEqual(result, .failed)
+    }
+
+    func testAPushWithSharingOffHasNoData() async throws {
+        let data = try await sharedStore()
+        data.defaults.set(false, forKey: PrefKey.householdSharingEnabled)
+        let fetches = owned.zoneFetches.count
+
+        let result = await data.handleRemoteCloudKitChange()
+
+        XCTAssertEqual(result, .noData)
+        XCTAssertEqual(owned.zoneFetches.count, fetches)
     }
 }

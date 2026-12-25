@@ -2,10 +2,6 @@ import Foundation
 import CloudKit
 import Combine
 
-extension Notification.Name {
-    static let cloudKitRemoteChange = Notification.Name("ADHDCloudKitRemoteChange")
-}
-
 enum ShareAcceptance {
     // Compatibility for metadata activities; scene callbacks are the primary path.
     static let activityType = "com.apple.CloudKit.ShareMetadata"
@@ -148,15 +144,18 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         UIApplication.shared.registerForRemoteNotifications()
     }
 
-    nonisolated func application(
+    func application(
         _ application: UIApplication,
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
-        Task { @MainActor in
-            NotificationCenter.default.post(name: .cloudKitRemoteChange, object: nil)
+        Task {
+            switch await RemoteCloudKitChange.deliver(to: RemoteCloudKitChange.handler) {
+            case .newData: completionHandler(.newData)
+            case .noData: completionHandler(.noData)
+            case .failed: completionHandler(.failed)
+            }
         }
-        completionHandler(.newData)
     }
 
     nonisolated func application(
@@ -186,7 +185,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         didReceiveRemoteNotification userInfo: [String: Any]
     ) {
         Task { @MainActor in
-            NotificationCenter.default.post(name: .cloudKitRemoteChange, object: nil)
+            _ = await RemoteCloudKitChange.deliver(to: RemoteCloudKitChange.handler)
         }
     }
 
