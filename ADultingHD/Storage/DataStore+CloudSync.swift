@@ -67,19 +67,51 @@ extension DataStore {
 
     /// After an invite sheet closes without sending, or after sharing was
     /// stopped. A home whose share has nobody in it goes back to being
-    /// private: no syncing, and it can be deleted offline. An unsent share
-    /// stays in iCloud and the next invite reuses it.
+    /// private: its zone is deleted with everything uploaded to it, so it
+    /// stops syncing, can be deleted offline, and a later invite starts
+    /// from what this device holds then. If CloudKit can't be read or the
+    /// deletion fails, the home stays marked as shared so a later cleanup
+    /// still finds the zone.
     func reconcileShareAfterInvite() async {
-        let target = activeHousehold
-        guard target.ownerIsCurrentUser, target.shareRecordName != nil,
-              let hasParticipants = try? await ckSync.ownedShareHasParticipants(for: target),
-              !hasParticipants else { return }
-        await mutateActiveWorkspace(expectedHouseholdID: target.id) {
+        // Serialized throughout, so no save queues a push into the zone and
+        // no new invite starts between the check and the deletion.
+        await mutateActiveWorkspace(expectedHouseholdID: activeHouseholdId) {
+            let target = activeHousehold
+            guard target.ownerIsCurrentUser, target.shareRecordName != nil else { return }
+            do {
+                guard try await !ckSync.ownedShareHasParticipants(for: target) else { return }
+                // Former members' last changes exist only in the zone.
+                if try await ckSync.hasCloudZone(for: target) {
+                    guard await pullSerializedWorkspaceFromCloudKit(for: target) else { return }
+                }
+                try await discardZone(of: target)
+            } catch {
+                logger.warning("☁️ Kept the unshared household's zone: \(error.localizedDescription, privacy: .private)")
+                return
+            }
             guard let position = householdIndex.households.firstIndex(where: { $0.id == target.id }) else { return }
             editHouseholdIndex { $0.households[position].shareRecordName = nil }
-            cloudSync.forgetMirror(of: target.id)
+            cloudSyncProblem = nil
             await store.saveHouseholdIndex(householdIndex)
         }
+    }
+
+    /// Before an unshared home is shared: a zone nobody is in, left by an
+    /// older build or an unfinished cleanup, may hold records deleted here
+    /// since. Deletes it, so the invite can't bring them back.
+    func discardLeftoverZone(of target: Household) async throws {
+        guard try await !ckSync.ownedShareHasParticipants(for: target) else { return }
+        try await discardZone(of: target)
+    }
+
+    /// Deletes an owned household's zone and forgets what this device knew
+    /// about it, so nothing missing from a later zone counts as deleted.
+    /// Local tasks, completions and supplies are untouched.
+    private func discardZone(of target: Household) async throws {
+        await waitForCloudPushes()
+        try await ckSync.removeHouseholdCloudData(for: target)
+        cloudSync.forgetMirror(of: target.id)
+        await cloudSync.updateSyncState(for: target.id) { $0 = CloudSyncState() }
     }
 
     /// Lets queued pushes land before a pull or cloud cleanup reads the zone.
@@ -104,7 +136,7 @@ extension DataStore {
     ///   unset even for a household genuinely shared from another device,
     ///   which would silently skip the check entirely. Resolved by
     ///   `removeCloudKitDataBeforeLocalDeletion` with a best-effort,
-    ///   read-only CloudKit check rather than assumed either way.
+    ///   read-only check for its zone rather than assumed either way.
     /// Internal (not `private`) so `DataStoreTests` can pin this decision
     /// logic directly — it's already been wrong twice (over-broad on the
     /// device flag, then blind to unbackfilled legacy shares) and doesn't
@@ -128,11 +160,11 @@ extension DataStore {
     /// to reach CloudKit for them blocks the deletion outright — retaining
     /// the local row is safer than stranding access on a server-side
     /// household with no local handle. `ambiguous` households are only
-    /// *possibly* shared (most owned households never are), so they get a
-    /// best-effort check: attempted when CloudKit is reachable, silently
-    /// skipped otherwise, so an ordinary offline local-only deletion is
-    /// never blocked by a household that almost certainly has nothing to
-    /// clean up.
+    /// *possibly* in CloudKit (most owned households never are), so they get
+    /// a best-effort check for a zone, shared or not: attempted when CloudKit
+    /// is reachable, silently skipped otherwise, so an ordinary offline
+    /// local-only deletion is never blocked by a household that almost
+    /// certainly has nothing to clean up.
     func removeCloudKitDataBeforeLocalDeletion(from households: [Household]) async throws {
         let (confirmed, ambiguous) = householdCloudKitCleanupTargets(from: households)
         guard !confirmed.isEmpty || !ambiguous.isEmpty else { return }
@@ -150,7 +182,7 @@ extension DataStore {
             try await ckSync.removeHouseholdCloudData(for: household)
         }
         for household in ambiguous {
-            guard let hasShare = try? await ckSync.hasExistingShare(for: household), hasShare else { continue }
+            guard let hasZone = try? await ckSync.hasCloudZone(for: household), hasZone else { continue }
             try await ckSync.removeHouseholdCloudData(for: household)
         }
     }
@@ -353,6 +385,9 @@ extension DataStore {
             throw CloudKitSyncError.iCloudUnavailable(status: ckSync.syncError ?? "unknown")
         }
         let target = try await isolateLegacyOnboardingHouseholdWhileSerialized()
+        if target.shareRecordName == nil {
+            try await discardLeftoverZone(of: target)
+        }
         let share = try await ckSync.createOrFetchShare(for: target)
         #if DEBUG
         // scripts/test-sharing.sh reads this line to hand the URL to a second simulator.
@@ -367,8 +402,8 @@ extension DataStore {
         // CloudKit first and prevents presenting an incomplete share.
         let sharedTasks = tasks.filter { !$0.isPersonal }
         let shareableCompletions = Self.completionsForSharing(completions, householdID: target.id)
-        // A household shared before may still hold records of tasks made
-        // personal while it wasn't shared.
+        // A share that is still live may hold records of tasks made personal
+        // while this device didn't know it was shared.
         let personalRecordIDs = Set(tasks.filter(\.isPersonal).map(\.id))
             .union(completions.filter { $0.isPersonal && $0.householdId == target.id }.map(\.id))
         try await ckSync.uploadInitialShareSnapshot(

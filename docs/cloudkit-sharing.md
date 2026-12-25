@@ -132,8 +132,9 @@ splits households into two groups instead of guessing from either signal:
   path re-derives the share directly from the zone, not this field). A
   failure to reach CloudKit for a confirmed household blocks the deletion.
 - `ambiguous` — every other owned household. Resolved with a best-effort,
-  read-only `CloudKitSync.hasExistingShare` check: attempted whenever
-  CloudKit is reachable (so a legacy or cross-device share isn't silently
+  read-only `CloudKitSync.hasCloudZone` check (a zone left without a share
+  still holds records): attempted whenever
+  CloudKit is reachable (so a legacy or cross-device zone isn't silently
   left stranded when it's possible to check), but skipped rather than
   blocking when it isn't — most owned households were never shared at all,
   so an ordinary offline local deletion must not be held hostage by one that
@@ -141,6 +142,19 @@ splits households into two groups instead of guessing from either signal:
 
 A confirmed share still guarantees revocation before local deletion, exactly
 as before; only the ambiguous, likely-never-shared case is best-effort.
+
+### Unsent invites and Stop Sharing
+
+When the invite sheet closes without sending, or after Stop Sharing,
+`reconcileShareAfterInvite()` checks the share found through the zone's root
+record. If nobody besides the owner is in it (pending invitations count) and
+it has no public link, the app pulls once, deletes the whole zone, resets the
+household's `CloudSyncState`, mirror and zone cache, and only then clears
+`shareRecordName`. Local data stays. If CloudKit can't be read or the deletion
+fails, the name stays so a later invite sheet, deletion or reset can clean up.
+Preparing an invite for a household with no `shareRecordName` likewise deletes
+a leftover zone that nobody is in before creating the share, so records
+deleted while unshared are never uploaded to a new invitee.
 
 ## Invite flow (owner side)
 
@@ -151,6 +165,7 @@ DataStore.prepareHouseholdShare()
   ├── AppDelegate.registerForRemoteNotifications()
   ├── ckSync.setup()                              ← account status check
   ├── isolateLegacyOnboardingHouseholdWhileSerialized() ← revoke stale reset share
+  ├── discardLeftoverZone(of:)                    ← unshared home: drop an empty-share zone
   ├── ckSync.createOrFetchShare(for: target)
   │    ├── ensureOwnedZoneExists(for:)            ← idempotent zone create
   │    └── modifyRecords(saving: [root, share],   ← atomic both-or-nothing
