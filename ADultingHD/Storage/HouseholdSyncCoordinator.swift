@@ -359,11 +359,11 @@ final class HouseholdSyncCoordinator {
                mirror.supplyDeletionsInFlight.isEmpty {
                 let generation = baselineGenerations[householdID] ?? 0
                 syncStates[householdID]?.pendingFullPush = false
-                if let updated = syncStates[householdID] {
-                    Task { [weak self] in
-                        guard let self, self.isCurrentGeneration(generation, for: householdID) else { return }
-                        await self.store.saveCloudSyncState(updated, for: householdID)
-                    }
+                Task { [weak self] in
+                    guard let self,
+                          self.isCurrentGeneration(generation, for: householdID),
+                          let latest = self.syncStates[householdID] else { return }
+                    await self.store.saveCloudSyncState(latest, for: householdID)
                 }
             }
             if hadUnconfirmed,
@@ -696,7 +696,7 @@ final class HouseholdSyncCoordinator {
         let sharedTasks = tasks.filter { !$0.isPersonal }
         let sharedTaskIDs = Set(sharedTasks.map(\.id))
         let shareableStock = DataStore.shareableSupplyStock(supplyStock, for: sharedTasks)
-        if state.pendingFullPush {
+        if state.pendingFullPush, state.baseline == nil {
             return UnsentChanges(
                 taskIDs: sharedTaskIDs,
                 supplyNames: Set(shareableStock.keys)

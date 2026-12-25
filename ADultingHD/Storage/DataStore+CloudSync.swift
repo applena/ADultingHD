@@ -365,6 +365,34 @@ extension DataStore {
             }
         }
 
+        var needsPush = enqueuesCloudPush
+        if let fetched = payload.recordIDs {
+            await cloudSync.updateSyncState(for: target.id) { $0.seenRecordIDs = fetched.subtracting(pendingDeletions) }
+            // Reconcile existing CloudKit stock records against shared task
+            // references so personal-only or unreferenced supplies uploaded by
+            // older builds are purged from the zone during ordinary sync.
+            let staleCloudSupplies = Set(payload.supplyStock.keys)
+                .subtracting(Self.sharedSupplyNames(in: tasks))
+            if !staleCloudSupplies.isEmpty {
+                await queueCloudSupplyDeletion(of: staleCloudSupplies, in: target.id)
+                needsPush = true
+            }
+        }
+        // Chores assigned to someone who left go back to anyone. Only the
+        // owner does this, so the save below pushes it once instead of every
+        // device racing to.
+        if target.ownerIsCurrentUser, let formerMemberIDs = payload.formerMemberIDs, !formerMemberIDs.isEmpty {
+            for position in tasks.indices where tasks[position].defaultAssigneeId.map(formerMemberIDs.contains) == true {
+                tasks[position].defaultAssigneeId = nil
+                needsPush = true
+            }
+        }
+
+        // Persist the merged workspace before updating the baseline so a crash
+        // between writes can never leave a newer baseline paired with stale
+        // local files. A pull never rewrites the device user's profile.
+        await saveCurrentWorkspaceWhileSerialized(savesProfile: false, enqueuesCloudPush: false)
+
         let fetchedCompletionIDs = Set(payload.completions.map(\.id))
         let zoneLatestByTask = CloudMerge.latestCompletionDates(
             completions.lazy.filter {
@@ -392,34 +420,9 @@ extension DataStore {
             authoritativeStock: payload.recordIDs != nil,
             sharedSupplies: sharedSupplies
         )
-        var needsPush = enqueuesCloudPush
-        if let fetched = payload.recordIDs {
-            await cloudSync.updateSyncState(for: target.id) { $0.seenRecordIDs = fetched.subtracting(pendingDeletions) }
-            // Reconcile existing CloudKit stock records against shared task
-            // references so personal-only or unreferenced supplies uploaded by
-            // older builds are purged from the zone during ordinary sync.
-            let staleCloudSupplies = Set(payload.supplyStock.keys)
-                .subtracting(Self.sharedSupplyNames(in: tasks))
-            if !staleCloudSupplies.isEmpty {
-                await queueCloudSupplyDeletion(of: staleCloudSupplies, in: target.id)
-                needsPush = true
-            }
+        if needsPush {
+            enqueueCloudPush(for: target.id)
         }
-        // Chores assigned to someone who left go back to anyone. Only the
-        // owner does this, after the pull is recorded, so the save below
-        // pushes it once instead of every device racing to.
-        if target.ownerIsCurrentUser, let formerMemberIDs = payload.formerMemberIDs, !formerMemberIDs.isEmpty {
-            for position in tasks.indices where tasks[position].defaultAssigneeId.map(formerMemberIDs.contains) == true {
-                tasks[position].defaultAssigneeId = nil
-                needsPush = true
-            }
-        }
-
-        // A pull never rewrites the device user's profile (that would give a
-        // stale copy a fresh timestamp and let it beat a newer one from
-        // another device), and its push only sends this device's unsent
-        // changes, never the pulled records.
-        await saveCurrentWorkspaceWhileSerialized(savesProfile: false, enqueuesCloudPush: needsPush)
         logger.info("☁️ CloudKit pull merged: \(self.tasks.count) tasks, \(self.completions.count) completions")
 
         detectHouseholdChanges(preProfiles: preProfiles, preCompletionIDs: preCompletionIDs, preRank: preRank)

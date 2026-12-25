@@ -780,6 +780,57 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
             .inStock
         )
     }
+
+    func testPartialRestoreWithBaselineOnlyProtectsUnconfirmedRecords() async {
+        let profile = UserProfile()
+        let confirmed = task("Confirmed", supplies: ["Soap"])
+        let soapRecordName = SupplyStockRecord.recordID(
+            for: "Soap", zoneID: CKRecordZone.ID(zoneName: household.zoneName)
+        ).recordName
+        await coordinator.forgetMirror(of: household.id)
+
+        // Task and profile succeed while supply stock fails, leaving pendingFullPush true.
+        database.rejectedRecordNames = [soapRecordName]
+        coordinator.enqueue(snapshot(tasks: [confirmed], profile: profile, supplyStock: ["Soap": .out]))
+        await coordinator.waitForPushes()
+
+        let state = await coordinator.syncState(for: household.id)
+        XCTAssertNotNil(state.baseline)
+        XCTAssertTrue(state.pendingFullPush)
+
+        let unsent = await coordinator.unsentChanges(
+            for: household.id, tasks: [confirmed], supplyStock: ["Soap": .out]
+        )
+        XCTAssertTrue(unsent.taskIDs.isEmpty)
+        XCTAssertEqual(unsent.supplyNames, ["Soap"])
+    }
+
+    func testIdleFullPushClearDoesNotOverwriteSubsequentPendingDeletion() async {
+        let profile = UserProfile()
+        let confirmed = task("Confirmed", supplies: ["Soap"])
+        let soapRecordName = SupplyStockRecord.recordID(
+            for: "Soap", zoneID: CKRecordZone.ID(zoneName: household.zoneName)
+        ).recordName
+        await coordinator.forgetMirror(of: household.id)
+
+        // Partial restore failure leaves pendingFullPush true with a confirmed baseline.
+        database.rejectedRecordNames = [soapRecordName]
+        coordinator.enqueue(snapshot(tasks: [confirmed], profile: profile, supplyStock: ["Soap": .out]))
+        await coordinator.waitForPushes()
+
+        // Drop the failed supply so the idle path clears pendingFullPush asynchronously.
+        database.rejectedRecordNames = []
+        coordinator.enqueue(snapshot(tasks: [confirmed], profile: profile, supplyStock: [:]))
+        // Immediately persist a deletion intent before the untracked save runs.
+        let pendingDelete = UUID()
+        await coordinator.queueDeletion(of: [pendingDelete], in: household.id)
+        await Task.yield()
+        await Task.yield()
+
+        let persisted = await store.loadCloudSyncState(for: household.id)
+        XCTAssertTrue(persisted.pendingDeletions.contains(pendingDelete))
+        XCTAssertFalse(persisted.pendingFullPush)
+    }
 }
 
 private actor ScriptedRecordDatabase: CloudKitRecordDatabase {
