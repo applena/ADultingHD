@@ -114,12 +114,14 @@ final class CloudKitSync {
 
     /// Test substitutes for the private and shared databases' record I/O.
     private let recordDatabases: (owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase)?
+    private let recordAuthorship: (CKRecord) -> (creator: String?, lastModifier: String?)
     private let zoneCache: CloudKitZoneCache
     private let usesSystemCloudKit: Bool
 
     private init(usesSystemCloudKit: Bool = true) {
         self.usesSystemCloudKit = usesSystemCloudKit
         recordDatabases = nil
+        recordAuthorship = Self.systemRecordAuthorship
         zoneCache = CloudKitZoneCache(directory: usesSystemCloudKit ? CloudKitZoneCache.defaultDirectory : nil)
     }
 
@@ -133,9 +135,15 @@ final class CloudKitSync {
     /// owns) and `joined` (households shared with them), marked available.
     /// Sharing, subscriptions, and `setup()` still use the real container.
     /// The zone cache stays in memory unless `zoneCacheDirectory` is given.
-    init(owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase, zoneCacheDirectory: URL? = nil) {
+    init(
+        owned: any CloudKitRecordDatabase,
+        joined: any CloudKitRecordDatabase,
+        zoneCacheDirectory: URL? = nil,
+        recordAuthorship: @escaping (CKRecord) -> (creator: String?, lastModifier: String?) = CloudKitSync.systemRecordAuthorship
+    ) {
         usesSystemCloudKit = true
         recordDatabases = (owned, joined)
+        self.recordAuthorship = recordAuthorship
         zoneCache = CloudKitZoneCache(directory: zoneCacheDirectory)
         isAvailable = true
     }
@@ -674,14 +682,27 @@ final class CloudKitSync {
                     .compactMap { UserProfile(from: $0)?.name.trimmedNilIfEmpty }
                     .first
             }
+            let decodedCompletions = c.compactMap { record in
+                TaskCompletion(from: record).map { completion in
+                    let authorship = recordAuthorship(record)
+                    return (
+                        completion: completion,
+                        authoredByAnotherUser: Self.isAuthoredByAnotherUser(
+                            creator: authorship.creator,
+                            lastModifier: authorship.lastModifier
+                        )
+                    )
+                }
+            }
             let payload = CloudKitPayload(
                 tasks:       t.compactMap { HouseholdTask(from: $0) },
-                completions: c.compactMap { TaskCompletion(from: $0) },
+                completions: decodedCompletions.map(\.completion),
                 profiles:    decodedProfiles,
                 inviterName: inviterName,
                 recordIDs: Set((t + c).compactMap { UUID(uuidString: $0.recordID.recordName) }),
                 formerMemberIDs: formerMemberIDs,
-                supplyStock: Dictionary(s.compactMap(SupplyStockRecord.decode), uniquingKeysWith: { _, last in last })
+                supplyStock: Dictionary(s.compactMap(SupplyStockRecord.decode), uniquingKeysWith: { _, last in last }),
+                otherUserCompletionIDs: Set(decodedCompletions.lazy.filter(\.authoredByAnotherUser).map(\.completion.id))
             )
             logger.info("☁️ Pulled \(payload.tasks.count) tasks, \(payload.completions.count) completions, \(payload.profiles.count) profiles and \(payload.supplyStock.count) supply levels from \(household.zoneName, privacy: .private)")
             return payload
@@ -690,6 +711,22 @@ final class CloudKitSync {
             syncError = error.localizedDescription
             throw error
         }
+    }
+
+    private nonisolated static func systemRecordAuthorship(_ record: CKRecord) -> (creator: String?, lastModifier: String?) {
+        (record.creatorUserRecordID?.recordName, record.lastModifiedUserRecordID?.recordName)
+    }
+
+    /// Whether a record was created or last modified by a CloudKit user other
+    /// than the current signed-in user. Nil metadata (e.g. unsaved in-memory
+    /// records in unit tests) is not flagged.
+    nonisolated static func isAuthoredByAnotherUser(creator: String?, lastModifier: String?) -> Bool {
+        isOtherCloudKitUser(creator) || isOtherCloudKitUser(lastModifier)
+    }
+
+    private nonisolated static func isOtherCloudKitUser(_ userRecordName: String?) -> Bool {
+        guard let userRecordName else { return false }
+        return userRecordName != CKCurrentUserDefaultName
     }
 
     /// Members whose profile was written by someone no longer in the share.
@@ -999,6 +1036,8 @@ struct CloudKitPayload {
     var formerMemberIDs: Set<UUID>? = nil
     /// Shared supply levels, by supply name.
     var supplyStock: [String: SupplyStock] = [:]
+    /// Completion IDs created or last modified by a different CloudKit user.
+    var otherUserCompletionIDs: Set<UUID> = []
 }
 
 // MARK: - Errors

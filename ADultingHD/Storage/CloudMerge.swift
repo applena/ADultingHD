@@ -26,7 +26,12 @@ enum CloudMerge {
         var remotelyDeleted: Set<UUID>
     }
 
-    static func apply(_ payload: CloudKitPayload, to local: Local, householdID: UUID) -> Result {
+    static func apply(
+        _ payload: CloudKitPayload,
+        to local: Local,
+        householdID: UUID,
+        currentProfileID: UUID
+    ) -> Result {
         // Personal tasks and completions live only on the user's devices;
         // the zone never holds them. A task made personal elsewhere left the
         // zone, so it leaves here like any deleted task (this user's other
@@ -50,12 +55,16 @@ enum CloudMerge {
             fetched: payload.recordIDs,
             personal: localPersonalTaskIDs.union(local.completions.filter(\.isPersonal).map(\.id))
         )
-        // Merge completions: union by ID.
+        // Merge completions: union by ID. Drop any remote completion authored
+        // or modified by another CloudKit user that claims to belong to the
+        // current user (explicitly or via nil legacy profileId), since shared
+        // zones grant read/write to every participant.
         let localCompletionIDs = Set(local.completions.map(\.id))
-        let newCompletions = payload.completions.filter {
-            cloudTaskIDs.contains($0.taskId)
-                && !localCompletionIDs.contains($0.id)
-                && !local.pendingDeletions.contains($0.id)
+        let newCompletions = payload.completions.filter { completion in
+            cloudTaskIDs.contains(completion.taskId)
+                && !localCompletionIDs.contains(completion.id)
+                && !local.pendingDeletions.contains(completion.id)
+                && !(payload.otherUserCompletionIDs.contains(completion.id) && completion.isBy(currentProfileID))
         }.map { completion in
             var scoped = completion
             scoped.householdId = householdID

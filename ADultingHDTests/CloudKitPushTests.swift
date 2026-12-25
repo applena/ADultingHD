@@ -245,7 +245,7 @@ final class CloudKitPushTests: XCTestCase {
 
     /// A loaded store whose active household is shared, with its first full
     /// upload already sent and cleared from the fake.
-    private func sharedStore() async throws -> DataStore {
+    private func sharedStore(ckSync: CloudKitSync? = nil) async throws -> DataStore {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let files = TaskStore(directory: root)
@@ -261,7 +261,7 @@ final class CloudKitPushTests: XCTestCase {
         index.households[0].shareRecordName = "cloudkit.share"
         await files.saveHouseholdIndex(index)
 
-        let data = DataStore.isolated(store: files, ckSync: sync)
+        let data = DataStore.isolated(store: files, ckSync: ckSync ?? sync)
         await data.load()
         await data.addCustomTask(task("Dishes"))
         await data.waitForCloudPushes()
@@ -480,5 +480,108 @@ final class CloudKitPushTests: XCTestCase {
         XCTAssertEqual(data.supplyStock["Sponges"], .out)
         XCTAssertEqual(data.supplyStock["Trash bags"], .low)
         XCTAssertFalse(owned.savedRecords.contains { $0.recordType == RecordType.supplyStock })
+    }
+
+    // MARK: - Completion authorship verification
+
+    func testAuthoredByAnotherUserMetadataPredicate() {
+        XCTAssertFalse(CloudKitSync.isAuthoredByAnotherUser(creator: nil, lastModifier: nil))
+        XCTAssertFalse(CloudKitSync.isAuthoredByAnotherUser(creator: CKCurrentUserDefaultName, lastModifier: CKCurrentUserDefaultName))
+        XCTAssertFalse(CloudKitSync.isAuthoredByAnotherUser(creator: CKCurrentUserDefaultName, lastModifier: nil))
+        XCTAssertTrue(CloudKitSync.isAuthoredByAnotherUser(creator: "_housemate", lastModifier: "_housemate"))
+        XCTAssertTrue(CloudKitSync.isAuthoredByAnotherUser(creator: CKCurrentUserDefaultName, lastModifier: "_attacker"))
+        XCTAssertTrue(CloudKitSync.isAuthoredByAnotherUser(creator: "_attacker", lastModifier: nil))
+    }
+
+    func testPullFlagsCompletionsAuthoredOrModifiedByAnotherCloudKitUser() async throws {
+        let household = sharedHousehold()
+        let zone = zoneID(household)
+        let dishes = task("Dishes")
+        let byOther = TestFixtures.completion(taskId: dishes.id, profileId: UUID())
+        let tampered = TestFixtures.completion(taskId: dishes.id, profileId: UUID())
+        let sameAppleID = TestFixtures.completion(taskId: dishes.id, profileId: UUID())
+        let inMemory = TestFixtures.completion(taskId: dishes.id, profileId: UUID())
+
+        let authorshipByRecordName: [String: (creator: String?, lastModifier: String?)] = [
+            byOther.id.uuidString: ("_housemate", "_housemate"),
+            tampered.id.uuidString: (CKCurrentUserDefaultName, "_attacker"),
+            sameAppleID.id.uuidString: (CKCurrentUserDefaultName, CKCurrentUserDefaultName),
+        ]
+        let authoredSync = CloudKitSync(owned: owned, joined: FakeRecordDatabase()) { record in
+            authorshipByRecordName[record.recordID.recordName] ?? (nil, nil)
+        }
+
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
+        owned.stored[RecordType.completion] = [byOther, tampered, sameAppleID, inMemory]
+            .map { $0.toCKRecord(zoneID: zone) }
+
+        let payload = try await authoredSync.pullAllRequired(for: household)
+
+        XCTAssertEqual(payload.otherUserCompletionIDs, [byOther.id, tampered.id])
+    }
+
+    func testPullDropsSpoofedAndUnattributedOtherUserCompletionsWhileKeepingValidOnes() async throws {
+        var authorshipByRecordName: [String: (creator: String?, lastModifier: String?)] = [:]
+        let authoredSync = CloudKitSync(owned: owned, joined: FakeRecordDatabase()) { record in
+            authorshipByRecordName[record.recordID.recordName] ?? (nil, nil)
+        }
+        let data = try await sharedStore(ckSync: authoredSync)
+        let dishes = try XCTUnwrap(data.tasks.first)
+        let zone = zoneID(data.activeHousehold)
+        let housemateID = UUID()
+        let now = Date()
+
+        let spoofedProfile = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now, xp: 999, profileId: data.profile.id
+        )
+        let tamperedOwn = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now.addingTimeInterval(-10), xp: 999, profileId: data.profile.id
+        )
+        let unattributedOther = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now.addingTimeInterval(-20), xp: 999, profileId: nil
+        )
+        let validHousemate = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now.addingTimeInterval(-30), profileId: housemateID
+        )
+        let validSameAppleID = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now.addingTimeInterval(-40), profileId: data.profile.id
+        )
+        let validLegacySameAppleID = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now.addingTimeInterval(-50), profileId: nil
+        )
+        let validInMemory = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now.addingTimeInterval(-60), profileId: data.profile.id
+        )
+
+        authorshipByRecordName = [
+            spoofedProfile.id.uuidString: ("_attacker", "_attacker"),
+            tamperedOwn.id.uuidString: (CKCurrentUserDefaultName, "_attacker"),
+            unattributedOther.id.uuidString: ("_attacker", "_attacker"),
+            validHousemate.id.uuidString: ("_housemate", "_housemate"),
+            validSameAppleID.id.uuidString: (CKCurrentUserDefaultName, CKCurrentUserDefaultName),
+            validLegacySameAppleID.id.uuidString: (CKCurrentUserDefaultName, CKCurrentUserDefaultName),
+        ]
+
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
+        owned.stored[RecordType.completion] = [
+            spoofedProfile, tamperedOwn, unattributedOther,
+            validHousemate, validSameAppleID, validLegacySameAppleID, validInMemory,
+        ].map { $0.toCKRecord(zoneID: zone) }
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+
+        XCTAssertEqual(
+            Set(data.completions.map(\.id)),
+            [validHousemate.id, validSameAppleID.id, validLegacySameAppleID.id, validInMemory.id]
+        )
+        XCTAssertEqual(
+            Set(data.personalCompletions.map(\.id)),
+            [validSameAppleID.id, validLegacySameAppleID.id, validInMemory.id]
+        )
+        let syncedSameAppleID = try XCTUnwrap(data.completions.first { $0.id == validSameAppleID.id })
+        let syncedHousemate = try XCTUnwrap(data.completions.first { $0.id == validHousemate.id })
+        XCTAssertTrue(data.canUndoCompletion(syncedSameAppleID))
+        XCTAssertFalse(data.canUndoCompletion(syncedHousemate))
     }
 }

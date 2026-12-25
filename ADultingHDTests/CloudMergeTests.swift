@@ -4,6 +4,7 @@ import XCTest
 /// The pull merge on its own, without a `DataStore`.
 final class CloudMergeTests: XCTestCase {
     private let household = UUID()
+    private let currentProfileID = UUID()
 
     private func task(_ name: String, personal: Bool = false) -> HouseholdTask {
         var task = HouseholdTask(
@@ -32,11 +33,13 @@ final class CloudMergeTests: XCTestCase {
         tasks: [HouseholdTask] = [],
         completions: [TaskCompletion] = [],
         recordIDs: Set<UUID>? = nil,
-        supplyStock: [String: SupplyStock] = [:]
+        supplyStock: [String: SupplyStock] = [:],
+        otherUserCompletionIDs: Set<UUID> = []
     ) -> CloudKitPayload {
         CloudKitPayload(
             tasks: tasks, completions: completions, profiles: [], inviterName: nil,
-            recordIDs: recordIDs, supplyStock: supplyStock
+            recordIDs: recordIDs, supplyStock: supplyStock,
+            otherUserCompletionIDs: otherUserCompletionIDs
         )
     }
 
@@ -50,7 +53,8 @@ final class CloudMergeTests: XCTestCase {
         let result = CloudMerge.apply(
             payload(tasks: [shared, sharedCopy]),
             to: local(tasks: [mine]),
-            householdID: household
+            householdID: household,
+            currentProfileID: currentProfileID
         )
 
         XCTAssertEqual(Set(result.tasks.map(\.id)), [mine.id, shared.id])
@@ -72,7 +76,8 @@ final class CloudMergeTests: XCTestCase {
             payload(recordIDs: []),
             to: local(tasks: [journal, dishes], completions: [journalDone, privateDone],
                       seen: [journal.id, journalDone.id, dishes.id, privateDone.id]),
-            householdID: household
+            householdID: household,
+            currentProfileID: currentProfileID
         )
 
         XCTAssertEqual(result.tasks.map(\.id), [dishes.id])
@@ -89,7 +94,8 @@ final class CloudMergeTests: XCTestCase {
         let result = CloudMerge.apply(
             payload(tasks: [dishes], completions: [known, fresh, undone]),
             to: local(tasks: [dishes], completions: [known], pendingDeletions: [undone.id]),
-            householdID: household
+            householdID: household,
+            currentProfileID: currentProfileID
         )
 
         XCTAssertEqual(result.completions.map(\.id), [fresh.id, known.id], "Newest first, no duplicate, no undone one")
@@ -111,7 +117,8 @@ final class CloudMergeTests: XCTestCase {
         let result = CloudMerge.apply(
             payload(tasks: [cloudTask]),
             to: local(tasks: [dishes], completions: [prior, otherHome, legacy]),
-            householdID: household
+            householdID: household,
+            currentProfileID: currentProfileID
         )
 
         XCTAssertEqual(result.tasks.first?.lastCompleted, legacy.completedAt)
@@ -128,7 +135,8 @@ final class CloudMergeTests: XCTestCase {
         let result = CloudMerge.apply(
             payload(tasks: [kept], recordIDs: [kept.id]),
             to: local(tasks: [kept, deleted], completions: [undone], seen: [kept.id, deleted.id, undone.id]),
-            householdID: household
+            householdID: household,
+            currentProfileID: currentProfileID
         )
 
         XCTAssertEqual(result.tasks.map(\.id), [kept.id])
@@ -140,15 +148,52 @@ final class CloudMergeTests: XCTestCase {
         let unchanged = CloudMerge.apply(
             payload(supplyStock: ["Soap": .low]),
             to: local(supplyStock: ["Soap": .low, "Sponges": .out]),
-            householdID: household
+            householdID: household,
+            currentProfileID: currentProfileID
         )
         XCTAssertNil(unchanged.supplyStock)
 
         let changed = CloudMerge.apply(
             payload(supplyStock: ["Soap": .out]),
             to: local(supplyStock: ["Soap": .low, "Sponges": .out]),
-            householdID: household
+            householdID: household,
+            currentProfileID: currentProfileID
         )
         XCTAssertEqual(changed.supplyStock, ["Soap": .out, "Sponges": .out])
+    }
+
+    func testOtherUserCompletionSpoofingCurrentProfileOrNilIsDropped() {
+        let dishes = task("Dishes")
+        let housemateID = UUID()
+        let spoofedProfile = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 1, 5), profileId: currentProfileID
+        )
+        let spoofedNil = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 1, 4), profileId: nil
+        )
+        let housemate = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 1, 3), profileId: housemateID
+        )
+        let sameAppleID = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 1, 2), profileId: currentProfileID
+        )
+        let legacySameAppleID = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 1, 1), profileId: nil
+        )
+
+        let result = CloudMerge.apply(
+            payload(
+                tasks: [dishes],
+                completions: [spoofedProfile, spoofedNil, housemate, sameAppleID, legacySameAppleID],
+                otherUserCompletionIDs: [spoofedProfile.id, spoofedNil.id, housemate.id]
+            ),
+            to: local(tasks: [dishes]),
+            householdID: household,
+            currentProfileID: currentProfileID
+        )
+
+        XCTAssertEqual(result.completions.map(\.id), [housemate.id, sameAppleID.id, legacySameAppleID.id])
+        XCTAssertEqual(result.tasks.first?.lastCompleted, housemate.completedAt,
+                       "Dropped spoofed completions must not advance task lastCompleted")
     }
 }
