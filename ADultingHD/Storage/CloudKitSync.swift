@@ -682,27 +682,29 @@ final class CloudKitSync {
                     .compactMap { UserProfile(from: $0)?.name.trimmedNilIfEmpty }
                     .first
             }
-            let decodedCompletions = c.compactMap { record in
-                TaskCompletion(from: record).map { completion in
-                    let authorship = recordAuthorship(record)
-                    return (
-                        completion: completion,
-                        authoredByAnotherUser: Self.isAuthoredByAnotherUser(
-                            creator: authorship.creator,
-                            lastModifier: authorship.lastModifier
-                        )
-                    )
+            var otherUserCreatedCompletionIDs: Set<UUID> = []
+            var otherUserModifiedCompletionIDs: Set<UUID> = []
+            let decodedCompletions = c.compactMap { record -> TaskCompletion? in
+                guard let completion = TaskCompletion(from: record) else { return nil }
+                let authorship = recordAuthorship(record)
+                if Self.isOtherCloudKitUser(authorship.creator) {
+                    otherUserCreatedCompletionIDs.insert(completion.id)
                 }
+                if Self.isOtherCloudKitUser(authorship.lastModifier) {
+                    otherUserModifiedCompletionIDs.insert(completion.id)
+                }
+                return completion
             }
             let payload = CloudKitPayload(
                 tasks:       t.compactMap { HouseholdTask(from: $0) },
-                completions: decodedCompletions.map(\.completion),
+                completions: decodedCompletions,
                 profiles:    decodedProfiles,
                 inviterName: inviterName,
                 recordIDs: Set((t + c).compactMap { UUID(uuidString: $0.recordID.recordName) }),
                 formerMemberIDs: formerMemberIDs,
                 supplyStock: Dictionary(s.compactMap(SupplyStockRecord.decode), uniquingKeysWith: { _, last in last }),
-                otherUserCompletionIDs: Set(decodedCompletions.lazy.filter(\.authoredByAnotherUser).map(\.completion.id))
+                otherUserCreatedCompletionIDs: otherUserCreatedCompletionIDs,
+                otherUserModifiedCompletionIDs: otherUserModifiedCompletionIDs
             )
             logger.info("☁️ Pulled \(payload.tasks.count) tasks, \(payload.completions.count) completions, \(payload.profiles.count) profiles and \(payload.supplyStock.count) supply levels from \(household.zoneName, privacy: .private)")
             return payload
@@ -717,14 +719,10 @@ final class CloudKitSync {
         (record.creatorUserRecordID?.recordName, record.lastModifiedUserRecordID?.recordName)
     }
 
-    /// Whether a record was created or last modified by a CloudKit user other
-    /// than the current signed-in user. Nil metadata (e.g. unsaved in-memory
-    /// records in unit tests) is not flagged.
-    nonisolated static func isAuthoredByAnotherUser(creator: String?, lastModifier: String?) -> Bool {
-        isOtherCloudKitUser(creator) || isOtherCloudKitUser(lastModifier)
-    }
-
-    private nonisolated static func isOtherCloudKitUser(_ userRecordName: String?) -> Bool {
+    /// Whether a user record name identifies a CloudKit user other than the
+    /// current signed-in user. Nil metadata (e.g. unsaved in-memory records in
+    /// unit tests) is not flagged.
+    nonisolated static func isOtherCloudKitUser(_ userRecordName: String?) -> Bool {
         guard let userRecordName else { return false }
         return userRecordName != CKCurrentUserDefaultName
     }
@@ -1036,8 +1034,15 @@ struct CloudKitPayload {
     var formerMemberIDs: Set<UUID>? = nil
     /// Shared supply levels, by supply name.
     var supplyStock: [String: SupplyStock] = [:]
-    /// Completion IDs created or last modified by a different CloudKit user.
-    var otherUserCompletionIDs: Set<UUID> = []
+    /// Completion IDs created by a different CloudKit user.
+    var otherUserCreatedCompletionIDs: Set<UUID> = []
+    /// Completion IDs last modified by a different CloudKit user.
+    var otherUserModifiedCompletionIDs: Set<UUID> = []
+
+    /// Whether a completion record was created or last modified by another CloudKit user.
+    func isOtherUserCompletion(_ id: UUID) -> Bool {
+        otherUserCreatedCompletionIDs.contains(id) || otherUserModifiedCompletionIDs.contains(id)
+    }
 }
 
 // MARK: - Errors

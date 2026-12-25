@@ -64,14 +64,24 @@ enum CloudMerge {
             cloudTaskIDs.contains(completion.taskId)
                 && !localCompletionIDs.contains(completion.id)
                 && !local.pendingDeletions.contains(completion.id)
-                && !(payload.otherUserCompletionIDs.contains(completion.id) && completion.isBy(currentProfileID))
+                && !(payload.isOtherUserCompletion(completion.id) && completion.isBy(currentProfileID))
         }.map { completion in
             var scoped = completion
             scoped.householdId = householdID
             return scoped
         }
-        let keptCompletions = local.completions.filter {
-            !(remotelyDeleted.contains($0.id) && $0.matchesHouseholdOrLegacy(householdID))
+        // Also evict any previously imported spoofed completion (created by
+        // another CloudKit user, which is immutable server metadata) while
+        // preserving genuine local completions whose remote copy was merely
+        // tampered with by another user.
+        let keptCompletions = local.completions.filter { completion in
+            let matchesHousehold = completion.matchesHouseholdOrLegacy(householdID)
+            let deletedRemotely = remotelyDeleted.contains(completion.id) && matchesHousehold
+            let previouslyImportedSpoof = !completion.isPersonal
+                && matchesHousehold
+                && payload.otherUserCreatedCompletionIDs.contains(completion.id)
+                && completion.isBy(currentProfileID)
+            return !deletedRemotely && !previouslyImportedSpoof
         }
         let completions = (keptCompletions + newCompletions).sorted { $0.completedAt > $1.completedAt }
         let tasks = mergeCloudTasks(

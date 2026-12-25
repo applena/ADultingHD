@@ -34,12 +34,14 @@ final class CloudMergeTests: XCTestCase {
         completions: [TaskCompletion] = [],
         recordIDs: Set<UUID>? = nil,
         supplyStock: [String: SupplyStock] = [:],
-        otherUserCompletionIDs: Set<UUID> = []
+        otherUserCreatedCompletionIDs: Set<UUID> = [],
+        otherUserModifiedCompletionIDs: Set<UUID> = []
     ) -> CloudKitPayload {
         CloudKitPayload(
             tasks: tasks, completions: completions, profiles: [], inviterName: nil,
             recordIDs: recordIDs, supplyStock: supplyStock,
-            otherUserCompletionIDs: otherUserCompletionIDs
+            otherUserCreatedCompletionIDs: otherUserCreatedCompletionIDs,
+            otherUserModifiedCompletionIDs: otherUserModifiedCompletionIDs
         )
     }
 
@@ -185,7 +187,7 @@ final class CloudMergeTests: XCTestCase {
             payload(
                 tasks: [dishes],
                 completions: [spoofedProfile, spoofedNil, housemate, sameAppleID, legacySameAppleID],
-                otherUserCompletionIDs: [spoofedProfile.id, spoofedNil.id, housemate.id]
+                otherUserCreatedCompletionIDs: [spoofedProfile.id, spoofedNil.id, housemate.id]
             ),
             to: local(tasks: [dishes]),
             householdID: household,
@@ -195,5 +197,45 @@ final class CloudMergeTests: XCTestCase {
         XCTAssertEqual(result.completions.map(\.id), [housemate.id, sameAppleID.id, legacySameAppleID.id])
         XCTAssertEqual(result.tasks.first?.lastCompleted, housemate.completedAt,
                        "Dropped spoofed completions must not advance task lastCompleted")
+    }
+
+    func testPreviouslyImportedSpoofIsEvictedWhileLocallyOwnedTamperedCopySurvives() {
+        let dishes = task("Dishes")
+        let cachedSpoof = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 1, 3), profileId: currentProfileID, householdId: household
+        )
+        let cachedNilSpoof = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 1, 2), profileId: nil, householdId: household
+        )
+        let genuineLocal = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 1, 1), xp: 20, profileId: currentProfileID, householdId: household
+        )
+        let tamperedRemote = TaskCompletion(
+            id: genuineLocal.id,
+            taskId: dishes.id,
+            taskName: dishes.name,
+            completedAt: genuineLocal.completedAt,
+            xpEarned: 9999,
+            streakBonus: 0,
+            notes: nil,
+            profileId: currentProfileID
+        )
+
+        let result = CloudMerge.apply(
+            payload(
+                tasks: [dishes],
+                completions: [cachedSpoof, cachedNilSpoof, tamperedRemote],
+                recordIDs: [dishes.id, cachedSpoof.id, cachedNilSpoof.id, genuineLocal.id],
+                otherUserCreatedCompletionIDs: [cachedSpoof.id, cachedNilSpoof.id],
+                otherUserModifiedCompletionIDs: [cachedSpoof.id, cachedNilSpoof.id, genuineLocal.id]
+            ),
+            to: local(tasks: [dishes], completions: [cachedSpoof, cachedNilSpoof, genuineLocal]),
+            householdID: household,
+            currentProfileID: currentProfileID
+        )
+
+        XCTAssertEqual(result.completions.map(\.id), [genuineLocal.id])
+        XCTAssertEqual(result.completions.first?.xpEarned, 20, "Genuine local copy is preserved untouched")
+        XCTAssertEqual(result.tasks.first?.lastCompleted, genuineLocal.completedAt)
     }
 }

@@ -484,13 +484,11 @@ final class CloudKitPushTests: XCTestCase {
 
     // MARK: - Completion authorship verification
 
-    func testAuthoredByAnotherUserMetadataPredicate() {
-        XCTAssertFalse(CloudKitSync.isAuthoredByAnotherUser(creator: nil, lastModifier: nil))
-        XCTAssertFalse(CloudKitSync.isAuthoredByAnotherUser(creator: CKCurrentUserDefaultName, lastModifier: CKCurrentUserDefaultName))
-        XCTAssertFalse(CloudKitSync.isAuthoredByAnotherUser(creator: CKCurrentUserDefaultName, lastModifier: nil))
-        XCTAssertTrue(CloudKitSync.isAuthoredByAnotherUser(creator: "_housemate", lastModifier: "_housemate"))
-        XCTAssertTrue(CloudKitSync.isAuthoredByAnotherUser(creator: CKCurrentUserDefaultName, lastModifier: "_attacker"))
-        XCTAssertTrue(CloudKitSync.isAuthoredByAnotherUser(creator: "_attacker", lastModifier: nil))
+    func testOtherCloudKitUserPredicate() {
+        XCTAssertFalse(CloudKitSync.isOtherCloudKitUser(nil))
+        XCTAssertFalse(CloudKitSync.isOtherCloudKitUser(CKCurrentUserDefaultName))
+        XCTAssertTrue(CloudKitSync.isOtherCloudKitUser("_housemate"))
+        XCTAssertTrue(CloudKitSync.isOtherCloudKitUser("_attacker"))
     }
 
     func testPullFlagsCompletionsAuthoredOrModifiedByAnotherCloudKitUser() async throws {
@@ -517,7 +515,12 @@ final class CloudKitPushTests: XCTestCase {
 
         let payload = try await authoredSync.pullAllRequired(for: household)
 
-        XCTAssertEqual(payload.otherUserCompletionIDs, [byOther.id, tampered.id])
+        XCTAssertEqual(payload.otherUserCreatedCompletionIDs, [byOther.id])
+        XCTAssertEqual(payload.otherUserModifiedCompletionIDs, [byOther.id, tampered.id])
+        XCTAssertTrue(payload.isOtherUserCompletion(byOther.id))
+        XCTAssertTrue(payload.isOtherUserCompletion(tampered.id))
+        XCTAssertFalse(payload.isOtherUserCompletion(sameAppleID.id))
+        XCTAssertFalse(payload.isOtherUserCompletion(inMemory.id))
     }
 
     func testPullDropsSpoofedAndUnattributedOtherUserCompletionsWhileKeepingValidOnes() async throws {
