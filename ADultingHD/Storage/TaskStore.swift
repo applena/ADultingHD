@@ -729,11 +729,12 @@ actor TaskStore {
         _ = try? writeLocal(data, to: scopedLocal("cloud_state.json", householdId: householdId))
     }
 
-    func saveSupplyStock(_ stock: [String: SupplyStock], for householdId: UUID) {
-        guard let data = try? encoder.encode(stock) else { return }
+    @discardableResult
+    func saveSupplyStock(_ stock: [String: SupplyStock], for householdId: UUID) -> Bool {
+        guard let data = try? encoder.encode(stock) else { return false }
         let local = scopedLocal("supply_stock.json", householdId: householdId)
         let cloud = scopedCloud("supply_stock.json", householdId: householdId)
-        dualWriteAt(data, local: local, cloud: cloud)
+        return dualWriteAt(data, local: local, cloud: cloud)
     }
 
     // MARK: - Household Index
@@ -742,6 +743,32 @@ actor TaskStore {
     /// switching homes on a phone doesn't switch the Mac too.
     private struct DeviceState: Codable {
         var activeHouseholdId: UUID?
+        var pendingRemovedProfileIDs: Set<UUID>?
+    }
+
+    private func loadDeviceState() -> DeviceState {
+        guard let data = try? Data(contentsOf: deviceStateURL),
+              let state = try? decoder.decode(DeviceState.self, from: data) else {
+            return DeviceState()
+        }
+        return state
+    }
+
+    @discardableResult
+    private func writeDeviceState(_ state: DeviceState) -> Bool {
+        guard let data = try? encoder.encode(state) else { return false }
+        return (try? writeLocal(data, to: deviceStateURL)) != nil
+    }
+
+    func loadPendingRemovedProfileIDs() -> Set<UUID> {
+        loadDeviceState().pendingRemovedProfileIDs ?? []
+    }
+
+    @discardableResult
+    func savePendingRemovedProfileIDs(_ ids: Set<UUID>) -> Bool {
+        var state = loadDeviceState()
+        state.pendingRemovedProfileIDs = ids.isEmpty ? nil : ids
+        return writeDeviceState(state)
     }
 
     /// The synced index with this device's own active household applied.
@@ -749,8 +776,7 @@ actor TaskStore {
     /// the household this device had open was removed elsewhere.
     func loadHouseholdIndex() -> HouseholdIndex? {
         guard var index = loadSyncedHouseholdIndex() else { return nil }
-        if let data = try? Data(contentsOf: deviceStateURL),
-           let localID = (try? decoder.decode(DeviceState.self, from: data))?.activeHouseholdId,
+        if let localID = loadDeviceState().activeHouseholdId,
            index.households.contains(where: { $0.id == localID }) {
             index.activeHouseholdId = localID
         }
@@ -762,8 +788,9 @@ actor TaskStore {
     private func saveDeviceState(activeHouseholdId: UUID) {
         guard activeHouseholdId != lastSavedActiveHouseholdId else { return }
         lastSavedActiveHouseholdId = activeHouseholdId
-        guard let data = try? encoder.encode(DeviceState(activeHouseholdId: activeHouseholdId)) else { return }
-        _ = try? writeLocal(data, to: deviceStateURL)
+        var state = loadDeviceState()
+        state.activeHouseholdId = activeHouseholdId
+        writeDeviceState(state)
     }
 
     private func loadSyncedHouseholdIndex() -> HouseholdIndex? {
@@ -781,10 +808,27 @@ actor TaskStore {
         return loadValid(HouseholdIndex.self, local: householdIndexURL, cloud: cloudURL(for: Self.indexFilename), validate: validate)?.value
     }
 
-    func saveHouseholdIndex(_ index: HouseholdIndex) {
+    #if DEBUG
+    private var failNextHouseholdIndexSave = false
+    private(set) var householdIndexSaveAttempts = 0
+
+    func setFailNextHouseholdIndexSave(_ fail: Bool) {
+        failNextHouseholdIndexSave = fail
+    }
+    #endif
+
+    @discardableResult
+    func saveHouseholdIndex(_ index: HouseholdIndex) -> Bool {
+        #if DEBUG
+        householdIndexSaveAttempts += 1
+        if failNextHouseholdIndexSave {
+            failNextHouseholdIndexSave = false
+            return false
+        }
+        #endif
         saveDeviceState(activeHouseholdId: index.activeHouseholdId)
-        guard let data = try? encoder.encode(index) else { return }
-        dualWrite(data, local: householdIndexURL, filename: Self.indexFilename)
+        guard let data = try? encoder.encode(index) else { return false }
+        return dualWrite(data, local: householdIndexURL, filename: Self.indexFilename)
     }
 
     /// A pending index can be replaced wholesale by the downloaded one.
@@ -829,6 +873,26 @@ actor TaskStore {
         let tasks: [HouseholdTask]
         let profile: UserProfile
         let completions: [TaskCompletion]
+        let householdId: UUID?
+        let supplyStock: [String: SupplyStock]?
+
+        init(
+            version: Int,
+            exported: String,
+            tasks: [HouseholdTask],
+            profile: UserProfile,
+            completions: [TaskCompletion],
+            householdId: UUID? = nil,
+            supplyStock: [String: SupplyStock]? = nil
+        ) {
+            self.version = version
+            self.exported = exported
+            self.tasks = tasks
+            self.profile = profile
+            self.completions = completions
+            self.householdId = householdId
+            self.supplyStock = supplyStock
+        }
 
         var exportedAt: Date? { ISO8601DateFormatter().date(from: exported) }
 
@@ -843,8 +907,64 @@ actor TaskStore {
                 exported: exported,
                 tasks: tasks.map { $0.sanitized() },
                 profile: profile.sanitized(),
-                completions: completions.map { $0.sanitized() }
+                completions: completions.map { $0.sanitized() },
+                householdId: householdId,
+                supplyStock: supplyStock
             )
+        }
+    }
+
+    /// Moves a backup's completions to `destinationHouseholdId` when their
+    /// source household isn't in `knownHouseholdIds` (e.g. restoring on a new
+    /// device or after a reset). Every other completion stays attached to its
+    /// original household so restoring on the original device never moves
+    /// another household's history.
+    nonisolated static func rescopingCompletions(
+        from backup: AppBackup,
+        destinationHouseholdId: UUID,
+        knownHouseholdIds: Set<UUID>
+    ) -> [TaskCompletion] {
+        if let sourceHouseholdId = backup.householdId {
+            guard !knownHouseholdIds.contains(sourceHouseholdId),
+                  sourceHouseholdId != destinationHouseholdId else {
+                return backup.completions
+            }
+            return backup.completions.map { completion in
+                guard completion.householdId == sourceHouseholdId else { return completion }
+                var rescoped = completion
+                rescoped.householdId = destinationHouseholdId
+                return rescoped
+            }
+        }
+        let backupTaskIds = Set(backup.tasks.map(\.id))
+        let matchedSourceIds = Set(
+            backup.completions.compactMap { completion -> UUID? in
+                guard backupTaskIds.contains(completion.taskId) else { return nil }
+                return completion.householdId
+            }
+        )
+        // Only rescope non-nil legacy completions when all matching completions
+        // identify a single source household and that household isn't on this
+        // device. If multiple households (known or unknown) share a task ID,
+        // preserve their original household IDs rather than mixing histories.
+        let unambiguousSourceId: UUID? = {
+            guard matchedSourceIds.count == 1,
+                  let onlyId = matchedSourceIds.first,
+                  !knownHouseholdIds.contains(onlyId) else { return nil }
+            return onlyId
+        }()
+        return backup.completions.map { completion in
+            guard backupTaskIds.contains(completion.taskId) else { return completion }
+            let shouldRescope: Bool
+            if let existingId = completion.householdId {
+                shouldRescope = existingId == unambiguousSourceId
+            } else {
+                shouldRescope = true
+            }
+            guard shouldRescope else { return completion }
+            var rescoped = completion
+            rescoped.householdId = destinationHouseholdId
+            return rescoped
         }
     }
 
@@ -854,7 +974,9 @@ actor TaskStore {
             exported: ISO8601DateFormatter().string(from: Date()),
             tasks: loadTasks(for: householdId, mirror: mirrors[householdId] ?? .all),
             profile: loadProfile(),
-            completions: loadCompletions(mirrors: mirrors)
+            completions: loadCompletions(mirrors: mirrors),
+            householdId: householdId,
+            supplyStock: loadSupplyStock(for: householdId)
         )
         return try? encoder.encode(backup)
     }
@@ -891,13 +1013,20 @@ actor TaskStore {
             throw BackupImportError.downloadingHistory
         }
         let sanitized = backup.sanitized()
+        let rescopedCompletions = Self.rescopingCompletions(
+            from: sanitized,
+            destinationHouseholdId: householdId,
+            knownHouseholdIds: Set(mirrors.keys)
+        )
         do {
             try writeTaskFiles(sanitized.tasks, for: householdId, mirror: mirrors[householdId] ?? .all)
         } catch {
             logger.error("Could not restore tasks: \(error.localizedDescription)")
             throw BackupImportError.saveFailed
         }
-        guard saveProfile(sanitized.profile), saveCompletions(sanitized.completions, mirrors: mirrors, restoring: true) else {
+        guard saveProfile(sanitized.profile),
+              saveCompletions(rescopedCompletions, mirrors: mirrors, restoring: true),
+              sanitized.supplyStock.map({ saveSupplyStock($0, for: householdId) }) ?? true else {
             throw BackupImportError.saveFailed
         }
         logger.info("Imported backup with \(sanitized.tasks.count) tasks into household \(householdId.uuidString, privacy: .public)")
