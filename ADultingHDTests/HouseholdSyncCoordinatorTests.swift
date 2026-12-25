@@ -495,10 +495,11 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         )
 
         let gate = AsyncStream<Void>.makeStream()
-        let started = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let started = expectation(description: "first B push started")
         await scripted.setHandler { records, _ in
             if records.first?["name"] as? String == "B", await scripted.takeFirstB() {
-                started.continuation.yield()
+                started.fulfill()
                 for await _ in gate.stream {}
                 return .failSaves
             }
@@ -508,8 +509,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         // Queue B (will pause in flight and fail), then C, then B again.
         dishes.name = "B"
         localCoordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
-        var startedIterator = started.stream.makeAsyncIterator()
-        _ = await startedIterator.next()
+        await fulfillment(of: [started], timeout: 5)
 
         dishes.name = "C"
         localCoordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
@@ -624,10 +624,11 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         let gone = UUID()
         await localCoordinator.queueDeletion(of: [gone], in: household.id)
         let gate = AsyncStream<Void>.makeStream()
-        let deleteStarted = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let deleteStarted = expectation(description: "deletion push started")
         await scripted.setHandler { _, deletions in
             if !deletions.isEmpty, await scripted.takeFirstDeleteFailure() {
-                deleteStarted.continuation.yield()
+                deleteStarted.fulfill()
                 for await _ in gate.stream {}
                 return .failDeletes
             }
@@ -636,8 +637,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
 
         // First push starts deleting `gone`; second push only saves `dishes` and succeeds.
         localCoordinator.enqueue(snapshot(profile: profile))
-        var deleteIterator = deleteStarted.stream.makeAsyncIterator()
-        _ = await deleteIterator.next()
+        await fulfillment(of: [deleteStarted], timeout: 5)
         localCoordinator.enqueue(snapshot(tasks: [task("Dishes")], profile: profile))
         gate.continuation.finish()
         await localCoordinator.waitForPushes()
