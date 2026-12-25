@@ -16,33 +16,62 @@ struct UserProfile: Codable, Identifiable {
     var joinDate: Date = Date()
     var avatarState: AvatarState = AvatarState()
 
+    static let maxTotalXP = 1_000_000_000
+    static let maxCoins = 1_000_000_000
+    static let maxStreak = 100_000
+    static let maxTasksCompleted = 10_000_000
+
+    private static func xpThreshold(for level: Int) -> Int {
+        guard level > 0 else { return 0 }
+        return level * (level + 1) / 2 * 100
+    }
+
+    private var clampedTotalXP: Int {
+        totalXP.clamped(to: 0...Self.maxTotalXP)
+    }
+
     var level: Int {
         // Each level requires progressively more XP: level N needs N*100 XP
         // Total XP for level L = sum(1..L) * 100 = L*(L+1)/2 * 100
-        var lvl = 0
-        var xpNeeded = 0
-        while xpNeeded + (lvl + 1) * 100 <= totalXP {
+        let xp = clampedTotalXP
+        guard xp >= 100 else { return 0 }
+        let k = xp / 100
+        var lvl = max(0, Int((Double(1 + 8 * k).squareRoot() - 1.0) / 2.0))
+        while Self.xpThreshold(for: lvl + 1) <= xp {
             lvl += 1
-            xpNeeded += lvl * 100
+        }
+        while lvl > 0 && Self.xpThreshold(for: lvl) > xp {
+            lvl -= 1
         }
         return lvl
     }
 
     var xpForCurrentLevel: Int {
-        let lvl = level
-        return lvl * (lvl + 1) / 2 * 100
+        Self.xpThreshold(for: level)
     }
 
     var xpForNextLevel: Int {
-        let lvl = level
-        return (lvl + 1) * (lvl + 2) / 2 * 100
+        Self.xpThreshold(for: level + 1)
     }
 
     var xpProgress: Double {
-        let current = totalXP - xpForCurrentLevel
-        let needed = xpForNextLevel - xpForCurrentLevel
+        let currentXP = clampedTotalXP
+        let lvl = level
+        let currentLevelXP = Self.xpThreshold(for: lvl)
+        let needed = Self.xpThreshold(for: lvl + 1) - currentLevelXP
         guard needed > 0 else { return 0 }
-        return Double(current) / Double(needed)
+        let progress = Double(currentXP - currentLevelXP) / Double(needed)
+        return min(max(progress, 0), 1)
+    }
+
+    func sanitized() -> UserProfile {
+        var copy = self
+        copy.totalXP = totalXP.clamped(to: 0...Self.maxTotalXP)
+        copy.coins = coins.clamped(to: 0...Self.maxCoins)
+        copy.currentStreak = currentStreak.clamped(to: 0...Self.maxStreak)
+        copy.longestStreak = longestStreak.clamped(to: 0...Self.maxStreak)
+        copy.totalTasksCompleted = totalTasksCompleted.clamped(to: 0...Self.maxTasksCompleted)
+        return copy
     }
 
     var levelTitle: String {
@@ -65,7 +94,7 @@ struct UserProfile: Codable, Identifiable {
     /// Shared by `DataStore.completeTask` (the award) and the streak-at-risk
     /// notification copy (the incentive), so they can't drift apart.
     static func streakBonusXP(for streak: Int) -> Int {
-        streak > 0 ? min(streak * 2, 50) : 0
+        streak > 0 ? min(streak, 25) * 2 : 0
     }
 
     /// Best-effort name for a fresh profile. macOS exposes the logged-in
@@ -105,5 +134,19 @@ extension UserProfile {
         totalTasksCompleted = try c.decodeIfPresent(Int.self, forKey: .totalTasksCompleted) ?? 0
         joinDate = try c.decodeIfPresent(Date.self, forKey: .joinDate) ?? defaults.joinDate
         avatarState = try c.decodeIfPresent(AvatarState.self, forKey: .avatarState) ?? defaults.avatarState
+    }
+}
+
+// MARK: - Bounded Arithmetic
+
+extension Int {
+    func clamped(to range: ClosedRange<Int>) -> Int {
+        Swift.min(Swift.max(self, range.lowerBound), range.upperBound)
+    }
+
+    func saturatingAdding(_ other: Int) -> Int {
+        let (sum, overflow) = addingReportingOverflow(other)
+        if !overflow { return sum }
+        return other >= 0 ? Int.max : Int.min
     }
 }

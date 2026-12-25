@@ -46,8 +46,8 @@ enum WeeklyLeaderboard {
                       completion.completedAt >= interval.start,
                       completion.completedAt < interval.end else { continue }
             }
-            xp[profileID, default: 0] += completion.totalXP
-            counts[profileID, default: 0] += 1
+            xp[profileID] = (xp[profileID] ?? 0).saturatingAdding(completion.totalXP)
+            counts[profileID] = (counts[profileID] ?? 0).saturatingAdding(1)
         }
         return members.map {
             WeeklyXPEntry(profile: $0, weeklyXP: xp[$0.id] ?? 0, taskCount: counts[$0.id] ?? 0)
