@@ -194,39 +194,48 @@ final class HouseholdSyncCoordinator {
             where activeSupplyDeletions[supply] == nil && mirrors[householdID]?.supplyDeletionsInFlight[supply] == revision {
             mirrors[householdID]?.supplyDeletionsInFlight[supply] = nil
         }
-        if !push.deletions.isEmpty || !activeSupplyDeletions.isEmpty {
+        // When task edits are part of the same push (e.g. removing a supply
+        // from a shared task), save the tasks first so a failed task update
+        // never leaves the zone referencing a supply whose stock was already
+        // erased. When no task saves are pending, batch all deletes together.
+        let batchSupplyDeletesWithRecordDeletes = push.tasks.isEmpty
+        if !push.deletions.isEmpty || (batchSupplyDeletesWithRecordDeletes && !activeSupplyDeletions.isEmpty) {
+            let supplyBatch = batchSupplyDeletesWithRecordDeletes ? activeSupplyDeletions : [:]
             let deleted = await ckSync.deleteRecords(
                 push.deletions,
-                supplyNames: Set(activeSupplyDeletions.keys),
+                supplyNames: Set(supplyBatch.keys),
                 household: push.target
             )
             mirrors[householdID]?.deletionsInFlight.subtract(push.deletions)
-            for (supply, revision) in activeSupplyDeletions
-                where mirrors[householdID]?.supplyDeletionsInFlight[supply] == revision {
-                mirrors[householdID]?.supplyDeletionsInFlight[supply] = nil
-            }
+            clearInFlightSupplyDeletions(supplyBatch, in: householdID)
             if deleted {
-                let completedSupplyDeletions = Set(activeSupplyDeletions.compactMap { supply, revision in
-                    (mirrors[householdID]?.supplyDeletionRevisions[supply] ?? 0) == revision ? supply : nil
-                })
-                // If a supply became shared again while its deletion was in flight,
-                // forget it from the mirror so a subsequent save can restore it.
-                let cancelledWhileInFlight = Set(activeSupplyDeletions.keys).subtracting(completedSupplyDeletions)
-                if !cancelledWhileInFlight.isEmpty {
-                    mirrors[householdID]?.forgetSupplies(cancelledWhileInFlight)
-                }
-                await updateSyncState(for: householdID) {
-                    $0.pendingDeletions.subtract(push.deletions)
-                    $0.seenRecordIDs.subtract(push.deletions)
-                    $0.pendingSupplyDeletions.subtract(completedSupplyDeletions)
-                }
+                await finishSupplyDeletions(supplyBatch, recordDeletions: push.deletions, in: householdID)
             } else {
                 failed = true
             }
         }
+        var tasksSucceeded = true
         if !push.tasks.isEmpty, !(await ckSync.pushTasks(push.tasks, household: push.target)) {
             for task in push.tasks { mirrors[householdID]?.tasks[task.id] = nil }
+            tasksSucceeded = false
             failed = true
+        }
+        if !batchSupplyDeletesWithRecordDeletes && !activeSupplyDeletions.isEmpty {
+            if tasksSucceeded {
+                let deleted = await ckSync.deleteRecords(
+                    [],
+                    supplyNames: Set(activeSupplyDeletions.keys),
+                    household: push.target
+                )
+                clearInFlightSupplyDeletions(activeSupplyDeletions, in: householdID)
+                if deleted {
+                    await finishSupplyDeletions(activeSupplyDeletions, recordDeletions: [], in: householdID)
+                } else {
+                    failed = true
+                }
+            } else {
+                clearInFlightSupplyDeletions(activeSupplyDeletions, in: householdID)
+            }
         }
         if !push.completions.isEmpty,
            !(await ckSync.pushCompletions(push.completions, household: push.target)) {
@@ -248,6 +257,34 @@ final class HouseholdSyncCoordinator {
             failed = true
         }
         onPushFinished?(failed)
+    }
+
+    private func clearInFlightSupplyDeletions(_ batch: [String: UInt64], in householdID: UUID) {
+        for (supply, revision) in batch
+            where mirrors[householdID]?.supplyDeletionsInFlight[supply] == revision {
+            mirrors[householdID]?.supplyDeletionsInFlight[supply] = nil
+        }
+    }
+
+    private func finishSupplyDeletions(
+        _ batch: [String: UInt64],
+        recordDeletions: Set<UUID>,
+        in householdID: UUID
+    ) async {
+        let completedSupplyDeletions = Set(batch.compactMap { supply, revision in
+            (mirrors[householdID]?.supplyDeletionRevisions[supply] ?? 0) == revision ? supply : nil
+        })
+        // If a supply became shared again while its deletion was in flight,
+        // forget it from the mirror so a subsequent save can restore it.
+        let cancelledWhileInFlight = Set(batch.keys).subtracting(completedSupplyDeletions)
+        if !cancelledWhileInFlight.isEmpty {
+            mirrors[householdID]?.forgetSupplies(cancelledWhileInFlight)
+        }
+        await updateSyncState(for: householdID) {
+            $0.pendingDeletions.subtract(recordDeletions)
+            $0.seenRecordIDs.subtract(recordDeletions)
+            $0.pendingSupplyDeletions.subtract(completedSupplyDeletions)
+        }
     }
 
     /// A pull read the zone: drop what someone else deleted and record what

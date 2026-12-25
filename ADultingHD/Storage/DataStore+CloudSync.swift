@@ -317,7 +317,7 @@ extension DataStore {
             remotelyDeleted: merge.remotelyDeleted,
             tasks: tasks.filter { merge.cloudTaskIDs.contains($0.id) },
             completionIDs: payload.completions.map(\.id),
-            supplyStock: payload.supplyStock
+            supplyStock: Self.shareableSupplyStock(payload.supplyStock, for: tasks)
         )
         if let fetched = payload.recordIDs {
             await cloudSync.updateSyncState(for: target.id) { $0.seenRecordIDs = fetched.subtracting(pendingDeletions) }

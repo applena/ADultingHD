@@ -412,10 +412,6 @@ final class CloudKitSync {
         // any shared task stay on the user's devices and are not part of the
         // snapshot a new participant receives.
         let sharedTasks = tasks.filter { !$0.isPersonal }
-        let sharedSupplyRecordIDs = Set(
-            DataStore.sharedSupplyNames(in: sharedTasks)
-                .map { SupplyStockRecord.recordID(for: $0, zoneID: zoneID) }
-        )
         let existingZoneRecords: [CKRecord]
         do {
             existingZoneRecords = try await fetchZone(of: household)
@@ -424,6 +420,18 @@ final class CloudKitSync {
             syncError = details
             throw CloudKitSyncError.shareCreationFailed(detail: "initial household upload failed: \(details)")
         }
+        // Keep supplies referenced by either the snapshot's shared tasks or
+        // shared tasks already in the zone (e.g. added by another participant
+        // before this device pulled) that aren't being deleted or replaced.
+        let savedTaskIDs = Set(sharedTasks.map(\.id))
+        let survivingZoneSharedTasks = existingZoneRecords
+            .filter { $0.recordType == RecordType.task }
+            .compactMap { HouseholdTask(from: $0) }
+            .filter { !$0.isPersonal && !deletedIDs.contains($0.id) && !savedTaskIDs.contains($0.id) }
+        let effectiveSharedSupplies = DataStore.sharedSupplyNames(in: sharedTasks + survivingZoneSharedTasks)
+        let sharedSupplyRecordIDs = Set(
+            effectiveSharedSupplies.map { SupplyStockRecord.recordID(for: $0, zoneID: zoneID) }
+        )
         let staleZoneSupplyRecordIDs = existingZoneRecords
             .filter { $0.recordType == RecordType.supplyStock && !sharedSupplyRecordIDs.contains($0.recordID) }
             .map(\.recordID)
@@ -436,7 +444,8 @@ final class CloudKitSync {
             + [profile.toCKRecord(zoneID: zoneID, parentRecordID: rootID)]
         let recordsToDelete = Array(Set(
             deletedIDs.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) }
-                + deletedSupplyNames.map { SupplyStockRecord.recordID(for: $0, zoneID: zoneID) }
+                + deletedSupplyNames.subtracting(effectiveSharedSupplies)
+                    .map { SupplyStockRecord.recordID(for: $0, zoneID: zoneID) }
                 + staleZoneSupplyRecordIDs
         ))
 
