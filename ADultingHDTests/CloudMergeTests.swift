@@ -6,11 +6,11 @@ final class CloudMergeTests: XCTestCase {
     private let household = UUID()
     private let currentProfileID = UUID()
 
-    private func task(_ name: String, personal: Bool = false) -> HouseholdTask {
+    private func task(_ name: String, personal: Bool = false, supplies: [String] = []) -> HouseholdTask {
         var task = HouseholdTask(
             id: UUID(), name: name, description: "", room: "Kitchen",
             frequency: .daily, estimatedMinutes: 10, difficulty: .easy,
-            supplies: [], isActive: true
+            supplies: supplies, isActive: true
         )
         task.isPersonal = personal
         return task
@@ -147,21 +147,23 @@ final class CloudMergeTests: XCTestCase {
     }
 
     func testSupplyLevelsChangeOnlyWhenTheZoneDiffers() {
+        let dishes = task("Dishes", supplies: ["Soap"])
+        let personal = task("Skincare", personal: true, supplies: ["Serum"])
         let unchanged = CloudMerge.apply(
-            payload(supplyStock: ["Soap": .low]),
-            to: local(supplyStock: ["Soap": .low, "Sponges": .out]),
+            payload(tasks: [dishes], supplyStock: ["Soap": .low, "Serum": .out]),
+            to: local(tasks: [dishes, personal], supplyStock: ["Soap": .low, "Sponges": .out, "Serum": .inStock]),
             householdID: household,
             currentProfileID: currentProfileID
         )
         XCTAssertNil(unchanged.supplyStock)
 
         let changed = CloudMerge.apply(
-            payload(supplyStock: ["Soap": .out]),
-            to: local(supplyStock: ["Soap": .low, "Sponges": .out]),
+            payload(tasks: [dishes], supplyStock: ["Soap": .out, "Serum": .out]),
+            to: local(tasks: [dishes, personal], supplyStock: ["Soap": .low, "Sponges": .out, "Serum": .inStock]),
             householdID: household,
             currentProfileID: currentProfileID
         )
-        XCTAssertEqual(changed.supplyStock, ["Soap": .out, "Sponges": .out])
+        XCTAssertEqual(changed.supplyStock, ["Soap": .out, "Sponges": .out, "Serum": .inStock])
     }
 
     func testOtherUserCompletionSpoofingCurrentProfileOrNilIsDropped() {
