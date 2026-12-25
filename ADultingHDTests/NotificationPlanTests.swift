@@ -124,6 +124,100 @@ final class NotificationPlanTests: XCTestCase {
         XCTAssertFalse(NotificationManager.initialTaskDueAlertsEnabled(defaults: newInstall))
     }
 
+    // MARK: - Daily reminder and reset
+
+    private final class FakeCenter: NotificationScheduling, @unchecked Sendable {
+        private(set) var pending: [String: UNNotificationRequest] = [:]
+
+        func add(_ request: UNNotificationRequest, withCompletionHandler completionHandler: (@Sendable (Error?) -> Void)?) {
+            pending[request.identifier] = request
+        }
+        func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+            identifiers.forEach { pending[$0] = nil }
+        }
+        func removeAllPendingNotificationRequests() { pending = [:] }
+        func pendingNotificationRequests() async -> [UNNotificationRequest] { Array(pending.values) }
+    }
+
+    private func isolatedDefaults() throws -> UserDefaults {
+        let suite = "test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
+    private func pendingDailyTrigger(_ center: FakeCenter) -> DateComponents? {
+        (center.pending["daily_reminder"]?.trigger as? UNCalendarNotificationTrigger)?.dateComponents
+    }
+
+    @MainActor
+    func testDailyReminderFollowsAuthorization() throws {
+        let defaults = try isolatedDefaults()
+        defaults.set(true, forKey: "dailyReminderEnabled")
+        defaults.set(7, forKey: "reminderHour")
+        let center = FakeCenter()
+        let manager = NotificationManager(defaults: defaults, center: center)
+
+        manager.updateAuthorizationStatus(.authorized)
+        XCTAssertEqual(pendingDailyTrigger(center)?.hour, 7)
+        manager.updateAuthorizationStatus(.denied)
+        XCTAssertNil(center.pending["daily_reminder"])
+        manager.updateAuthorizationStatus(.authorized)
+        XCTAssertNotNil(center.pending["daily_reminder"])
+        manager.dailyReminderEnabled = false
+        XCTAssertNil(center.pending["daily_reminder"])
+    }
+
+    @MainActor
+    func testUnknownPermissionKeepsThePendingDailyReminder() throws {
+        let defaults = try isolatedDefaults()
+        defaults.set(true, forKey: PrefKey.dailyReminderEnabled)
+        let center = FakeCenter()
+        center.add(UNNotificationRequest(identifier: "daily_reminder", content: UNMutableNotificationContent(), trigger: nil), withCompletionHandler: nil)
+        let manager = NotificationManager(defaults: defaults, center: center)
+
+        manager.reminderHour = 11
+        XCTAssertNotNil(center.pending["daily_reminder"])
+        manager.updateAuthorizationStatus(.authorized)
+        XCTAssertEqual(pendingDailyTrigger(center)?.hour, 11)
+    }
+
+    @MainActor
+    func testCancelAllResetsPreferencesAndLeavesNothingPending() throws {
+        let defaults = try isolatedDefaults()
+        let center = FakeCenter()
+        let manager = NotificationManager(defaults: defaults, center: center)
+        manager.updateAuthorizationStatus(.authorized)
+        manager.syncStreakReminder(streak: 3, lastActiveDate: Date())
+        manager.dailyReminderEnabled = true
+        manager.taskDueAlertsEnabled = true
+        manager.householdActivityEnabled = true
+        manager.streakReminderEnabled = false
+        manager.reminderHour = 7
+        manager.reminderMinute = 15
+        manager.streakReminderHour = 20
+        manager.streakReminderMinute = 45
+
+        manager.cancelAll()
+        // The next setup finishes onboarding before the next launch.
+        defaults.set(true, forKey: PrefKey.hasCompletedOnboarding)
+        let relaunched = NotificationManager(defaults: defaults, center: center)
+
+        XCTAssertTrue(center.pending.isEmpty)
+        for state in [manager, relaunched] {
+            XCTAssertFalse(state.dailyReminderEnabled)
+            XCTAssertFalse(state.taskDueAlertsEnabled)
+            XCTAssertFalse(state.householdActivityEnabled)
+            XCTAssertTrue(state.streakReminderEnabled)
+            XCTAssertEqual([state.reminderHour, state.reminderMinute], [9, 0])
+            XCTAssertEqual([state.streakReminderHour, state.streakReminderMinute], [18, 0])
+        }
+        for key in ["dailyReminderEnabled", "householdActivityEnabled", "reminderHour", "reminderMinute",
+                    "streakReminderEnabled", "streakReminderHour", "streakReminderMinute"] {
+            XCTAssertNil(defaults.object(forKey: key), key)
+        }
+    }
+
     // MARK: - Delivery
 
     func testForegroundNotificationsShowABannerListEntryAndSound() {
