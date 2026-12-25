@@ -1,0 +1,246 @@
+import XCTest
+import os
+@testable import ADultingHD
+
+@MainActor
+final class ICloudMonitorTests: XCTestCase {
+
+    private final class FakeMetadataQuery: MetadataQuerying, @unchecked Sendable {
+        var operationQueue: OperationQueue?
+        var searchScopes: [Any] = []
+        var predicate: NSPredicate?
+        var results: [Any] = []
+
+        private let lock = NSLock()
+        private let blockStartUntil: DispatchSemaphore?
+        private let onStartEntered: (@Sendable () -> Void)?
+        private let onStartFinished: (@Sendable () -> Void)?
+
+        private(set) var startCount = 0
+        private(set) var stopCount = 0
+        private(set) var startRanOnMainThread: Bool?
+        private(set) var startQueue: OperationQueue?
+        private(set) var updateToggleEvents: [(name: String, isMainThread: Bool, onQueryQueue: Bool)] = []
+
+        init(
+            blockStartUntil: DispatchSemaphore? = nil,
+            onStartEntered: (@Sendable () -> Void)? = nil,
+            onStartFinished: (@Sendable () -> Void)? = nil
+        ) {
+            self.blockStartUntil = blockStartUntil
+            self.onStartEntered = onStartEntered
+            self.onStartFinished = onStartFinished
+        }
+
+        func start() -> Bool {
+            let isMain = Thread.isMainThread
+            let currentQueue = OperationQueue.current
+            lock.withLock {
+                startCount += 1
+                startRanOnMainThread = isMain
+                startQueue = currentQueue
+            }
+            onStartEntered?()
+            blockStartUntil?.wait()
+            onStartFinished?()
+            return true
+        }
+
+        func stop() {
+            lock.withLock {
+                stopCount += 1
+            }
+        }
+
+        func disableUpdates() {
+            let isMain = Thread.isMainThread
+            let onQueue = OperationQueue.current === operationQueue
+            lock.withLock {
+                updateToggleEvents.append(("disable", isMain, onQueue))
+            }
+        }
+
+        func enableUpdates() {
+            let isMain = Thread.isMainThread
+            let onQueue = OperationQueue.current === operationQueue
+            lock.withLock {
+                updateToggleEvents.append(("enable", isMain, onQueue))
+            }
+        }
+    }
+
+    func testStartReturnsEarlyDuringUnitTests() {
+        let queryCreated = expectation(description: "query must not be created during unit tests")
+        queryCreated.isInverted = true
+        let availabilityChecked = expectation(description: "iCloud availability must not be checked during unit tests")
+        availabilityChecked.isInverted = true
+
+        let monitor = ICloudMonitor(
+            queryFactory: {
+                queryCreated.fulfill()
+                return FakeMetadataQuery()
+            },
+            checkICloudAvailability: {
+                availabilityChecked.fulfill()
+                return false
+            },
+            notificationCenter: NotificationCenter()
+        )
+        defer { monitor.stop() }
+
+        monitor.start()
+
+        wait(for: [queryCreated, availabilityChecked], timeout: 0.2)
+    }
+
+    func testStartRunsQueryOffMainThreadOnSerialQueueWithoutBlockingMain() {
+        let gate = DispatchSemaphore(value: 0)
+        let startEntered = expectation(description: "query.start() entered")
+        let startFinished = expectation(description: "query.start() finished")
+        let query = FakeMetadataQuery(
+            blockStartUntil: gate,
+            onStartEntered: { startEntered.fulfill() },
+            onStartFinished: { startFinished.fulfill() }
+        )
+
+        let factoryCalls = OSAllocatedUnfairLock(initialState: 0)
+        let monitor = ICloudMonitor(
+            isRunningUnitTests: { false },
+            queryFactory: {
+                factoryCalls.withLock { $0 += 1 }
+                return query
+            },
+            checkICloudAvailability: { false },
+            notificationCenter: NotificationCenter(),
+            debounceInterval: 0.05
+        )
+        defer { monitor.stop() }
+
+        // Even while query.start() is blocked on the semaphore, start() must
+        // return immediately on the main thread so app startup can continue.
+        monitor.start()
+        // Calling start() a second time is a no-op.
+        monitor.start()
+
+        wait(for: [startEntered], timeout: 2.0)
+        gate.signal()
+        wait(for: [startFinished], timeout: 2.0)
+
+        XCTAssertEqual(factoryCalls.withLock { $0 }, 1)
+        XCTAssertEqual(query.startCount, 1)
+        XCTAssertEqual(query.startRanOnMainThread, false)
+        XCTAssertNotNil(query.operationQueue)
+        XCTAssertFalse(query.operationQueue === OperationQueue.main)
+        XCTAssertEqual(query.operationQueue?.maxConcurrentOperationCount, 1)
+        XCTAssertTrue(query.startQueue === query.operationQueue)
+    }
+
+    func testInitialGatherPostsGatherNotificationBeforeReload() {
+        let center = NotificationCenter()
+        let startFinished = expectation(description: "query.start() finished")
+        let query = FakeMetadataQuery(onStartFinished: { startFinished.fulfill() })
+
+        let gatherReceived = expectation(description: "initial gather notification")
+        let syncReceived = expectation(description: "dataDidSync notification")
+        let recorded = OSAllocatedUnfairLock(initialState: [(name: Notification.Name, isMainThread: Bool)]())
+
+        let gatherObserver = center.addObserver(
+            forName: .iCloudInitialGatherDidFinish,
+            object: nil,
+            queue: nil
+        ) { _ in
+            let isMain = Thread.isMainThread
+            recorded.withLock { $0.append((.iCloudInitialGatherDidFinish, isMain)) }
+            gatherReceived.fulfill()
+        }
+        let syncObserver = center.addObserver(
+            forName: .dataDidSync,
+            object: nil,
+            queue: nil
+        ) { _ in
+            let isMain = Thread.isMainThread
+            recorded.withLock { $0.append((.dataDidSync, isMain)) }
+            syncReceived.fulfill()
+        }
+        defer {
+            center.removeObserver(gatherObserver)
+            center.removeObserver(syncObserver)
+        }
+
+        let monitor = ICloudMonitor(
+            isRunningUnitTests: { false },
+            queryFactory: { query },
+            checkICloudAvailability: { false },
+            notificationCenter: center,
+            debounceInterval: 0.05
+        )
+        defer { monitor.stop() }
+
+        monitor.start()
+        wait(for: [startFinished], timeout: 2.0)
+
+        query.operationQueue?.addOperation {
+            center.post(name: .NSMetadataQueryDidFinishGathering, object: query)
+        }
+
+        wait(for: [gatherReceived, syncReceived], timeout: 2.0)
+
+        let events = recorded.withLock { $0 }
+        XCTAssertEqual(events.map(\.name), [.iCloudInitialGatherDidFinish, .dataDidSync])
+        XCTAssertEqual(events.map(\.isMainThread), [true, true])
+        XCTAssertEqual(query.updateToggleEvents.map(\.name), ["disable", "enable"])
+        XCTAssertTrue(query.updateToggleEvents.allSatisfy { !$0.isMainThread && $0.onQueryQueue })
+    }
+
+    func testQueryUpdateTriggersReload() {
+        let center = NotificationCenter()
+        let startFinished = expectation(description: "query.start() finished")
+        let query = FakeMetadataQuery(onStartFinished: { startFinished.fulfill() })
+
+        let gatherNotPosted = expectation(description: "initial gather must not be posted on update")
+        gatherNotPosted.isInverted = true
+        let syncReceived = expectation(description: "dataDidSync notification")
+        let syncOnMainThread = OSAllocatedUnfairLock(initialState: false)
+
+        let gatherObserver = center.addObserver(
+            forName: .iCloudInitialGatherDidFinish,
+            object: nil,
+            queue: nil
+        ) { _ in
+            gatherNotPosted.fulfill()
+        }
+        let syncObserver = center.addObserver(
+            forName: .dataDidSync,
+            object: nil,
+            queue: nil
+        ) { _ in
+            let isMain = Thread.isMainThread
+            syncOnMainThread.withLock { $0 = isMain }
+            syncReceived.fulfill()
+        }
+        defer {
+            center.removeObserver(gatherObserver)
+            center.removeObserver(syncObserver)
+        }
+
+        let monitor = ICloudMonitor(
+            isRunningUnitTests: { false },
+            queryFactory: { query },
+            checkICloudAvailability: { false },
+            notificationCenter: center,
+            debounceInterval: 0.05
+        )
+        defer { monitor.stop() }
+
+        monitor.start()
+        wait(for: [startFinished], timeout: 2.0)
+
+        query.operationQueue?.addOperation {
+            center.post(name: .NSMetadataQueryDidUpdate, object: query)
+        }
+
+        wait(for: [syncReceived], timeout: 2.0)
+        wait(for: [gatherNotPosted], timeout: 0.1)
+        XCTAssertTrue(syncOnMainThread.withLock { $0 })
+    }
+}
