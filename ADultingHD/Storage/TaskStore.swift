@@ -777,7 +777,8 @@ actor TaskStore {
         _ stock: [String: SupplyStock],
         for householdId: UUID,
         mirror: TaskMirror,
-        sharedSupplies: Set<String>
+        sharedSupplies: Set<String>,
+        forceMirrorUpdate: Bool = false
     ) throws {
         let localData = try encoder.encode(stock)
         let privateStock = stock.filter { !sharedSupplies.contains($0.key) }
@@ -785,7 +786,8 @@ actor TaskStore {
         let localURL = scopedLocal(Self.supplyStockFilename, householdId: householdId)
         try writeHouseholdFiles([(Self.supplyStockFilename, localData, cloudData)],
                                 householdId: householdId, mirror: mirror) {
-            guard let previous = loadValid([String: SupplyStock].self, local: localURL, cloud: nil)?.value else {
+            guard !forceMirrorUpdate,
+                  let previous = loadValid([String: SupplyStock].self, local: localURL, cloud: nil)?.value else {
                 return false
             }
             return previous.filter { !sharedSupplies.contains($0.key) } == privateStock
@@ -797,10 +799,17 @@ actor TaskStore {
         _ stock: [String: SupplyStock],
         for householdId: UUID,
         mirror: TaskMirror,
-        sharedSupplies: Set<String> = []
+        sharedSupplies: Set<String> = [],
+        forceMirrorUpdate: Bool = false
     ) -> Bool {
         do {
-            try writeSupplyStock(stock, for: householdId, mirror: mirror, sharedSupplies: sharedSupplies)
+            try writeSupplyStock(
+                stock,
+                for: householdId,
+                mirror: mirror,
+                sharedSupplies: sharedSupplies,
+                forceMirrorUpdate: forceMirrorUpdate
+            )
             return true
         } catch {
             logger.error("Could not save supply stock for household \(householdId.uuidString, privacy: .public): \(error.localizedDescription)")
@@ -1112,25 +1121,47 @@ actor TaskStore {
 
     // MARK: - Reset
 
-    func resetAllData() {
-        removeAllItems(in: documentsURL)
-        if let cloud = iCloudURL {
-            removeAllItems(in: cloud)
-        }
+    @discardableResult
+    func resetAllData() -> Bool {
+        let localCleared = removeAllItems(in: documentsURL)
+        let cloudCleared = iCloudURL.map { removeAllItems(in: $0) } ?? true
         unreadableFiles.removeAll()
         writtenCompletions = [:]
         lastSavedActiveHouseholdId = nil
         reconciliationMarkerExists = false
-        logger.info("All data reset")
+        let allCleared = localCleared && cloudCleared
+        if allCleared {
+            logger.info("All data reset")
+        } else {
+            logger.error("Reset completed with remaining items (localCleared=\(localCleared), cloudCleared=\(cloudCleared))")
+        }
+        return allCleared
     }
 
-    private func removeAllItems(in directory: URL) {
-        guard let entries = try? fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        ) else { return }
-        for entry in entries {
-            try? fileManager.removeItem(at: entry)
+    private func removeAllItems(in directory: URL) -> Bool {
+        let entries: [URL]
+        do {
+            entries = try fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil
+            )
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            return true
+        } catch {
+            logger.error("Could not list directory during reset (\(directory.lastPathComponent, privacy: .public)): \(error.localizedDescription)")
+            return false
         }
+        var succeeded = true
+        for entry in entries {
+            do {
+                try fileManager.removeItem(at: entry)
+            } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError {
+                continue
+            } catch {
+                logger.error("Could not remove \(entry.lastPathComponent, privacy: .public) during reset: \(error.localizedDescription)")
+                succeeded = false
+            }
+        }
+        return succeeded
     }
 }

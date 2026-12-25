@@ -518,7 +518,9 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         gate.continuation.finish()
         await localCoordinator.waitForPushes()
 
-        // Editing back to A must NOT be skipped.
+        // Verify the newer B push actually succeeded before clearing, then edit back to A.
+        let savedBeforeReset = await scripted.savedTaskNames
+        XCTAssertEqual(savedBeforeReset.last, "B")
         await scripted.resetSaved()
         dishes.name = "A"
         localCoordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
@@ -644,6 +646,10 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         await localCoordinator.waitForPushes()
 
         XCTAssertEqual(pushResults, [true, true])
+        let savedBeforeRetry = await scripted.savedTaskNames
+        XCTAssertEqual(savedBeforeRetry, ["Dishes"])
+        let stateBeforeRetry = await store.loadCloudSyncState(for: household.id)
+        XCTAssertEqual(stateBeforeRetry.pendingDeletions, [gone])
 
         localCoordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
         await localCoordinator.waitForPushes()

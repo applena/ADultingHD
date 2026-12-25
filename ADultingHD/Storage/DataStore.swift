@@ -379,7 +379,7 @@ final class DataStore {
         }
     }
 
-    private func loadSerializedWorkspace() async {
+    private func loadSerializedWorkspace(appliesPendingProfileRemovals: Bool = true) async {
         defer { notificationManager?.reconcileTaskReminders() }
         #if DEBUG
         if LaunchArgument.demo {
@@ -493,7 +493,29 @@ final class DataStore {
             finalIndex.dropLegacyPrivateTaskIDs()
             indexNeedsSave = true
         }
-        if indexNeedsSave { await store.saveHouseholdIndex(finalIndex) }
+        let pendingRemovedProfileIDs = appliesPendingProfileRemovals ? await store.loadPendingRemovedProfileIDs() : []
+        if !pendingRemovedProfileIDs.isEmpty {
+            let toRemove = pendingRemovedProfileIDs.subtracting([loadedWorkspace.1.id])
+            let hadObsoleteMember = !toRemove.isEmpty && finalIndex.households.contains {
+                !$0.isCloudBacked && $0.members.contains { toRemove.contains($0.id) }
+            }
+            if hadObsoleteMember {
+                finalIndex = Self.replacingPreviousMembers(
+                    in: finalIndex,
+                    removing: pendingRemovedProfileIDs,
+                    with: loadedWorkspace.1
+                )
+                indexNeedsSave = true
+            }
+        }
+        if indexNeedsSave {
+            let indexSaved = await store.saveHouseholdIndex(finalIndex)
+            if indexSaved, !pendingRemovedProfileIDs.isEmpty {
+                await store.savePendingRemovedProfileIDs([])
+            }
+        } else if !pendingRemovedProfileIDs.isEmpty {
+            await store.savePendingRemovedProfileIDs([])
+        }
 
         // Load the active shared household's persisted sync baseline before
         // publishing `isLoaded` so the first save after launch diffs against it.
@@ -663,7 +685,7 @@ final class DataStore {
     func saveCurrentWorkspaceWhileSerialized(savesProfile: Bool = true, enqueuesCloudPush: Bool = true) async -> Bool {
         let householdID = activeHouseholdId
         if savesProfile { await store.saveProfile(profile) }
-        await store.saveCompletions(completions, mirrors: householdIndex.taskMirrors)
+        let completionsSaved = await store.saveCompletions(completions, mirrors: householdIndex.taskMirrors)
         guard let household = householdIndex.households.first(where: { $0.id == householdID }) else { return false }
 
         let tasksSaved = await store.saveTasks(tasks, for: householdID, mirror: household.taskMirror)
@@ -671,7 +693,7 @@ final class DataStore {
         await store.saveHouseholdIndex(householdIndex)
         updateWidgetData()
         if enqueuesCloudPush { enqueueCloudPush(for: householdID) }
-        return tasksSaved
+        return tasksSaved && completionsSaved
     }
 
     // MARK: - iCloud Documents Sync
@@ -837,7 +859,7 @@ final class DataStore {
                 throw error
             }
             let replacedMember = await replacePreviousMemberIfNeeded(previousProfileID: previousProfileID)
-            await loadSerializedWorkspace()
+            await loadSerializedWorkspace(appliesPendingProfileRemovals: false)
             guard replacedMember else {
                 throw BackupImportError.saveFailed
             }

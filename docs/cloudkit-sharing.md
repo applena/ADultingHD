@@ -244,9 +244,12 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   records. The cache mirrors the server, not this device's merge, so it can be
   saved as soon as it is fetched: a failed local save just merges again next
   time.
-- **Pulls don't write back, but send unsent edits first.** A pull enqueues any
-  changes that differ from the baseline and waits for queued pushes before
-  reading the zone. Tasks and shareable supplies still unsent locally (for
+- **Pulls don't write back, but send unsent edits first.** Once a household has
+  a confirmed baseline, a pull enqueues any changes that differ from it and
+  waits for queued pushes before reading the zone. On the first pull without a
+  baseline (for example after upgrading), content pushes are held until the pull
+  fetches and records the zone baseline, after which any held local edits are
+  uploaded. Tasks and shareable supplies still unsent locally (for
   example, after a failed push) keep their local copy in `CloudMerge`, are not
   marked as synced by `recordPull` (which records the fetched zone values so
   reverting back to an older value still uploads), and keep

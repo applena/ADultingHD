@@ -247,12 +247,23 @@ extension DataStore {
     }
 
     private func addCustomTaskWhileSerialized(_ task: HouseholdTask) async {
+        let previousSharedSupplies = Self.sharedSupplyNames(in: tasks)
         var normalizedTask = normalizePersonalAssignment(task.withDefaultSchedule())
         normalizedTask.createdBy = normalizedTask.createdBy ?? profile.id
         tasks.append(normalizedTask)
+        let newSharedSupplies = Self.sharedSupplyNames(in: tasks)
         syncReminder(for: normalizedTask)
         if !normalizedTask.isPersonal {
             await cloudSync.cancelSupplyDeletion(of: Set(normalizedTask.supplies), in: activeHouseholdId)
+        }
+        if activeHousehold.taskMirror == .privateOnly, newSharedSupplies != previousSharedSupplies {
+            await store.saveSupplyStock(
+                supplyStock,
+                for: activeHouseholdId,
+                mirror: activeHousehold.taskMirror,
+                sharedSupplies: newSharedSupplies,
+                forceMirrorUpdate: true
+            )
         }
         await persistActiveTasksWhileSerialized(pendingEditTaskID: normalizedTask.isPersonal ? nil : normalizedTask.id)
     }
@@ -288,11 +299,22 @@ extension DataStore {
     }
 
     private func deleteTaskWhileSerialized(_ task: HouseholdTask) async {
+        let previousSharedSupplies = Self.sharedSupplyNames(in: tasks)
         tasks.removeAll { $0.id == task.id }
+        let newSharedSupplies = Self.sharedSupplyNames(in: tasks)
         if !task.isPersonal {
             await queueCloudDeletion(of: [task.id], in: activeHouseholdId)
-            let orphanedSupplies = Set(task.supplies).subtracting(Self.sharedSupplyNames(in: tasks))
+            let orphanedSupplies = Set(task.supplies).subtracting(newSharedSupplies)
             await queueCloudSupplyDeletion(of: orphanedSupplies, in: activeHouseholdId)
+        }
+        if activeHousehold.taskMirror == .privateOnly, newSharedSupplies != previousSharedSupplies {
+            await store.saveSupplyStock(
+                supplyStock,
+                for: activeHouseholdId,
+                mirror: activeHousehold.taskMirror,
+                sharedSupplies: newSharedSupplies,
+                forceMirrorUpdate: true
+            )
         }
         notificationManager?.cancelTaskReminder(for: task)
         await persistActiveTasksWhileSerialized()
