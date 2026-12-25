@@ -498,14 +498,20 @@ final class CloudKitPushTests: XCTestCase {
     func testPushesArrivingDuringAReloadShareOnePullAndWaitForIt() async throws {
         let data = try await sharedStore()
         let fetches = owned.zoneFetches.count
-        let reload = Task { await data.load() }
+        // Stands in for a reload that is still running when the pushes land.
+        let (gate, release) = AsyncStream.makeStream(of: Void.self)
+        let reload = Task { await data.reloads.run(.local) { for await _ in gate {} } }
         while !data.reloads.isRunning { await Task.yield() }
 
-        async let first = data.handleRemoteCloudKitChange()
-        async let second = data.handleRemoteCloudKitChange()
-        let results = await [first, second]
+        let first = Task { await data.handleRemoteCloudKitChange() }
+        let second = Task { await data.handleRemoteCloudKitChange() }
+        // The main actor runs tasks in order, so both pushes are waiting now.
+        await Task {}.value
+        XCTAssertEqual(owned.zoneFetches.count, fetches)
+        release.finish()
         await reload.value
 
+        let results = await [first.value, second.value]
         XCTAssertEqual(results, [.newData, .newData])
         XCTAssertEqual(owned.zoneFetches.count, fetches + 1)
     }
