@@ -123,4 +123,42 @@ final class NotificationPlanTests: XCTestCase {
         newInstall.set(true, forKey: PrefKey.hasCompletedOnboarding)
         XCTAssertFalse(NotificationManager.initialTaskDueAlertsEnabled(defaults: newInstall))
     }
+
+    // MARK: - Delivery
+
+    func testForegroundNotificationsShowABannerListEntryAndSound() {
+        XCTAssertEqual(NotificationPresenter.presentationOptions, [.banner, .list, .sound])
+        XCTAssertTrue(NotificationPresenter.shared.responds(to: #selector(
+            UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:)
+        )))
+    }
+
+    @MainActor
+    func testRemoteChangeWaitsForThePull() async {
+        var finished = false
+        let result = await RemoteCloudKitChange.deliver(to: {
+            try? await Task.sleep(for: .milliseconds(20))
+            finished = true
+            return .newData
+        })
+        XCTAssertTrue(finished)
+        XCTAssertEqual(result, .newData)
+    }
+
+    @MainActor
+    func testRemoteChangeGivesUpOnAPullThatOutlastsTheBudget() async {
+        let (gate, release) = AsyncStream.makeStream(of: Void.self)
+        let result = await RemoteCloudKitChange.deliver(to: {
+            for await _ in gate {}
+            return .newData
+        }, timeout: .milliseconds(20))
+        release.finish()
+        XCTAssertEqual(result, .failed)
+    }
+
+    @MainActor
+    func testRemoteChangeWithoutAHandlerHasNoData() async {
+        let result = await RemoteCloudKitChange.deliver(to: nil)
+        XCTAssertEqual(result, .noData)
+    }
 }

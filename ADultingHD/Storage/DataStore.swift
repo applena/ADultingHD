@@ -188,6 +188,10 @@ final class DataStore {
     /// bursts of them into a single follow-up.
     @ObservationIgnored
     let reloads = ReloadCoalescer()
+    /// The push-driven pull that hasn't started yet, shared by pushes that
+    /// arrive while it waits.
+    @ObservationIgnored
+    var queuedRemoteChangePull: Task<RemoteCloudKitChangeResult, Never>?
 
     /// Today's start-of-day, tracked as `@Observable` state so `dueTasks`/
     /// `overdueTasks` re-evaluate when the calendar day rolls over while the
@@ -683,7 +687,8 @@ final class DataStore {
         return nil
     }
 
-    /// Start listening for remote iCloud and CloudKit changes. Safe to call once.
+    /// Start listening for remote iCloud changes. Safe to call once. CloudKit
+    /// pushes arrive through `handleRemoteCloudKitChange()`.
     func startSyncObserver() {
         guard syncObserverTokens.isEmpty else { return }
 
@@ -694,11 +699,6 @@ final class DataStore {
         observe(.dataDidSync, into: &syncObserverTokens) { [weak self] in
             await self?.load()
             logger.info("☁️ reloaded from iCloud sync")
-        }
-
-        observe(.cloudKitRemoteChange, into: &syncObserverTokens) { [weak self] in
-            await self?.pullFromCloudKit()
-            logger.info("☁️ pulled from CloudKit remote change")
         }
     }
 
