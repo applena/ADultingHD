@@ -324,7 +324,7 @@ extension DataStore {
             supplyStock: supplyStock,
             pendingDeletions: pendingDeletions,
             seenRecordIDs: syncState.seenRecordIDs
-        ), householdID: target.id)
+        ), householdID: target.id, currentProfileID: profile.id)
         completions = merge.completions
         tasks = merge.tasks
         if let mergedStock = merge.supplyStock {

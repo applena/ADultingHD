@@ -26,7 +26,12 @@ enum CloudMerge {
         var remotelyDeleted: Set<UUID>
     }
 
-    static func apply(_ payload: CloudKitPayload, to local: Local, householdID: UUID) -> Result {
+    static func apply(
+        _ payload: CloudKitPayload,
+        to local: Local,
+        householdID: UUID,
+        currentProfileID: UUID
+    ) -> Result {
         // Personal tasks and completions live only on the user's devices;
         // the zone never holds them. A task made personal elsewhere left the
         // zone, so it leaves here like any deleted task (this user's other
@@ -50,19 +55,36 @@ enum CloudMerge {
             fetched: payload.recordIDs,
             personal: localPersonalTaskIDs.union(local.completions.filter(\.isPersonal).map(\.id))
         )
-        // Merge completions: union by ID.
-        let localCompletionIDs = Set(local.completions.map(\.id))
-        let newCompletions = payload.completions.filter {
-            cloudTaskIDs.contains($0.taskId)
-                && !localCompletionIDs.contains($0.id)
-                && !local.pendingDeletions.contains($0.id)
+        // Evict remotely deleted records and any previously imported spoofed
+        // completions (created by another CloudKit user, which is immutable
+        // server metadata). Only check creator — not lastModifier — on cached
+        // entries so another participant cannot erase genuine local completions
+        // by touching their remote copy. Compute keptCompletions first so a
+        // remote record corrected to credit its true author can replace an
+        // evicted cached spoof in the same pull.
+        let keptCompletions = local.completions.filter { completion in
+            let matchesHousehold = completion.matchesHouseholdOrLegacy(householdID)
+            let deletedRemotely = remotelyDeleted.contains(completion.id) && matchesHousehold
+            let previouslyImportedSpoof = !completion.isPersonal
+                && matchesHousehold
+                && payload.otherUserCreatedCompletionIDs.contains(completion.id)
+                && completion.isBy(currentProfileID)
+            return !deletedRemotely && !previouslyImportedSpoof
+        }
+        // Merge completions: union by ID. Drop any incoming completion authored
+        // or modified by another CloudKit user that claims to belong to the
+        // current user (explicitly or via nil legacy profileId), since shared
+        // zones grant read/write to every participant.
+        let keptCompletionIDs = Set(keptCompletions.map(\.id))
+        let newCompletions = payload.completions.filter { completion in
+            cloudTaskIDs.contains(completion.taskId)
+                && !keptCompletionIDs.contains(completion.id)
+                && !local.pendingDeletions.contains(completion.id)
+                && !(payload.isOtherUserCompletion(completion.id) && completion.isBy(currentProfileID))
         }.map { completion in
             var scoped = completion
             scoped.householdId = householdID
             return scoped
-        }
-        let keptCompletions = local.completions.filter {
-            !(remotelyDeleted.contains($0.id) && $0.matchesHouseholdOrLegacy(householdID))
         }
         let completions = (keptCompletions + newCompletions).sorted { $0.completedAt > $1.completedAt }
         let tasks = mergeCloudTasks(
