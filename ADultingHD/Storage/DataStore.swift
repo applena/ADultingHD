@@ -489,6 +489,12 @@ final class DataStore {
         }
         if indexNeedsSave { await store.saveHouseholdIndex(finalIndex) }
 
+        // Load the active shared household's persisted sync baseline before
+        // publishing `isLoaded` so the first save after launch diffs against it.
+        if finalIndex.households.first(where: { $0.id == activeId })?.isCloudBacked == true {
+            _ = await cloudSync.syncState(for: activeId)
+        }
+
         // One synchronous publication boundary: SwiftUI never observes a
         // household index paired with another household's workspace.
         householdIndex = finalIndex
@@ -643,7 +649,7 @@ final class DataStore {
     /// Persist the active workspace while `HouseholdWorkspaceStore` owns the
     /// serialized mutation transaction, so the active id and published state
     /// cannot change between mutation and disk writes.
-    func saveCurrentWorkspaceWhileSerialized(savesProfile: Bool = true) async {
+    func saveCurrentWorkspaceWhileSerialized(savesProfile: Bool = true, enqueuesCloudPush: Bool = true) async {
         let householdID = activeHouseholdId
         if savesProfile { await store.saveProfile(profile) }
         await store.saveCompletions(completions, mirrors: householdIndex.taskMirrors)
@@ -653,7 +659,7 @@ final class DataStore {
         syncDeviceUser(profile, into: householdID)
         await store.saveHouseholdIndex(householdIndex)
         updateWidgetData()
-        enqueueCloudPush(for: householdID)
+        if enqueuesCloudPush { enqueueCloudPush(for: householdID) }
     }
 
     // MARK: - iCloud Documents Sync
@@ -841,7 +847,7 @@ final class DataStore {
             $0.pendingRestoreBaselineIDs.removeAll()
             $0.pendingRestoreBaselineSupplies.removeAll()
         }
-        cloudSync.forgetMirror(of: destination.id)
+        await cloudSync.forgetMirror(of: destination.id)
         enqueueCloudPush(for: destination.id)
     }
 

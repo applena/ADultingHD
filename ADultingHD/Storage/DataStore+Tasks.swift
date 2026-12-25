@@ -200,11 +200,14 @@ extension DataStore {
         }
     }
 
-    private func persistActiveTasksWhileSerialized() async {
+    private func persistActiveTasksWhileSerialized(pendingEditTaskID: UUID? = nil) async {
         let householdID = activeHouseholdId
         let snapshot = tasks
         guard let household = householdIndex.households.first(where: { $0.id == householdID }) else { return }
         await store.saveTasks(snapshot, for: householdID, mirror: household.taskMirror)
+        if let pendingEditTaskID, household.isCloudBacked {
+            await cloudSync.recordPendingTaskEdit(pendingEditTaskID, in: householdID)
+        }
         updateWidgetData()
         enqueueCloudPush(for: householdID)
     }
@@ -220,7 +223,7 @@ extension DataStore {
         if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
             tasks[idx].isActive.toggle()
             syncReminder(for: tasks[idx])
-            await persistActiveTasksWhileSerialized()
+            await persistActiveTasksWhileSerialized(pendingEditTaskID: tasks[idx].isPersonal ? nil : tasks[idx].id)
         }
     }
 
@@ -251,7 +254,7 @@ extension DataStore {
         if !normalizedTask.isPersonal {
             await cloudSync.cancelSupplyDeletion(of: Set(normalizedTask.supplies), in: activeHouseholdId)
         }
-        await persistActiveTasksWhileSerialized()
+        await persistActiveTasksWhileSerialized(pendingEditTaskID: normalizedTask.isPersonal ? nil : normalizedTask.id)
     }
 
     /// Custom tasks this user added, counted against the free-tier limit.
@@ -304,10 +307,11 @@ extension DataStore {
 
     private func updateTaskWhileSerialized(_ task: HouseholdTask) async {
         if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
-            let previousIsPersonal = tasks[idx].isPersonal
-            let previousSupplies = tasks[idx].supplies
+            let previousTask = tasks[idx]
+            let previousIsPersonal = previousTask.isPersonal
+            let previousSupplies = previousTask.supplies
             var updated = normalizePersonalAssignment(task)
-            if tasks[idx].recurrenceRule != updated.recurrenceRule {
+            if previousTask.recurrenceRule != updated.recurrenceRule {
                 // Editing the recurrence rule of a task that's never been
                 // completed gives it a fresh start instead of re-anchoring to
                 // a stale creation date — see `HouseholdTask.createdAt`. A
@@ -333,7 +337,7 @@ extension DataStore {
                 // pushed like any changed shared task.
                 await cloudSync.cancelDeletion(of: updated.id, in: activeHouseholdId)
                 await cloudSync.cancelSupplyDeletion(of: Set(updated.supplies), in: activeHouseholdId)
-                await persistActiveTasksWhileSerialized()
+                await persistActiveTasksWhileSerialized(pendingEditTaskID: updated.id)
             case (false, false):
                 let remainingSharedSupplies = Self.sharedSupplyNames(in: tasks)
                 let orphanedSupplies = Set(previousSupplies)
@@ -341,7 +345,8 @@ extension DataStore {
                     .subtracting(remainingSharedSupplies)
                 await queueCloudSupplyDeletion(of: orphanedSupplies, in: activeHouseholdId)
                 await cloudSync.cancelSupplyDeletion(of: Set(updated.supplies), in: activeHouseholdId)
-                await persistActiveTasksWhileSerialized()
+                let sharedChanged = CloudMirror.fingerprint(of: previousTask) != CloudMirror.fingerprint(of: updated)
+                await persistActiveTasksWhileSerialized(pendingEditTaskID: sharedChanged ? updated.id : nil)
             case (true, true):
                 await persistActiveTasksWhileSerialized()
             }
@@ -508,6 +513,9 @@ extension DataStore {
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
             supplyStock[supply] = stock
             await store.saveSupplyStock(supplyStock, for: activeHouseholdId)
+            if activeHousehold.isCloudBacked, Self.sharedSupplyNames(in: tasks).contains(supply) {
+                await cloudSync.recordPendingSupplyEdit(supply, in: activeHouseholdId)
+            }
             enqueueCloudPush(for: activeHouseholdId)
         }
     }

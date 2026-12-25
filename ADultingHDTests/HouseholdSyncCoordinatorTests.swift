@@ -1,9 +1,12 @@
+import CloudKit
 import XCTest
 @testable import ADultingHD
 
-/// The push queue on its own, without a `DataStore`.
+/// The push queue on its own, plus end-to-end persistence/retry checks with `DataStore`.
 @MainActor
 final class HouseholdSyncCoordinatorTests: XCTestCase {
+    private var root: URL!
+    private var store: TaskStore!
     private var database: FakeRecordDatabase!
     private var coordinator: HouseholdSyncCoordinator!
     private var household: Household!
@@ -11,23 +14,25 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let cleanupRoot = root!
+        addTeardownBlock { try? FileManager.default.removeItem(at: cleanupRoot) }
+        store = TaskStore(directory: root)
         database = FakeRecordDatabase()
         coordinator = HouseholdSyncCoordinator(
             ckSync: CloudKitSync(owned: database, joined: FakeRecordDatabase()),
-            store: TaskStore(directory: root)
+            store: store
         )
         coordinator.onPushFinished = { [weak self] failed in self?.results.append(failed) }
         household = Household.newLocal(name: "Shared", members: [])
         household.shareRecordName = "cloudkit.share"
     }
 
-    private func task(_ name: String) -> HouseholdTask {
+    private func task(_ name: String, supplies: [String] = []) -> HouseholdTask {
         HouseholdTask(
             id: UUID(), name: name, description: "", room: "Kitchen",
             frequency: .daily, estimatedMinutes: 10, difficulty: .easy,
-            supplies: [], isActive: true
+            supplies: supplies, isActive: true
         )
     }
 
@@ -41,8 +46,43 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         )
     }
 
+    private func seedEmptyBaseline(profile: UserProfile) async {
+        await coordinator.recordShareSnapshot(
+            of: household.id, tasks: [], completionIDs: [], profile: profile, supplyStock: [:]
+        )
+    }
+
+    private func makeSharedDataStore(
+        directory: URL,
+        owned: FakeRecordDatabase,
+        offline: Bool = false
+    ) async throws -> DataStore {
+        let files = TaskStore(directory: directory)
+        let defaults = TestFixtures.defaults
+        let sharingWasEnabled = defaults.bool(forKey: PrefKey.householdSharingEnabled)
+        defaults.set(true, forKey: PrefKey.householdSharingEnabled)
+        addTeardownBlock { defaults.set(sharingWasEnabled, forKey: PrefKey.householdSharingEnabled) }
+
+        if await files.loadHouseholdIndex() == nil {
+            let setup = DataStore.isolated(store: files)
+            await setup.load()
+            let loadedIndex = await files.loadHouseholdIndex()
+            var index = try XCTUnwrap(loadedIndex)
+            index.households[0].shareRecordName = "cloudkit.share"
+            await files.saveHouseholdIndex(index)
+        }
+
+        let ckSync = offline
+            ? CloudKitSync.makeOfflineFixture()
+            : CloudKitSync(owned: owned, joined: FakeRecordDatabase())
+        let data = DataStore.isolated(store: files, ckSync: ckSync)
+        await data.load()
+        return data
+    }
+
     func testOnlyWhatChangedSinceTheLastPushIsSent() async {
         let profile = UserProfile()
+        await seedEmptyBaseline(profile: profile)
         let dishes = task("Dishes")
         coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
         await coordinator.waitForPushes()
@@ -63,6 +103,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
 
     func testAFailedPushIsReportedAndRetriedOnTheNextSave() async {
         let profile = UserProfile()
+        await seedEmptyBaseline(profile: profile)
         var completion = TestFixtures.completion()
         completion.householdId = household.id
         database.rejectedRecordNames = [completion.id.uuidString]
@@ -97,6 +138,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
     /// deletion is dropped and the task is sent again in full.
     func testACancelledDeletionIsNotSentAndTheTaskIsResent() async {
         let profile = UserProfile()
+        await seedEmptyBaseline(profile: profile)
         let journal = task("Journal")
         coordinator.enqueue(snapshot(tasks: [journal], profile: profile))
         await coordinator.waitForPushes()
@@ -115,11 +157,11 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         let profile = UserProfile()
         let pulled = task("Dishes")
         let gone = task("Laundry")
-        coordinator.recordShareSnapshot(
+        await coordinator.recordShareSnapshot(
             of: household.id, tasks: [gone], completionIDs: [], profile: profile,
             supplyStock: ["Soap": .low]
         )
-        coordinator.recordPull(
+        await coordinator.recordPull(
             into: household.id, remotelyDeleted: [gone.id], tasks: [pulled], completionIDs: [],
             supplyStock: ["Soap": .out]
         )
@@ -128,10 +170,698 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         await coordinator.waitForPushes()
         XCTAssertTrue(database.requests.isEmpty, "Nothing differs from what the zone holds")
 
-        coordinator.forgetMirror(of: household.id)
-        coordinator.enqueue(snapshot(tasks: [pulled], profile: profile))
-        await coordinator.waitForPushes()
+        await coordinator.forgetMirror(of: household.id)
+        let forgottenState = await store.loadCloudSyncState(for: household.id)
+        XCTAssertNil(forgottenState.baseline)
+        XCTAssertTrue(forgottenState.pendingFullPush)
+
+        // A fresh coordinator loading that disk state must still send the full push.
+        let relaunched = HouseholdSyncCoordinator(
+            ckSync: CloudKitSync(owned: database, joined: FakeRecordDatabase()),
+            store: store
+        )
+        _ = await relaunched.syncState(for: household.id)
+        relaunched.enqueue(snapshot(tasks: [pulled], profile: profile))
+        await relaunched.waitForPushes()
         XCTAssertFalse(database.requests.isEmpty, "A forgotten mirror sends everything again")
+        let afterPush = await store.loadCloudSyncState(for: household.id)
+        XCTAssertNotNil(afterPush.baseline)
+        XCTAssertFalse(afterPush.pendingFullPush)
+    }
+
+    func testNoBaselineHoldsContentPushesUntilFirstPullRecordsOne() async {
+        let profile = UserProfile()
+        let dishes = task("Dishes", supplies: ["Soap"])
+        var completion = TestFixtures.completion(taskId: dishes.id)
+        completion.householdId = household.id
+        let gone = UUID()
+        await coordinator.queueDeletion(of: [gone], in: household.id)
+
+        coordinator.enqueue(snapshot(
+            tasks: [dishes], completions: [completion], profile: profile, supplyStock: ["Soap": .low]
+        ))
+        await coordinator.waitForPushes()
+
+        XCTAssertEqual(database.requests, [.init(saved: [], deleted: [gone.uuidString])])
+        XCTAssertTrue(database.savedRecords.isEmpty)
+
+        await coordinator.recordPull(
+            into: household.id, remotelyDeleted: [], tasks: [dishes], completionIDs: [completion.id],
+            supplyStock: ["Soap": .low]
+        )
+        database.reset()
+        var renamed = dishes
+        renamed.name = "Wash dishes"
+        coordinator.enqueue(snapshot(
+            tasks: [renamed], completions: [completion], profile: profile, supplyStock: ["Soap": .low]
+        ))
+        await coordinator.waitForPushes()
+
+        let savedTasks = database.savedRecords.filter { $0.recordType == RecordType.task }
+        XCTAssertEqual(savedTasks.map(\.recordID.recordName), [dishes.id.uuidString])
+        XCTAssertTrue(database.savedRecords.filter { $0.recordType == RecordType.completion }.isEmpty)
+        XCTAssertTrue(database.savedRecords.filter { $0.recordType == RecordType.supplyStock }.isEmpty)
+    }
+
+    func testChangingOnlyLocalOnlyFieldsDoesNotSendTask() async {
+        let profile = UserProfile()
+        let dishes = task("Dishes")
+        await coordinator.recordShareSnapshot(
+            of: household.id, tasks: [dishes], completionIDs: [], profile: profile, supplyStock: [:]
+        )
+
+        var localOnlyEdit = dishes
+        localOnlyEdit.createdAt = TestFixtures.date(2020, 1, 1)
+        localOnlyEdit.scheduledOverrideDate = TestFixtures.date(2026, 12, 31)
+        localOnlyEdit.templateID = "catalog:Dishes"
+        localOnlyEdit.createdBy = UUID()
+
+        coordinator.enqueue(snapshot(tasks: [localOnlyEdit], profile: profile))
+        await coordinator.waitForPushes()
+
+        XCTAssertTrue(database.requests.isEmpty)
+    }
+
+    func testSucceededPushForAnotherTaskDoesNotClearUnsentChangesWarning() async {
+        let profile = UserProfile()
+        await seedEmptyBaseline(profile: profile)
+        let first = task("Dishes")
+        let second = task("Laundry")
+        database.rejectedRecordNames = [first.id.uuidString]
+
+        coordinator.enqueue(snapshot(tasks: [first], profile: profile))
+        coordinator.enqueue(snapshot(tasks: [first, second], profile: profile))
+        await coordinator.waitForPushes()
+        XCTAssertEqual(results, [true, true])
+
+        database.rejectedRecordNames = []
+        coordinator.enqueue(snapshot(tasks: [first, second], profile: profile))
+        await coordinator.waitForPushes()
+        XCTAssertEqual(results, [true, true, false])
+    }
+
+    func testLegacyCloudStateWithoutBaselineLoadsPendingDeletionsAndSeenIDs() async throws {
+        let seenID = UUID()
+        let pendingDeleteID = UUID()
+        let folder = root.appendingPathComponent("households/\(household.id.uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let legacyJSON = Data(
+            #"{"seenRecordIDs":["\#(seenID.uuidString)"],"pendingDeletions":["\#(pendingDeleteID.uuidString)"]}"#.utf8
+        )
+        try legacyJSON.write(to: folder.appendingPathComponent("cloud_state.json"))
+
+        let loaded = await coordinator.syncState(for: household.id)
+        XCTAssertEqual(loaded.seenRecordIDs, [seenID])
+        XCTAssertEqual(loaded.pendingDeletions, [pendingDeleteID])
+        XCTAssertNil(loaded.baseline)
+        XCTAssertFalse(loaded.pendingFullPush)
+
+        coordinator.enqueue(snapshot(tasks: [task("Dishes")], profile: UserProfile()))
+        await coordinator.waitForPushes()
+        XCTAssertEqual(database.requests, [.init(saved: [], deleted: [pendingDeleteID.uuidString])])
+    }
+
+    func testFailedTaskAndSupplyEditSurvivePullAndAreRetriedByIt() async throws {
+        let owned = FakeRecordDatabase()
+        owned.persistSavesToStored = true
+        let data = try await makeSharedDataStore(directory: root, owned: owned)
+        await data.pullFromCloudKit()
+
+        var dishes = task("Dishes", supplies: ["Soap"])
+        await data.addCustomTask(dishes)
+        await data.setSupplyStock("Soap", stock: .inStock)
+        await data.waitForCloudPushes()
+        let zone = CKRecordZone.ID(zoneName: data.activeHousehold.zoneName)
+        let soapRecordName = SupplyStockRecord.recordID(for: "Soap", zoneID: zone).recordName
+
+        owned.reset()
+        owned.rejectedRecordNames = [dishes.id.uuidString, soapRecordName]
+        dishes.name = "Wash dishes"
+        await data.updateTask(dishes)
+        await data.setSupplyStock("Soap", stock: .out)
+        await data.waitForCloudPushes()
+        XCTAssertEqual(data.cloudSyncProblem, .unsentChanges)
+        XCTAssertEqual(data.tasks.first?.name, "Wash dishes")
+        XCTAssertEqual(data.supplyStock["Soap"], .out)
+
+        owned.rejectedRecordNames = []
+        owned.reset()
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        XCTAssertEqual(data.tasks.first?.name, "Wash dishes")
+        XCTAssertEqual(data.supplyStock["Soap"], .out)
+        XCTAssertNil(data.cloudSyncProblem)
+        XCTAssertTrue(owned.savedRecords.contains { $0.recordID.recordName == dishes.id.uuidString })
+        XCTAssertTrue(owned.savedRecords.contains { $0.recordID.recordName == soapRecordName })
+    }
+
+    func testPartialRetryFailureDuringPullKeepsUnsentLocalEditsAndWarning() async throws {
+        let owned = FakeRecordDatabase()
+        owned.persistSavesToStored = true
+        let data = try await makeSharedDataStore(directory: root, owned: owned)
+        await data.pullFromCloudKit()
+
+        var dishes = task("Dishes", supplies: ["Soap"])
+        await data.addCustomTask(dishes)
+        await data.setSupplyStock("Soap", stock: .inStock)
+        await data.waitForCloudPushes()
+        let zone = CKRecordZone.ID(zoneName: data.activeHousehold.zoneName)
+        let soapRecordName = SupplyStockRecord.recordID(for: "Soap", zoneID: zone).recordName
+
+        // Fail both edits first.
+        owned.rejectedRecordNames = [dishes.id.uuidString, soapRecordName]
+        dishes.name = "Wash dishes"
+        await data.updateTask(dishes)
+        await data.setSupplyStock("Soap", stock: .out)
+        await data.waitForCloudPushes()
+        XCTAssertEqual(data.cloudSyncProblem, .unsentChanges)
+
+        // Retry succeeds for task, still fails for Soap.
+        owned.rejectedRecordNames = [soapRecordName]
+        owned.reset()
+        let pulledAfterSupplyFail = await data.pullFromCloudKit()
+        XCTAssertTrue(pulledAfterSupplyFail)
+        XCTAssertEqual(data.tasks.first?.name, "Wash dishes")
+        XCTAssertEqual(data.supplyStock["Soap"], .out)
+        XCTAssertEqual(data.cloudSyncProblem, .unsentChanges)
+        let stateAfterSupplyFail = await data.cloudSync.syncState(for: data.activeHouseholdId)
+        XCTAssertEqual(stateAfterSupplyFail.baseline?.supplyStock["Soap"], .inStock)
+
+        // Now fail a new task edit while Soap succeeds.
+        owned.rejectedRecordNames = [dishes.id.uuidString]
+        dishes.name = "Scrub dishes"
+        await data.updateTask(dishes)
+        await data.waitForCloudPushes()
+        let pulledAfterTaskFail = await data.pullFromCloudKit()
+        XCTAssertTrue(pulledAfterTaskFail)
+        XCTAssertEqual(data.tasks.first?.name, "Scrub dishes")
+        XCTAssertEqual(data.supplyStock["Soap"], .out)
+        XCTAssertEqual(data.cloudSyncProblem, .unsentChanges)
+        let stateAfterTaskFail = await data.cloudSync.syncState(for: data.activeHouseholdId)
+        XCTAssertEqual(stateAfterTaskFail.baseline?.supplyStock["Soap"], .out)
+        XCTAssertNotEqual(stateAfterTaskFail.baseline?.tasks[dishes.id.uuidString], CloudMirror.fingerprint(of: dishes))
+    }
+
+    func testEditMadeWhileCloudKitUnavailableIsSentAfterRelaunch() async throws {
+        let owned = FakeRecordDatabase()
+        owned.persistSavesToStored = true
+        let initial = try await makeSharedDataStore(directory: root, owned: owned)
+        await initial.pullFromCloudKit()
+
+        var dishes = task("Dishes", supplies: ["Soap"])
+        await initial.addCustomTask(dishes)
+        await initial.setSupplyStock("Soap", stock: .inStock)
+        await initial.waitForCloudPushes()
+
+        let offline = try await makeSharedDataStore(directory: root, owned: owned, offline: true)
+        dishes.name = "Wash dishes"
+        await offline.updateTask(dishes)
+        await offline.setSupplyStock("Soap", stock: .low)
+        await offline.waitForCloudPushes()
+
+        owned.reset()
+        let relaunched = try await makeSharedDataStore(directory: root, owned: owned)
+        let pulledAfterRelaunch = await relaunched.pullFromCloudKit()
+        XCTAssertTrue(pulledAfterRelaunch)
+
+        let zone = CKRecordZone.ID(zoneName: relaunched.activeHousehold.zoneName)
+        let soapRecordName = SupplyStockRecord.recordID(for: "Soap", zoneID: zone).recordName
+        XCTAssertEqual(relaunched.tasks.first?.name, "Wash dishes")
+        XCTAssertEqual(relaunched.supplyStock["Soap"], .low)
+        XCTAssertNil(relaunched.cloudSyncProblem)
+        XCTAssertEqual(
+            owned.savedRecords.first { $0.recordID.recordName == dishes.id.uuidString }?["name"] as? String,
+            "Wash dishes"
+        )
+        XCTAssertTrue(owned.savedRecords.contains { $0.recordID.recordName == soapRecordName })
+    }
+
+    func testRelaunchCompletingOneChoreBeforeFirstPullSendsNoUnrelatedRecords() async throws {
+        let owned = FakeRecordDatabase()
+        owned.persistSavesToStored = true
+        let initial = try await makeSharedDataStore(directory: root, owned: owned)
+        await initial.pullFromCloudKit()
+
+        let dishes = task("Dishes", supplies: ["Soap"])
+        let laundry = task("Laundry")
+        await initial.addCustomTask(dishes)
+        await initial.addCustomTask(laundry)
+        await initial.setSupplyStock("Soap", stock: .inStock)
+        await initial.completeTask(dishes)
+        await initial.waitForCloudPushes()
+        let priorCompletionID = try XCTUnwrap(initial.completions.first?.id.uuidString)
+
+        owned.reset()
+        let relaunched = try await makeSharedDataStore(directory: root, owned: owned)
+        await relaunched.completeTask(laundry)
+        await relaunched.waitForCloudPushes()
+
+        let savedTasks = owned.savedRecords.filter { $0.recordType == RecordType.task }.map(\.recordID.recordName)
+        let savedCompletions = owned.savedRecords.filter { $0.recordType == RecordType.completion }.map(\.recordID.recordName)
+        let savedStock = owned.savedRecords.filter { $0.recordType == RecordType.supplyStock }
+        XCTAssertEqual(savedTasks, [laundry.id.uuidString])
+        XCTAssertEqual(savedCompletions.count, 1)
+        XCTAssertNotEqual(savedCompletions.first, priorCompletionID)
+        XCTAssertTrue(savedStock.isEmpty)
+    }
+
+    func testEditWhileBaselineIsMissingSurvivesFirstPull() async throws {
+        let owned = FakeRecordDatabase()
+        owned.persistSavesToStored = true
+        let initial = try await makeSharedDataStore(directory: root, owned: owned)
+        await initial.pullFromCloudKit()
+
+        var dishes = task("Dishes", supplies: ["Soap"])
+        var laundry = task("Laundry")
+        await initial.addCustomTask(dishes)
+        await initial.addCustomTask(laundry)
+        await initial.setSupplyStock("Soap", stock: .inStock)
+        await initial.waitForCloudPushes()
+
+        // Simulate upgrade: strip the persisted baseline so the next launch starts without one.
+        let householdID = initial.activeHouseholdId
+        let zone = CKRecordZone.ID(zoneName: initial.activeHousehold.zoneName)
+        await initial.cloudSync.updateSyncState(for: householdID) { $0.baseline = nil }
+        laundry.name = "Fold laundry"
+        owned.stored[RecordType.task] = [
+            dishes.toCKRecord(zoneID: zone),
+            laundry.toCKRecord(zoneID: zone),
+        ]
+        owned.stored[RecordType.supplyStock] = [
+            SupplyStockRecord.record(supply: "Soap", stock: .inStock, zoneID: zone),
+        ]
+
+        // Offline edits on the new build while baseline is still nil.
+        let offline = try await makeSharedDataStore(directory: root, owned: owned, offline: true)
+        dishes.name = "Wash dishes"
+        await offline.updateTask(dishes)
+        await offline.setSupplyStock("Soap", stock: .out)
+        await offline.waitForCloudPushes()
+
+        // First pull on relaunch must keep the explicit local edits while taking housemate's edit.
+        owned.reset()
+        let relaunched = try await makeSharedDataStore(directory: root, owned: owned)
+        let pulled = await relaunched.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        await relaunched.waitForCloudPushes()
+
+        XCTAssertEqual(relaunched.tasks.first { $0.id == dishes.id }?.name, "Wash dishes")
+        XCTAssertEqual(relaunched.tasks.first { $0.id == laundry.id }?.name, "Fold laundry")
+        XCTAssertEqual(relaunched.supplyStock["Soap"], .out)
+        let savedTaskNames = Dictionary(
+            uniqueKeysWithValues: owned.savedRecords
+                .filter { $0.recordType == RecordType.task }
+                .compactMap { r in (r["name"] as? String).map { (r.recordID.recordName, $0) } }
+        )
+        XCTAssertEqual(savedTaskNames[dishes.id.uuidString], "Wash dishes")
+        XCTAssertNil(savedTaskNames[laundry.id.uuidString])
+        let soapRecordName = SupplyStockRecord.recordID(for: "Soap", zoneID: zone).recordName
+        XCTAssertTrue(owned.savedRecords.contains { $0.recordID.recordName == soapRecordName })
+        let state = await relaunched.cloudSync.syncState(for: householdID)
+        XCTAssertTrue(state.pendingEditTaskIDs.isEmpty)
+        XCTAssertTrue(state.pendingEditSupplyNames.isEmpty)
+    }
+
+    func testFailedOlderPushDoesNotRollBackNewerSameValueMirrorEntry() async throws {
+        let scripted = ScriptedRecordDatabase()
+        let localCoordinator = HouseholdSyncCoordinator(
+            ckSync: CloudKitSync(owned: scripted, joined: FakeRecordDatabase()),
+            store: store
+        )
+        let profile = UserProfile()
+        var dishes = task("A")
+        await localCoordinator.recordShareSnapshot(
+            of: household.id, tasks: [dishes], completionIDs: [], profile: profile, supplyStock: [:]
+        )
+
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let started = expectation(description: "first B push started")
+        await scripted.setHandler { records, _ in
+            if records.first?["name"] as? String == "B", await scripted.takeFirstB() {
+                started.fulfill()
+                for await _ in gate.stream {}
+                return .failSaves
+            }
+            return .succeed
+        }
+
+        // Queue B (will pause in flight and fail), then C, then B again.
+        dishes.name = "B"
+        localCoordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        await fulfillment(of: [started], timeout: 5)
+
+        dishes.name = "C"
+        localCoordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        dishes.name = "B"
+        localCoordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        gate.continuation.finish()
+        await localCoordinator.waitForPushes()
+
+        // Editing back to A must NOT be skipped.
+        await scripted.resetSaved()
+        dishes.name = "A"
+        localCoordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        await localCoordinator.waitForPushes()
+
+        let savedNames = await scripted.savedTaskNames
+        XCTAssertEqual(savedNames, ["A"])
+    }
+
+    func testAuthoritativePullPrunesDeletedSupplyFromBaselineAndMirror() async {
+        let profile = UserProfile()
+        let dishes = task("Dishes", supplies: ["Soap"])
+        await coordinator.recordShareSnapshot(
+            of: household.id, tasks: [dishes], completionIDs: [], profile: profile,
+            supplyStock: ["Soap": .low, "Sponges": .inStock]
+        )
+
+        await coordinator.recordPull(
+            into: household.id,
+            remotelyDeleted: [],
+            tasks: [dishes],
+            completionIDs: [],
+            supplyStock: ["Sponges": .inStock],
+            authoritativeStock: true
+        )
+        let state = await coordinator.syncState(for: household.id)
+        XCTAssertNil(state.baseline?.supplyStock["Soap"])
+        XCTAssertEqual(state.baseline?.supplyStock["Sponges"], .inStock)
+
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile, supplyStock: ["Soap": .low, "Sponges": .inStock]))
+        await coordinator.waitForPushes()
+        let savedSupplies = database.savedRecords.compactMap(SupplyStockRecord.decode)
+        XCTAssertEqual(savedSupplies.map(\.supply), ["Soap"])
+        XCTAssertEqual(savedSupplies.map(\.stock), [.low])
+    }
+
+    func testAuthoritativePullKeepsStillSharedSupplyBaselineToAvoidRecreatingDeletedRecord() async {
+        let profile = UserProfile()
+        let dishes = task("Dishes", supplies: ["Soap"])
+        await coordinator.recordShareSnapshot(
+            of: household.id, tasks: [dishes], completionIDs: [], profile: profile,
+            supplyStock: ["Soap": .low]
+        )
+
+        await coordinator.recordPull(
+            into: household.id,
+            remotelyDeleted: [],
+            tasks: [dishes],
+            completionIDs: [],
+            supplyStock: [:],
+            authoritativeStock: true,
+            sharedSupplies: ["Soap"]
+        )
+        let state = await coordinator.syncState(for: household.id)
+        XCTAssertEqual(state.baseline?.supplyStock["Soap"], .low)
+
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile, supplyStock: ["Soap": .low]))
+        await coordinator.waitForPushes()
+        XCTAssertTrue(database.requests.isEmpty)
+    }
+
+    func testPullWithNewerFetchedCompletionDoesNotReuploadTaskRecord() async throws {
+        let owned = FakeRecordDatabase()
+        owned.persistSavesToStored = true
+        let data = try await makeSharedDataStore(directory: root, owned: owned)
+        await data.pullFromCloudKit()
+
+        var dishes = task("Dishes")
+        dishes.lastCompleted = TestFixtures.date(2026, 1, 1)
+        await data.addCustomTask(dishes)
+        await data.waitForCloudPushes()
+
+        let zone = CKRecordZone.ID(zoneName: data.activeHousehold.zoneName)
+        let housemateDone = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: TestFixtures.date(2026, 1, 2),
+            profileId: UUID(), householdId: data.activeHouseholdId
+        )
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
+        owned.stored[RecordType.completion] = [housemateDone.toCKRecord(zoneID: zone)]
+        owned.reset()
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        await data.waitForCloudPushes()
+
+        XCTAssertEqual(data.tasks.first?.lastCompleted, housemateDone.completedAt)
+        XCTAssertTrue(owned.savedRecords.filter { $0.recordType == RecordType.task }.isEmpty)
+    }
+
+    func testSuccessfulContentPushDoesNotClearWarningWhileDeletionIsPending() async {
+        let scripted = ScriptedRecordDatabase()
+        let localCoordinator = HouseholdSyncCoordinator(
+            ckSync: CloudKitSync(owned: scripted, joined: FakeRecordDatabase()),
+            store: store
+        )
+        var pushResults: [Bool] = []
+        localCoordinator.onPushFinished = { pushResults.append($0) }
+        let profile = UserProfile()
+        await localCoordinator.recordShareSnapshot(
+            of: household.id, tasks: [], completionIDs: [], profile: profile, supplyStock: [:]
+        )
+
+        let gone = UUID()
+        await localCoordinator.queueDeletion(of: [gone], in: household.id)
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let deleteStarted = expectation(description: "deletion push started")
+        await scripted.setHandler { _, deletions in
+            if !deletions.isEmpty, await scripted.takeFirstDeleteFailure() {
+                deleteStarted.fulfill()
+                for await _ in gate.stream {}
+                return .failDeletes
+            }
+            return .succeed
+        }
+
+        // First push starts deleting `gone`; second push only saves `dishes` and succeeds.
+        localCoordinator.enqueue(snapshot(profile: profile))
+        await fulfillment(of: [deleteStarted], timeout: 5)
+        localCoordinator.enqueue(snapshot(tasks: [task("Dishes")], profile: profile))
+        gate.continuation.finish()
+        await localCoordinator.waitForPushes()
+
+        XCTAssertEqual(pushResults, [true, true])
+
+        localCoordinator.enqueue(snapshot(tasks: [task("Dishes")], profile: profile))
+        await localCoordinator.waitForPushes()
+        XCTAssertEqual(pushResults.last, false)
+    }
+
+    func testDeletingOnlyFailedTaskAfterRestoreClearsPendingFullPush() async {
+        let profile = UserProfile()
+        let dishes = task("Dishes")
+        await coordinator.recordShareSnapshot(
+            of: household.id, tasks: [dishes], completionIDs: [], profile: profile, supplyStock: [:]
+        )
+        await coordinator.forgetMirror(of: household.id)
+
+        // Profile succeeds while the only task fails.
+        database.rejectedRecordNames = [dishes.id.uuidString]
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        await coordinator.waitForPushes()
+        let midState = await coordinator.syncState(for: household.id)
+        XCTAssertNotNil(midState.baseline?.profileFingerprint)
+        XCTAssertTrue(midState.pendingFullPush)
+
+        // User deletes the failed task; deletion-only push succeeds and clears pendingFullPush.
+        database.rejectedRecordNames = []
+        await coordinator.queueDeletion(of: [dishes.id], in: household.id)
+        coordinator.enqueue(snapshot(tasks: [], profile: profile))
+        await coordinator.waitForPushes()
+
+        let finalState = await coordinator.syncState(for: household.id)
+        XCTAssertFalse(finalState.pendingFullPush)
+        let unsent = await coordinator.unsentChanges(for: household.id, tasks: [], supplyStock: [:])
+        let hasWork = await coordinator.hasUnsentSyncWork(for: household.id, unsent: unsent)
+        XCTAssertFalse(hasWork)
+    }
+
+    func testPullSeedsTaskBaselineFromFetchedRecordNotMergedLocalCompletion() async throws {
+        let owned = FakeRecordDatabase()
+        owned.persistSavesToStored = true
+        let data = try await makeSharedDataStore(directory: root, owned: owned)
+        await data.pullFromCloudKit()
+
+        var dishes = task("Dishes")
+        let oldDate = TestFixtures.date(2026, 1, 1)
+        dishes.lastCompleted = oldDate
+        await data.addCustomTask(dishes)
+        await data.waitForCloudPushes()
+
+        let householdID = data.activeHouseholdId
+        let zone = CKRecordZone.ID(zoneName: data.activeHousehold.zoneName)
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
+
+        // Simulate an offline completion recorded before the baseline exists.
+        await data.cloudSync.updateSyncState(for: householdID) { $0.baseline = nil }
+        await data.completeTask(dishes)
+        let completion = try XCTUnwrap(data.completions.first { $0.taskId == dishes.id })
+        owned.reset()
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        await data.waitForCloudPushes()
+
+        let savedTask = owned.savedRecords.first { $0.recordID.recordName == dishes.id.uuidString }
+        XCTAssertNotNil(savedTask, "Task timestamp must still be pushed when zone holds an older lastCompleted")
+        XCTAssertEqual(
+            (savedTask?["lastCompleted"] as? Date)?.timeIntervalSince1970 ?? 0,
+            completion.completedAt.timeIntervalSince1970,
+            accuracy: 1.0
+        )
+        XCTAssertTrue(owned.savedRecords.contains { $0.recordID.recordName == completion.id.uuidString })
+    }
+
+    func testRevertingFailedEditToConfirmedValueClearsUnsentChangesWarning() async {
+        let profile = UserProfile()
+        let dishes = task("Dishes")
+        await coordinator.recordShareSnapshot(
+            of: household.id, tasks: [dishes], completionIDs: [], profile: profile, supplyStock: [:]
+        )
+
+        var renamed = dishes
+        renamed.name = "Wash dishes"
+        database.rejectedRecordNames = [dishes.id.uuidString]
+        coordinator.enqueue(snapshot(tasks: [renamed], profile: profile))
+        await coordinator.waitForPushes()
+        XCTAssertEqual(results, [true])
+
+        database.reset()
+        database.rejectedRecordNames = []
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        await coordinator.waitForPushes()
+        XCTAssertTrue(database.requests.isEmpty)
+        XCTAssertEqual(results, [true, false])
+    }
+
+    func testFailedEditOverPulledValueStillUploadsWhenRevertedToOldBaseline() async {
+        let profile = UserProfile()
+        let taskA = task("A", supplies: ["Soap"])
+        await coordinator.recordShareSnapshot(
+            of: household.id, tasks: [taskA], completionIDs: [], profile: profile,
+            supplyStock: ["Soap": .inStock]
+        )
+
+        // Local edit to C / .out fails.
+        let soapRecordName = SupplyStockRecord.recordID(
+            for: "Soap", zoneID: CKRecordZone.ID(zoneName: household.zoneName)
+        ).recordName
+        var taskC = taskA
+        taskC.name = "C"
+        database.rejectedRecordNames = [taskA.id.uuidString, soapRecordName]
+        coordinator.enqueue(snapshot(tasks: [taskC], profile: profile, supplyStock: ["Soap": .out]))
+        await coordinator.waitForPushes()
+
+        // Pull fetches housemate's B / .low while local C / .out is still unsent.
+        var taskB = taskA
+        taskB.name = "B"
+        let unsent = await coordinator.unsentChanges(
+            for: household.id, tasks: [taskC], supplyStock: ["Soap": .out]
+        )
+        await coordinator.recordPull(
+            into: household.id, remotelyDeleted: [], tasks: [taskB], completionIDs: [],
+            supplyStock: ["Soap": .low], unsent: unsent
+        )
+
+        // User reverts C -> A and .out -> .inStock: must upload against B / .low.
+        database.rejectedRecordNames = []
+        database.reset()
+        coordinator.enqueue(snapshot(tasks: [taskA], profile: profile, supplyStock: ["Soap": .inStock]))
+        await coordinator.waitForPushes()
+
+        XCTAssertEqual(
+            database.savedRecords.first { $0.recordType == RecordType.task }?["name"] as? String,
+            "A"
+        )
+        XCTAssertEqual(
+            database.savedRecords.compactMap(SupplyStockRecord.decode).first?.stock,
+            .inStock
+        )
+    }
+
+    func testPartialRestoreWithBaselineOnlyProtectsUnconfirmedRecords() async {
+        let profile = UserProfile()
+        let confirmed = task("Confirmed", supplies: ["Soap"])
+        let soapRecordName = SupplyStockRecord.recordID(
+            for: "Soap", zoneID: CKRecordZone.ID(zoneName: household.zoneName)
+        ).recordName
+        await coordinator.forgetMirror(of: household.id)
+
+        // Task and profile succeed while supply stock fails, leaving pendingFullPush true.
+        database.rejectedRecordNames = [soapRecordName]
+        coordinator.enqueue(snapshot(tasks: [confirmed], profile: profile, supplyStock: ["Soap": .out]))
+        await coordinator.waitForPushes()
+
+        let state = await coordinator.syncState(for: household.id)
+        XCTAssertNotNil(state.baseline)
+        XCTAssertTrue(state.pendingFullPush)
+
+        let unsent = await coordinator.unsentChanges(
+            for: household.id, tasks: [confirmed], supplyStock: ["Soap": .out]
+        )
+        XCTAssertTrue(unsent.taskIDs.isEmpty)
+        XCTAssertEqual(unsent.supplyNames, ["Soap"])
+    }
+
+    func testIdleFullPushClearDoesNotOverwriteSubsequentPendingDeletion() async {
+        let profile = UserProfile()
+        let confirmed = task("Confirmed", supplies: ["Soap"])
+        let soapRecordName = SupplyStockRecord.recordID(
+            for: "Soap", zoneID: CKRecordZone.ID(zoneName: household.zoneName)
+        ).recordName
+        await coordinator.forgetMirror(of: household.id)
+
+        // Partial restore failure leaves pendingFullPush true with a confirmed baseline.
+        database.rejectedRecordNames = [soapRecordName]
+        coordinator.enqueue(snapshot(tasks: [confirmed], profile: profile, supplyStock: ["Soap": .out]))
+        await coordinator.waitForPushes()
+
+        // Drop the failed supply so the idle path clears pendingFullPush asynchronously.
+        database.rejectedRecordNames = []
+        coordinator.enqueue(snapshot(tasks: [confirmed], profile: profile, supplyStock: [:]))
+        // Immediately persist a deletion intent before the untracked save runs.
+        let pendingDelete = UUID()
+        await coordinator.queueDeletion(of: [pendingDelete], in: household.id)
+        await Task.yield()
+        await Task.yield()
+
+        let persisted = await store.loadCloudSyncState(for: household.id)
+        XCTAssertTrue(persisted.pendingDeletions.contains(pendingDelete))
+        XCTAssertFalse(persisted.pendingFullPush)
+    }
+
+    func testPullFetchingConvergedValueClearsUnconfirmedWarning() async throws {
+        let owned = FakeRecordDatabase()
+        owned.persistSavesToStored = true
+        let data = try await makeSharedDataStore(directory: root, owned: owned)
+        await data.pullFromCloudKit()
+
+        var dishes = task("Dishes", supplies: ["Soap"])
+        await data.addCustomTask(dishes)
+        await data.setSupplyStock("Soap", stock: .inStock)
+        await data.waitForCloudPushes()
+        let zone = CKRecordZone.ID(zoneName: data.activeHousehold.zoneName)
+        let soapRecordName = SupplyStockRecord.recordID(for: "Soap", zoneID: zone).recordName
+
+        // Local edits fail to push, leaving .unsentChanges active.
+        owned.rejectedRecordNames = [dishes.id.uuidString, soapRecordName]
+        dishes.name = "Wash dishes"
+        await data.updateTask(dishes)
+        await data.setSupplyStock("Soap", stock: .out)
+        await data.waitForCloudPushes()
+        XCTAssertEqual(data.cloudSyncProblem, .unsentChanges)
+
+        // Meanwhile the zone already converged to the exact same values while pushes still fail.
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
+        owned.stored[RecordType.supplyStock] = [
+            SupplyStockRecord.record(supply: "Soap", stock: .out, zoneID: zone),
+        ]
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        XCTAssertNil(data.cloudSyncProblem)
     }
 
     func testResetAllClearsMirrorsAndSyncStates() async {
@@ -151,4 +881,66 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         let savedTasks = database.savedRecords.filter { $0.recordType == RecordType.task }
         XCTAssertEqual(savedTasks.map(\.recordID.recordName), [dishes.id.uuidString])
     }
+}
+
+private actor ScriptedRecordDatabase: CloudKitRecordDatabase {
+    enum Outcome { case succeed, failSaves, failDeletes }
+    typealias Handler = @Sendable ([CKRecord], [CKRecord.ID]) async -> Outcome
+
+    private var handler: Handler = { _, _ in .succeed }
+    private var failedFirstB = false
+    private var failedFirstDelete = false
+    private(set) var savedTaskNames: [String] = []
+
+    func setHandler(_ handler: @escaping Handler) { self.handler = handler }
+    func takeFirstB() -> Bool {
+        if failedFirstB { return false }
+        failedFirstB = true
+        return true
+    }
+    func takeFirstDeleteFailure() -> Bool {
+        if failedFirstDelete { return false }
+        failedFirstDelete = true
+        return true
+    }
+    func resetSaved() { savedTaskNames = [] }
+
+    func modifyRecords(
+        saving recordsToSave: [CKRecord],
+        deleting recordIDsToDelete: [CKRecord.ID],
+        savePolicy: CKModifyRecordsOperation.RecordSavePolicy,
+        atomically: Bool
+    ) async throws -> (
+        saveResults: [CKRecord.ID: Result<CKRecord, any Error>],
+        deleteResults: [CKRecord.ID: Result<Void, any Error>]
+    ) {
+        let outcome = await handler(recordsToSave, recordIDsToDelete)
+        var saves: [CKRecord.ID: Result<CKRecord, any Error>] = [:]
+        var deletes: [CKRecord.ID: Result<Void, any Error>] = [:]
+        for record in recordsToSave {
+            if outcome == .failSaves {
+                saves[record.recordID] = .failure(CKError(.networkFailure))
+            } else {
+                saves[record.recordID] = .success(record)
+                if record.recordType == RecordType.task, let name = record["name"] as? String {
+                    savedTaskNames.append(name)
+                }
+            }
+        }
+        for id in recordIDsToDelete {
+            deletes[id] = outcome == .failDeletes ? .failure(CKError(.networkFailure)) : .success(())
+        }
+        return (saves, deletes)
+    }
+
+    func zoneChanges(in zoneID: CKRecordZone.ID, since token: Data?) async throws -> CloudKitZoneChanges {
+        CloudKitZoneChanges(changed: [], deleted: [], token: Data(), moreComing: false)
+    }
+
+    func record(for recordID: CKRecord.ID) async throws -> CKRecord {
+        throw CKError(.unknownItem)
+    }
+
+    func allRecordZones() async throws -> [CKRecordZone] { [] }
+    func deleteRecordZone(withID zoneID: CKRecordZone.ID) async throws -> CKRecordZone.ID { zoneID }
 }

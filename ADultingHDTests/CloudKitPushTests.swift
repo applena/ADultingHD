@@ -49,6 +49,8 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     }
     /// Record names whose save fails (the batch then fails atomically).
     var rejectedRecordNames: Set<String> = []
+    /// When true, successful saves update `stored` so subsequent pulls see them.
+    var persistSavesToStored = false
 
     /// What each zone-change fetch returned, so tests can check a pull
     /// with nothing new transfers no records.
@@ -78,7 +80,17 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
                 saved: recordsToSave.map(\.recordID.recordName).sorted(),
                 deleted: recordIDsToDelete.map(\.recordName).sorted()
             ))
-            if !rejected { _savedRecords += recordsToSave }
+            if !rejected {
+                _savedRecords += recordsToSave
+                if persistSavesToStored {
+                    for record in recordsToSave {
+                        var list = stored[record.recordType] ?? []
+                        list.removeAll { $0.recordID == record.recordID }
+                        list.append(record)
+                        stored[record.recordType] = list
+                    }
+                }
+            }
         }
         var saves: [CKRecord.ID: Result<CKRecord, any Error>] = [:]
         for record in recordsToSave {
@@ -292,6 +304,8 @@ final class CloudKitPushTests: XCTestCase {
 
         let data = DataStore.isolated(store: files, ckSync: ckSync ?? sync)
         await data.load()
+        await data.pullFromCloudKit()
+        await data.waitForCloudPushes()
         await data.addCustomTask(task("Dishes"))
         await data.waitForCloudPushes()
         owned.reset()
@@ -426,6 +440,7 @@ final class CloudKitPushTests: XCTestCase {
 
         let deviceA = DataStore.isolated(store: filesA, ckSync: sync)
         await deviceA.load()
+        await deviceA.pullFromCloudKit()
         await deviceA.addCustomTask(task("Journal"))
         let journal = try XCTUnwrap(deviceA.tasks.first)
         await deviceA.completeTask(journal)
