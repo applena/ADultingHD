@@ -248,7 +248,8 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   changes that differ from the baseline and waits for queued pushes before
   reading the zone. Tasks and shareable supplies still unsent locally (for
   example, after a failed push) keep their local copy in `CloudMerge`, are not
-  overwritten in the baseline by `recordPull`, and keep
+  marked as synced by `recordPull` (which records the fetched zone values so
+  reverting back to an older value still uploads), and keep
   `cloudSyncProblem = .unsentChanges` until they land. A pull saves only tasks,
   completions, supply stock, and the household index; it never rewrites
   `profile.json` and never re-uploads pulled records.

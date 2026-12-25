@@ -730,13 +730,15 @@ final class HouseholdSyncCoordinator {
             || !state.pendingSupplyDeletions.isEmpty
     }
 
-    /// A pull read the zone: drop what someone else deleted and record what
-    /// it holds (skipping still-unsent local edits), so only real local
-    /// changes are pushed later. When `authoritativeStock` is true (a complete
-    /// fetch), supply entries absent from both the zone snapshot and
-    /// `sharedSupplies` are removed from the baseline and mirror so later
-    /// re-sharing re-uploads them without recreating deleted stock records
-    /// during the pull itself.
+    /// A pull read the zone: drop what someone else deleted and record the
+    /// fetched zone values (without overwriting local edits kept by
+    /// `CloudMerge`, or clobbering newer in-flight mirror entries). Recording
+    /// the fetched value ensures that reverting a failed local edit back to an
+    /// older pre-pull value still uploads against the newer zone state.
+    /// When `authoritativeStock` is true (a complete fetch), supply entries
+    /// absent from both the zone snapshot and `sharedSupplies` are removed
+    /// from the baseline and mirror so later re-sharing re-uploads them
+    /// without recreating deleted stock records during the pull itself.
     func recordPull(
         into householdID: UUID,
         remotelyDeleted: Set<UUID>,
@@ -748,15 +750,14 @@ final class HouseholdSyncCoordinator {
         sharedSupplies: Set<String> = []
     ) async {
         let state = await syncState(for: householdID)
+        let previousBaselineTasks = state.baseline?.tasks ?? [:]
         let previousBaselineStock = state.baseline?.supplyStock ?? [:]
         var baseline = state.baseline ?? CloudSyncBaseline()
-        let unsentTaskStrings = Set(unsent.taskIDs.map(\.uuidString))
         for id in remotelyDeleted {
             baseline.tasks[id.uuidString] = nil
         }
         baseline.completionIDs.subtract(remotelyDeleted)
-        let syncedTasks = tasks.filter { !unsentTaskStrings.contains($0.id.uuidString) }
-        for task in syncedTasks {
+        for task in tasks {
             baseline.tasks[task.id.uuidString] = CloudMirror.fingerprint(of: task)
         }
         baseline.completionIDs.formUnion(completionIDs)
@@ -770,21 +771,28 @@ final class HouseholdSyncCoordinator {
                 baseline.supplyStock[supply] = nil
             }
         }
-        let syncedStock = supplyStock.filter { !unsent.supplyNames.contains($0.key) }
-        for (supply, level) in syncedStock {
+        for (supply, level) in supplyStock {
             baseline.supplyStock[supply] = level
         }
 
         var mirror = mirrors[householdID] ?? CloudMirror(baseline: baseline)
         mirror.forget(remotelyDeleted)
-        mirror.seed(tasks: syncedTasks, completionIDs: completionIDs)
+        let tasksForMirror = tasks.filter { task in
+            !unsent.taskIDs.contains(task.id)
+                || mirror.tasks[task.id] == previousBaselineTasks[task.id.uuidString]
+        }
+        mirror.seed(tasks: tasksForMirror, completionIDs: completionIDs)
         let removableFromMirror = removedSupplies.filter { supply in
             mirror.supplyStock[supply] == previousBaselineStock[supply]
         }
         if !removableFromMirror.isEmpty {
             mirror.forgetSupplies(removableFromMirror)
         }
-        mirror.seedSupplies(syncedStock)
+        let stockForMirror = supplyStock.filter { supply, _ in
+            !unsent.supplyNames.contains(supply)
+                || mirror.supplyStock[supply] == previousBaselineStock[supply]
+        }
+        mirror.seedSupplies(stockForMirror)
         mirrors[householdID] = mirror
 
         unconfirmed[householdID]?.taskIDs.subtract(remotelyDeleted)
@@ -793,7 +801,8 @@ final class HouseholdSyncCoordinator {
 
         await updateSyncState(for: householdID) {
             $0.baseline = baseline
-            $0.pendingEditTaskIDs.subtract(remotelyDeleted)
+            $0.pendingEditTaskIDs.removeAll()
+            $0.pendingEditSupplyNames.removeAll()
         }
     }
 

@@ -735,6 +735,51 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertTrue(database.requests.isEmpty)
         XCTAssertEqual(results, [true, false])
     }
+
+    func testFailedEditOverPulledValueStillUploadsWhenRevertedToOldBaseline() async {
+        let profile = UserProfile()
+        let taskA = task("A", supplies: ["Soap"])
+        await coordinator.recordShareSnapshot(
+            of: household.id, tasks: [taskA], completionIDs: [], profile: profile,
+            supplyStock: ["Soap": .inStock]
+        )
+
+        // Local edit to C / .out fails.
+        let soapRecordName = SupplyStockRecord.recordID(
+            for: "Soap", zoneID: CKRecordZone.ID(zoneName: household.zoneName)
+        ).recordName
+        var taskC = taskA
+        taskC.name = "C"
+        database.rejectedRecordNames = [taskA.id.uuidString, soapRecordName]
+        coordinator.enqueue(snapshot(tasks: [taskC], profile: profile, supplyStock: ["Soap": .out]))
+        await coordinator.waitForPushes()
+
+        // Pull fetches housemate's B / .low while local C / .out is still unsent.
+        var taskB = taskA
+        taskB.name = "B"
+        let unsent = await coordinator.unsentChanges(
+            for: household.id, tasks: [taskC], supplyStock: ["Soap": .out]
+        )
+        await coordinator.recordPull(
+            into: household.id, remotelyDeleted: [], tasks: [taskB], completionIDs: [],
+            supplyStock: ["Soap": .low], unsent: unsent
+        )
+
+        // User reverts C -> A and .out -> .inStock: must upload against B / .low.
+        database.rejectedRecordNames = []
+        database.reset()
+        coordinator.enqueue(snapshot(tasks: [taskA], profile: profile, supplyStock: ["Soap": .inStock]))
+        await coordinator.waitForPushes()
+
+        XCTAssertEqual(
+            database.savedRecords.first { $0.recordType == RecordType.task }?["name"] as? String,
+            "A"
+        )
+        XCTAssertEqual(
+            database.savedRecords.compactMap(SupplyStockRecord.decode).first?.stock,
+            .inStock
+        )
+    }
 }
 
 private actor ScriptedRecordDatabase: CloudKitRecordDatabase {
