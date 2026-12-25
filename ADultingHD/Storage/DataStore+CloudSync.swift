@@ -338,7 +338,7 @@ extension DataStore {
             if let inviterName = payload.inviterName {
                 editHouseholdIndex { $0.households[hIdx].inviterName = inviterName }
             }
-            for cloudProfile in payload.profiles where cloudProfile.id != profile.id {
+            for cloudProfile in payload.profiles where cloudProfile.id != profile.id && !pendingDeletions.contains(cloudProfile.id) {
                 _ = editHouseholdIndex { $0.households[hIdx].upsertMember(cloudProfile) }
             }
             if let formerMemberIDs = payload.formerMemberIDs?.subtracting([profile.id]) {
