@@ -143,18 +143,27 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         let dishes = task("Dishes")
         coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
         await coordinator.queueDeletion(of: [UUID()], in: household.id)
-        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        let stored = await store.loadCloudSyncState(for: household.id)
+        let coordinator: HouseholdSyncCoordinator = coordinator, householdID = household.id
+        let forgotten = expectation(description: "forgotten mid-deletion")
+        database.whileDeleting = {
+            coordinator.forget(householdID: householdID)
+            forgotten.fulfill()
+        }
 
-        // Neither push has run yet.
-        coordinator.forget(householdID: household.id)
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
         await coordinator.waitForPushes()
 
+        await fulfillment(of: [forgotten], timeout: 0)
+        let afterPush = await store.loadCloudSyncState(for: household.id)
+        XCTAssertEqual(afterPush, stored, "The forgotten push wrote nothing")
         var onDisk = CloudSyncState()
         onDisk.seenRecordIDs = [UUID()]
         await store.saveCloudSyncState(onDisk, for: household.id)
         let state = await coordinator.syncState(for: household.id)
         XCTAssertEqual(state, onDisk, "Nothing was cached for the forgotten household")
 
+        database.whileDeleting = nil
         database.reset()
         coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
         await coordinator.waitForPushes()
