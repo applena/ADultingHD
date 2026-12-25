@@ -19,6 +19,17 @@ struct Achievement: Identifiable, Hashable {
         lhs.id == rhs.id
     }
 
+    /// The achievements this player is shown and can count: Pro sees all.
+    static func visible(unlocksAll: Bool) -> [Achievement] {
+        unlocksAll ? allAchievements : allAchievements.filter { StoreManager.freeAchievementIDs.contains($0.id) }
+    }
+
+    /// How many of `achievements` are unlocked. Stored ids outside that
+    /// list don't count.
+    static func unlockedCount(of achievements: [Achievement], in profile: UserProfile) -> Int {
+        achievements.filter { profile.unlockedAchievements.contains($0.id) }.count
+    }
+
     func currentProgress(profile: UserProfile, completions: [TaskCompletion], calendar: Calendar = .current) -> Int {
         switch id {
         case "first_task", "ten_tasks", "fifty_tasks", "hundred_tasks":

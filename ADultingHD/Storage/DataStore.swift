@@ -182,6 +182,10 @@ final class DataStore {
 
     @ObservationIgnored
     var notificationManager: NotificationManager?
+    /// Whether this player may unlock every achievement, not just the free
+    /// ones. The app wires it to the store; tests default to Pro.
+    @ObservationIgnored
+    var unlocksAllAchievements: @MainActor () -> Bool = { true }
     @ObservationIgnored
     private var syncObserverTokens: [NSObjectProtocol] = []
     /// Runs one `load()` or `pullFromCloudKit()` at a time and collapses
@@ -499,6 +503,8 @@ final class DataStore {
         if wasLoaded && previousHouseholdID == activeHouseholdId {
             detectHouseholdChanges(preProfiles: preProfiles, preCompletionIDs: preCompletionIDs, preRank: preRank)
         }
+
+        await unlockEarnedAchievementsWhileSerialized()
 
         // The app resumes CloudKit after this local publication so startup is
         // useful offline. CloudKitSync.setup validates runtime availability.

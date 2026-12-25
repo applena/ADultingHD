@@ -38,6 +38,8 @@ enum RewardEngine {
     ///   - tasks: the household's tasks, `task` among them.
     ///   - householdCompletions: every member's completions in the household.
     ///   - ownCompletions: this user's earlier completions.
+    ///   - allowedAchievementIDs: the achievements this player can unlock;
+    ///     nil means all of them.
     static func complete(
         _ task: HouseholdTask,
         notes: String?,
@@ -47,7 +49,8 @@ enum RewardEngine {
         householdCompletions: [TaskCompletion],
         ownCompletions: [TaskCompletion],
         now: Date,
-        calendar: Calendar
+        calendar: Calendar,
+        allowedAchievementIDs: Set<String>? = nil
     ) -> Completion {
         let timing = timing(of: task, at: now, calendar: calendar)
         let completedTaskWasScheduled = task.nextOccurrence(calendar: calendar) != nil
@@ -112,7 +115,8 @@ enum RewardEngine {
             timing: timing,
             tasks: tasksAfter,
             now: now,
-            calendar: calendar
+            calendar: calendar,
+            allowedAchievementIDs: allowedAchievementIDs
         )
         profile.unlockedAchievements.append(contentsOf: achievements)
         return Completion(record: completion, task: completedTask, profile: profile, newAchievements: achievements)
@@ -224,25 +228,46 @@ enum RewardEngine {
         timing: Timing,
         tasks: [HouseholdTask],
         now: Date,
-        calendar: Calendar
+        calendar: Calendar,
+        allowedAchievementIDs: Set<String>? = nil
     ) -> [String] {
-        var earned: [String] = []
+        var met = cumulativeAchievements(profile: profile, streak: profile.currentStreak)
         func check(_ id: String, _ condition: Bool) {
-            if condition, !profile.unlockedAchievements.contains(id), !earned.contains(id) { earned.append(id) }
+            if condition { met.append(id) }
+        }
+        check("five_in_day", ownCompletions.filter { calendar.isDate($0.completedAt, inSameDayAs: now) }.count >= 5)
+        check("early_bird", timing == .early)
+        check("room_sweep", sweptRoom(of: completedTask, timing: timing, tasks: tasks, ownCompletions: ownCompletions, now: now, calendar: calendar))
+        return met.filter {
+            !profile.unlockedAchievements.contains($0) && (allowedAchievementIDs?.contains($0) ?? true)
+        }
+    }
+
+    /// Achievements the profile's totals already satisfy but that are still
+    /// locked, as after upgrading to Pro. Streaks count the best one ever.
+    /// Achievements tied to a single moment (such as Room Sweep) can't be
+    /// recovered from totals.
+    static func retroactiveAchievements(profile: UserProfile) -> [String] {
+        cumulativeAchievements(profile: profile, streak: max(profile.currentStreak, profile.longestStreak))
+            .filter { !profile.unlockedAchievements.contains($0) }
+    }
+
+    /// Task-count, streak, level, and XP achievements that are satisfied.
+    private static func cumulativeAchievements(profile: UserProfile, streak: Int) -> [String] {
+        var met: [String] = []
+        func check(_ id: String, _ condition: Bool) {
+            if condition { met.append(id) }
         }
         let count = profile.totalTasksCompleted
         check("first_task", count >= 1)
         check("ten_tasks", count >= 10)
         check("fifty_tasks", count >= 50)
         check("hundred_tasks", count >= 100)
-        for days in streakMilestones { check("streak_\(days)", profile.currentStreak >= days) }
+        for days in streakMilestones { check("streak_\(days)", streak >= days) }
         for level in [5, 10, 25] { check("level_\(level)", profile.level >= level) }
         check("xp_1000", profile.totalXP >= 1000)
         check("xp_10000", profile.totalXP >= 10000)
-        check("five_in_day", ownCompletions.filter { calendar.isDate($0.completedAt, inSameDayAs: now) }.count >= 5)
-        check("early_bird", timing == .early)
-        check("room_sweep", sweptRoom(of: completedTask, timing: timing, tasks: tasks, ownCompletions: ownCompletions, now: now, calendar: calendar))
-        return earned
+        return met
     }
 
     /// This completion finished the last due task in its room, and the user
