@@ -792,7 +792,7 @@ final class DataStore {
                 // Publish any partial changes before another mutation saves,
                 // without propagating a failed restore to CloudKit, keeping the
                 // persisted pre-restore baseline for a subsequent retry.
-                await replacePreviousMemberIfNeeded(previousProfileID: previousProfileID)
+                _ = await replacePreviousMemberIfNeeded(previousProfileID: previousProfileID)
                 await loadSerializedWorkspace()
                 throw BackupImportError.saveFailed
             } catch {
@@ -806,8 +806,11 @@ final class DataStore {
                 }
                 throw error
             }
-            await replacePreviousMemberIfNeeded(previousProfileID: previousProfileID)
+            let replacedMember = await replacePreviousMemberIfNeeded(previousProfileID: previousProfileID)
             await loadSerializedWorkspace()
+            guard replacedMember else {
+                throw BackupImportError.saveFailed
+            }
             await syncRestoredBackupToCloudIfNeeded(
                 for: destination,
                 previousSharedRecordIDs: previousSharedRecordIDs,
@@ -816,39 +819,54 @@ final class DataStore {
         }
     }
 
-    /// Removes `previousProfileID` from `members` in non-cloud-backed households
-    /// and replaces it with `restoredProfile` when a backup restores a different
+    /// Profile IDs awaiting removal from local household member lists after a
+    /// backup restore whose index write failed, so a retry still cleans them up.
+    private var pendingRemovedProfileIDs: Set<UUID> = []
+
+    /// Removes `previousProfileIDs` from `members` in non-cloud-backed households
+    /// and replaces them with `restoredProfile` when a backup restores a different
     /// profile identity, preventing a duplicate solo-user entry.
-    nonisolated static func replacingPreviousMember(
+    nonisolated static func replacingPreviousMembers(
         in index: HouseholdIndex,
-        previousProfileID: UUID,
+        removing previousProfileIDs: Set<UUID>,
         with restoredProfile: UserProfile
     ) -> HouseholdIndex {
-        guard previousProfileID != restoredProfile.id else { return index }
+        let toRemove = previousProfileIDs.subtracting([restoredProfile.id])
+        guard !toRemove.isEmpty else { return index }
         var updated = index
         for position in updated.households.indices where !updated.households[position].isCloudBacked {
-            guard updated.households[position].members.contains(where: { $0.id == previousProfileID }) else {
+            guard updated.households[position].members.contains(where: { toRemove.contains($0.id) }) else {
                 continue
             }
-            updated.households[position].members.removeAll { $0.id == previousProfileID }
-            updated.households[position].formerMemberIDs.remove(previousProfileID)
+            updated.households[position].members.removeAll { toRemove.contains($0.id) }
+            updated.households[position].formerMemberIDs.subtract(toRemove)
             updated.households[position].upsertMember(restoredProfile)
         }
         return updated
     }
 
-    private func replacePreviousMemberIfNeeded(previousProfileID: UUID) async {
+    private func replacePreviousMemberIfNeeded(previousProfileID: UUID) async -> Bool {
         let savedProfile = await store.loadProfile()
-        guard savedProfile.id != previousProfileID,
-              let savedIndex = await store.loadHouseholdIndex() else { return }
-        let updated = Self.replacingPreviousMember(
+        if savedProfile.id != previousProfileID {
+            pendingRemovedProfileIDs.insert(previousProfileID)
+        }
+        let idsToRemove = pendingRemovedProfileIDs.subtracting([savedProfile.id])
+        guard !idsToRemove.isEmpty else {
+            pendingRemovedProfileIDs.removeAll()
+            return true
+        }
+        guard let savedIndex = await store.loadHouseholdIndex() else { return false }
+        let updated = Self.replacingPreviousMembers(
             in: savedIndex,
-            previousProfileID: previousProfileID,
+            removing: idsToRemove,
             with: savedProfile
         )
-        if updated.households.map({ $0.members.map(\.id) }) != savedIndex.households.map({ $0.members.map(\.id) }) {
-            await store.saveHouseholdIndex(updated)
+        let changed = updated.households.map { $0.members.map(\.id) } != savedIndex.households.map { $0.members.map(\.id) }
+        if changed {
+            guard await store.saveHouseholdIndex(updated) else { return false }
         }
+        pendingRemovedProfileIDs.subtract(idsToRemove)
+        return true
     }
 
     private func sharedRecordIDs(for householdID: UUID) -> Set<UUID> {
@@ -910,6 +928,7 @@ final class DataStore {
         profile = UserProfile()
         completions = []
         supplyStock = [:]
+        pendingRemovedProfileIDs.removeAll()
         householdIndex = makeFreshDefaultIndex(members: [profile])
         await saveCurrentWorkspaceWhileSerialized()
     }

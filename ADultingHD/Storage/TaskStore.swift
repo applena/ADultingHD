@@ -782,10 +782,11 @@ actor TaskStore {
         return loadValid(HouseholdIndex.self, local: householdIndexURL, cloud: cloudURL(for: Self.indexFilename), validate: validate)?.value
     }
 
-    func saveHouseholdIndex(_ index: HouseholdIndex) {
+    @discardableResult
+    func saveHouseholdIndex(_ index: HouseholdIndex) -> Bool {
         saveDeviceState(activeHouseholdId: index.activeHouseholdId)
-        guard let data = try? encoder.encode(index) else { return }
-        dualWrite(data, local: householdIndexURL, filename: Self.indexFilename)
+        guard let data = try? encoder.encode(index) else { return false }
+        return dualWrite(data, local: householdIndexURL, filename: Self.indexFilename)
     }
 
     /// A pending index can be replaced wholesale by the downloaded one.
@@ -894,11 +895,27 @@ actor TaskStore {
             }
         }
         let backupTaskIds = Set(backup.tasks.map(\.id))
-        return backup.completions.map { completion in
-            guard backupTaskIds.contains(completion.taskId),
-                  !(completion.householdId.map(knownHouseholdIds.contains) ?? false) else {
-                return completion
+        let unknownSourceIds = Set(
+            backup.completions.compactMap { completion -> UUID? in
+                guard backupTaskIds.contains(completion.taskId),
+                      let id = completion.householdId,
+                      !knownHouseholdIds.contains(id) else { return nil }
+                return id
             }
+        )
+        // Only rescope non-nil legacy completions when the unknown source
+        // household is unambiguous; if multiple unknown households share a
+        // task ID, keep their original household IDs rather than mixing them.
+        let unambiguousSourceId = unknownSourceIds.count == 1 ? unknownSourceIds.first : nil
+        return backup.completions.map { completion in
+            guard backupTaskIds.contains(completion.taskId) else { return completion }
+            let shouldRescope: Bool
+            if let existingId = completion.householdId {
+                shouldRescope = existingId == unambiguousSourceId
+            } else {
+                shouldRescope = true
+            }
+            guard shouldRescope else { return completion }
             var rescoped = completion
             rescoped.householdId = destinationHouseholdId
             return rescoped
