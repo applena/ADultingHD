@@ -15,7 +15,7 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     /// The zone's records, by record type.
     var stored: [String: [CKRecord]] = [:]
     private var _zoneError: Error?
-    /// Names of the zones that exist. Deleting one empties `stored`.
+    /// Names of the zones that exist. Deleting one drops its records.
     var zoneNames: Set<String> = []
     private(set) var deletedZoneNames: [String] = []
     /// Thrown by single-record reads and zone deletions when set.
@@ -38,7 +38,7 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
         if let zoneDeletionError { throw zoneDeletionError }
         zoneNames.remove(zoneID.zoneName)
         deletedZoneNames.append(zoneID.zoneName)
-        stored = [:]
+        stored = stored.mapValues { $0.filter { $0.recordID.zoneID.zoneName != zoneID.zoneName } }
         return zoneID
     }
 
@@ -516,7 +516,7 @@ final class CloudKitPushTests: XCTestCase {
         await data.deleteTask(theirs)
         await data.waitForCloudPushes()
         XCTAssertTrue(owned.requests.isEmpty)
-        XCTAssertTrue(owned.stored.isEmpty)
+        XCTAssertTrue(owned.stored.values.allSatisfy(\.isEmpty))
     }
 
     func testAShareThatMayHaveBeenSentKeepsItsZone() async throws {
