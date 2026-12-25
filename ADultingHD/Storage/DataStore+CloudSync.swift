@@ -296,6 +296,9 @@ extension DataStore {
             for: target,
             enqueuesCloudPush: !skipRedundantPush
         )
+        cloudSync.reconcileUnconfirmed(
+            for: target.id, tasks: tasks, completions: completions, profile: profile, supplyStock: supplyStock
+        )
         let remainingUnsent = await cloudSync.unsentChanges(
             for: target.id, tasks: tasks, supplyStock: supplyStock
         )

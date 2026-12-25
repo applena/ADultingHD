@@ -831,6 +831,38 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertTrue(persisted.pendingDeletions.contains(pendingDelete))
         XCTAssertFalse(persisted.pendingFullPush)
     }
+
+    func testPullFetchingConvergedValueClearsUnconfirmedWarning() async throws {
+        let owned = FakeRecordDatabase()
+        owned.persistSavesToStored = true
+        let data = try await makeSharedDataStore(directory: root, owned: owned)
+        await data.pullFromCloudKit()
+
+        var dishes = task("Dishes", supplies: ["Soap"])
+        await data.addCustomTask(dishes)
+        await data.setSupplyStock("Soap", stock: .inStock)
+        await data.waitForCloudPushes()
+        let zone = CKRecordZone.ID(zoneName: data.activeHousehold.zoneName)
+        let soapRecordName = SupplyStockRecord.recordID(for: "Soap", zoneID: zone).recordName
+
+        // Local edits fail to push, leaving .unsentChanges active.
+        owned.rejectedRecordNames = [dishes.id.uuidString, soapRecordName]
+        dishes.name = "Wash dishes"
+        await data.updateTask(dishes)
+        await data.setSupplyStock("Soap", stock: .out)
+        await data.waitForCloudPushes()
+        XCTAssertEqual(data.cloudSyncProblem, .unsentChanges)
+
+        // Meanwhile the zone already converged to the exact same values while pushes still fail.
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
+        owned.stored[RecordType.supplyStock] = [
+            SupplyStockRecord.record(supply: "Soap", stock: .out, zoneID: zone),
+        ]
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        XCTAssertNil(data.cloudSyncProblem)
+    }
 }
 
 private actor ScriptedRecordDatabase: CloudKitRecordDatabase {

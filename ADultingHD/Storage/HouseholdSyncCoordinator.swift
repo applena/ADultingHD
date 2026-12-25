@@ -406,6 +406,31 @@ final class HouseholdSyncCoordinator {
         }
     }
 
+    /// Prune failure entries that are no longer present locally or already
+    /// match the confirmed baseline (for example, after a pull converged).
+    func reconcileUnconfirmed(
+        for householdID: UUID,
+        tasks: [HouseholdTask],
+        completions: [TaskCompletion],
+        profile: UserProfile,
+        supplyStock: [String: SupplyStock]
+    ) {
+        let sharedTasks = tasks.filter { !$0.isPersonal }
+        let shareableStock = DataStore.shareableSupplyStock(supplyStock, for: sharedTasks)
+        reconcileUnconfirmed(
+            for: householdID,
+            snapshot: Snapshot(
+                target: Household.newLocal(id: householdID, name: "", members: []),
+                tasks: sharedTasks,
+                completions: completions,
+                profile: profile,
+                supplyStock: shareableStock
+            ),
+            profileFingerprint: CloudMirror.fingerprint(of: profile),
+            baseline: syncStates[householdID]?.baseline
+        )
+    }
+
     private func reconcileUnconfirmed(
         for householdID: UUID,
         snapshot: Snapshot,
@@ -723,8 +748,10 @@ final class HouseholdSyncCoordinator {
     /// Whether anything still needs to reach the household's CloudKit zone.
     func hasUnsentSyncWork(for householdID: UUID, unsent: UnsentChanges) async -> Bool {
         if !unsent.taskIDs.isEmpty || !unsent.supplyNames.isEmpty { return true }
-        if !(unconfirmed[householdID]?.isEmpty ?? true) { return true }
         let state = await syncState(for: householdID)
+        if let pending = unconfirmed[householdID], !pending.isEmpty {
+            return true
+        }
         return state.pendingFullPush
             || !state.pendingDeletions.isEmpty
             || !state.pendingSupplyDeletions.isEmpty
