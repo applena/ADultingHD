@@ -203,13 +203,20 @@ final class CompletionFilesTests: XCTestCase {
 
         let survivors: Set<UUID> = [kept.id, orphan.id]
         XCTAssertEqual(Set(app.completions.map(\.id)), survivors, line: line)
-        await app.renameActiveProfile(to: "After")
         let removedIDs: Set<UUID> = [mine.id, theirs.id]
-        for root in [fixture.local, fixture.cloud] {
-            let global = try decoded(root.appendingPathComponent("completions.json"))
-            XCTAssertTrue(removedIDs.isDisjoint(with: global.map(\.id)), line: line)
-            XCTAssertTrue(global.contains { $0.id == orphan.id }, line: line)
+        func assertGlobalFilesPurged() throws {
+            for root in [fixture.local, fixture.cloud] {
+                let global = try decoded(root.appendingPathComponent("completions.json"))
+                XCTAssertTrue(removedIDs.isDisjoint(with: global.map(\.id)), line: line)
+                XCTAssertTrue(global.contains { $0.id == orphan.id }, line: line)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: fixture.local.appendingPathComponent("households/\(removed.uuidString)").path), line: line)
         }
+        // Already gone on disk, and a later save doesn't bring it back.
+        try assertGlobalFilesPurged()
+        await app.renameActiveProfile(to: "After")
+        try assertGlobalFilesPurged()
         let reloaded = await TaskStore(directory: fixture.local, cloudDirectory: fixture.cloud)
             .loadCompletions(mirrors: app.householdIndex.taskMirrors)
         XCTAssertEqual(Set(reloaded.map(\.id)), survivors, line: line)
