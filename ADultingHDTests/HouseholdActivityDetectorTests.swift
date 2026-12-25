@@ -19,6 +19,7 @@ final class HouseholdActivityDetectorTests: XCTestCase {
             case .completedTask(let name, let xp): "\(activity.profileName) did \(name) +\(xp)"
             case .leveledUp(let level): "\(activity.profileName) level \(level)"
             case .achievementUnlocked(let name): "\(activity.profileName) unlocked \(name)"
+            case .achievementsUnlocked(let count): "\(activity.profileName) unlocked \(count) achievements"
             case .passedYou(let rank): "\(activity.profileName) passed you, now #\(rank)"
             }
         }
@@ -187,5 +188,37 @@ final class HouseholdActivityDetectorTests: XCTestCase {
         )
 
         XCTAssertEqual(passes(result), ["Alex passed you, now #2"])
+    }
+
+    func testMultipleNewAchievementsCoalesceIntoSingleEvent() {
+        let me = member("Me", xp: 500)
+        let alexBefore = member("Alex", xp: 90, achievements: ["first_task"])
+        var alexNow = alexBefore
+        alexNow.totalXP = 120
+        alexNow.unlockedAchievements = [
+            "first_task", "tasks_50", "tasks_100", "streak_7", "level_5",
+        ]
+        let completion = TaskCompletion(
+            id: UUID(), taskId: UUID(), taskName: "Vacuum", completedAt: now,
+            xpEarned: 30, streakBonus: 0, notes: nil, profileId: alexNow.id
+        )
+
+        let result = HouseholdActivityDetector.activities(
+            before: .init(profiles: [me, alexBefore], completionIDs: [], rank: 1),
+            members: [me, alexNow], leaderboard: [me, alexNow],
+            completions: [completion], currentUser: me, now: now
+        )
+
+        XCTAssertEqual(events(result).sorted(), [
+            "Alex did Vacuum +30", "Alex level 1", "Alex unlocked 4 achievements",
+        ].sorted())
+
+        let achievementActivity = result.first {
+            if case .achievementsUnlocked = $0.event { return true }
+            return false
+        }
+        XCTAssertEqual(achievementActivity?.displayTitle, "Alex unlocked 4 achievements")
+        XCTAssertEqual(achievementActivity?.notificationTitle, "Alex unlocked 4 achievements!")
+        XCTAssertEqual(achievementActivity?.notificationBody, "Unlocked 4 new achievements")
     }
 }

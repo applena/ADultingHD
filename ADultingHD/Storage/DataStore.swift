@@ -378,7 +378,7 @@ final class DataStore {
         }
     }
 
-    private func loadSerializedWorkspace() async {
+    private func loadSerializedWorkspace(appliesPendingProfileRemovals: Bool = true) async {
         defer { notificationManager?.reconcileTaskReminders() }
         #if DEBUG
         if LaunchArgument.demo {
@@ -438,12 +438,18 @@ final class DataStore {
 
         let activeId = loadedIndex.activeHouseholdId
         let mirrors = loadedIndex.taskMirrors
-        async let loadedTasks = store.loadTasks(for: activeId, mirror: mirrors[activeId] ?? .all)
+        let activeMirror = mirrors[activeId] ?? .all
+        async let loadedTasks = store.loadTasks(for: activeId, mirror: activeMirror)
         async let loadedProfile = store.loadProfile()
         async let loadedCompletions = store.loadCompletions(mirrors: mirrors)
-        async let loadedStock = store.loadSupplyStock(for: activeId)
 
-        let loadedWorkspace = await (loadedTasks, loadedProfile, loadedCompletions, loadedStock)
+        let (resolvedTasks, resolvedProfile, resolvedCompletions) = await (loadedTasks, loadedProfile, loadedCompletions)
+        let resolvedStock = await store.loadSupplyStock(
+            for: activeId,
+            mirror: activeMirror,
+            sharedSupplies: Self.sharedSupplyNames(in: resolvedTasks)
+        )
+        let loadedWorkspace = (resolvedTasks, resolvedProfile, resolvedCompletions, resolvedStock)
         var scopedCompletions = loadedWorkspace.2
         if scopedCompletions.contains(where: { $0.householdId == nil }) {
             var ownersByTaskID: [UUID: Set<UUID>] = [:]
@@ -484,7 +490,35 @@ final class DataStore {
             finalIndex.dropLegacyPrivateTaskIDs()
             indexNeedsSave = true
         }
-        if indexNeedsSave { await store.saveHouseholdIndex(finalIndex) }
+        let pendingRemovedProfileIDs = appliesPendingProfileRemovals ? await store.loadPendingRemovedProfileIDs() : []
+        if !pendingRemovedProfileIDs.isEmpty {
+            let toRemove = pendingRemovedProfileIDs.subtracting([loadedWorkspace.1.id])
+            let hadObsoleteMember = !toRemove.isEmpty && finalIndex.households.contains {
+                !$0.isCloudBacked && $0.members.contains { toRemove.contains($0.id) }
+            }
+            if hadObsoleteMember {
+                finalIndex = Self.replacingPreviousMembers(
+                    in: finalIndex,
+                    removing: pendingRemovedProfileIDs,
+                    with: loadedWorkspace.1
+                )
+                indexNeedsSave = true
+            }
+        }
+        if indexNeedsSave {
+            let indexSaved = await store.saveHouseholdIndex(finalIndex)
+            if indexSaved, !pendingRemovedProfileIDs.isEmpty {
+                await store.savePendingRemovedProfileIDs([])
+            }
+        } else if !pendingRemovedProfileIDs.isEmpty {
+            await store.savePendingRemovedProfileIDs([])
+        }
+
+        // Load the active shared household's persisted sync baseline before
+        // publishing `isLoaded` so the first save after launch diffs against it.
+        if finalIndex.households.first(where: { $0.id == activeId })?.isCloudBacked == true {
+            _ = await cloudSync.syncState(for: activeId)
+        }
 
         // One synchronous publication boundary: SwiftUI never observes a
         // household index paired with another household's workspace.
@@ -600,7 +634,7 @@ final class DataStore {
             await store.saveTasks(legacyTasks, for: defaultId, mirror: .all)
         }
         if let legacyStock {
-            await store.saveSupplyStock(legacyStock, for: defaultId)
+            await store.saveSupplyStock(legacyStock, for: defaultId, mirror: .all)
         }
 
         let index = HouseholdIndex(
@@ -642,17 +676,23 @@ final class DataStore {
     /// Persist the active workspace while `HouseholdWorkspaceStore` owns the
     /// serialized mutation transaction, so the active id and published state
     /// cannot change between mutation and disk writes.
-    func saveCurrentWorkspaceWhileSerialized(savesProfile: Bool = true) async {
+    ///
+    /// Invariant: no code outside `TaskStore` and this method should call
+    /// `store.saveProfile(_:)`, so profile mutations always update
+    /// `syncDeviceUser`, `householdIndex`, widgets, and CloudKit pushes.
+    @discardableResult
+    func saveCurrentWorkspaceWhileSerialized(savesProfile: Bool = true, enqueuesCloudPush: Bool = true) async -> Bool {
         let householdID = activeHouseholdId
         if savesProfile { await store.saveProfile(profile) }
-        await store.saveCompletions(completions, mirrors: householdIndex.taskMirrors)
-        guard let household = householdIndex.households.first(where: { $0.id == householdID }) else { return }
+        let completionsSaved = await store.saveCompletions(completions, mirrors: householdIndex.taskMirrors)
+        guard let household = householdIndex.households.first(where: { $0.id == householdID }) else { return false }
 
-        await store.saveTasks(tasks, for: householdID, mirror: household.taskMirror)
+        let tasksSaved = await store.saveTasks(tasks, for: householdID, mirror: household.taskMirror)
         syncDeviceUser(profile, into: householdID)
-        await store.saveHouseholdIndex(householdIndex)
+        let indexSaved = await store.saveHouseholdIndex(householdIndex)
         updateWidgetData()
-        enqueueCloudPush(for: householdID)
+        if enqueuesCloudPush { enqueueCloudPush(for: householdID) }
+        return tasksSaved && completionsSaved && indexSaved
     }
 
     // MARK: - iCloud Documents Sync
@@ -765,6 +805,8 @@ final class DataStore {
                   current.isCloudBacked == destination.isCloudBacked else {
                 throw BackupImportError.staleHousehold
             }
+            let previousProfileID = profile.id
+            let priorPendingRemovedIDs = await store.loadPendingRemovedProfileIDs()
             let existingState = destination.isCloudBacked
                 ? await cloudSync.syncState(for: destination.id)
                 : nil
@@ -774,6 +816,14 @@ final class DataStore {
             let previousSharedSupplies = destination.isCloudBacked
                 ? Self.sharedSupplyNames(in: tasks).union(existingState?.pendingRestoreBaselineSupplies ?? [])
                 : []
+            if backup.profile.id != previousProfileID {
+                // Persist the replaced profile ID before writing the new profile
+                // so a retry after an index save failure or app relaunch still
+                // removes the previous member from local households.
+                guard await store.savePendingRemovedProfileIDs(priorPendingRemovedIDs.union([previousProfileID])) else {
+                    throw BackupImportError.saveFailed
+                }
+            }
             if destination.isCloudBacked {
                 // Persist the pre-restore baseline before writing local files so
                 // a failed partial restore still deletes replaced CloudKit records
@@ -790,11 +840,15 @@ final class DataStore {
                 // Publish any partial changes before another mutation saves,
                 // without propagating a failed restore to CloudKit, keeping the
                 // persisted pre-restore baseline for a subsequent retry.
+                _ = await replacePreviousMemberIfNeeded(previousProfileID: previousProfileID)
                 await loadSerializedWorkspace()
                 throw BackupImportError.saveFailed
             } catch {
                 // Pre-write validation failed; nothing on disk changed, so restore
                 // any prior baseline untouched.
+                if backup.profile.id != previousProfileID {
+                    await store.savePendingRemovedProfileIDs(priorPendingRemovedIDs)
+                }
                 if destination.isCloudBacked, let existingState {
                     await cloudSync.updateSyncState(for: destination.id) {
                         $0.pendingRestoreBaselineIDs = existingState.pendingRestoreBaselineIDs
@@ -803,13 +857,65 @@ final class DataStore {
                 }
                 throw error
             }
-            await loadSerializedWorkspace()
+            let replacedMember = await replacePreviousMemberIfNeeded(previousProfileID: previousProfileID)
+            await loadSerializedWorkspace(appliesPendingProfileRemovals: false)
+            guard replacedMember else {
+                throw BackupImportError.saveFailed
+            }
             await syncRestoredBackupToCloudIfNeeded(
                 for: destination,
                 previousSharedRecordIDs: previousSharedRecordIDs,
                 previousSharedSupplies: previousSharedSupplies
             )
         }
+    }
+
+    /// Removes `previousProfileIDs` from `members` in non-cloud-backed households
+    /// and replaces them with `restoredProfile` when a backup restores a different
+    /// profile identity, preventing a duplicate solo-user entry.
+    nonisolated static func replacingPreviousMembers(
+        in index: HouseholdIndex,
+        removing previousProfileIDs: Set<UUID>,
+        with restoredProfile: UserProfile
+    ) -> HouseholdIndex {
+        let toRemove = previousProfileIDs.subtracting([restoredProfile.id])
+        guard !toRemove.isEmpty else { return index }
+        var updated = index
+        for position in updated.households.indices where !updated.households[position].isCloudBacked {
+            guard updated.households[position].members.contains(where: { toRemove.contains($0.id) }) else {
+                continue
+            }
+            updated.households[position].members.removeAll { toRemove.contains($0.id) }
+            updated.households[position].formerMemberIDs.subtract(toRemove)
+            updated.households[position].upsertMember(restoredProfile)
+        }
+        return updated
+    }
+
+    private func replacePreviousMemberIfNeeded(previousProfileID: UUID) async -> Bool {
+        let savedProfile = await store.loadProfile()
+        var pending = await store.loadPendingRemovedProfileIDs()
+        if savedProfile.id != previousProfileID {
+            pending.insert(previousProfileID)
+            await store.savePendingRemovedProfileIDs(pending)
+        }
+        let idsToRemove = pending.subtracting([savedProfile.id])
+        guard !idsToRemove.isEmpty else {
+            if !pending.isEmpty { await store.savePendingRemovedProfileIDs([]) }
+            return true
+        }
+        guard let savedIndex = await store.loadHouseholdIndex() else { return false }
+        let updated = Self.replacingPreviousMembers(
+            in: savedIndex,
+            removing: idsToRemove,
+            with: savedProfile
+        )
+        let changed = updated.households.map { $0.members.map(\.id) } != savedIndex.households.map { $0.members.map(\.id) }
+        if changed {
+            guard await store.saveHouseholdIndex(updated) else { return false }
+        }
+        await store.savePendingRemovedProfileIDs([])
+        return true
     }
 
     private func sharedRecordIDs(for householdID: UUID) -> Set<UUID> {
@@ -840,7 +946,7 @@ final class DataStore {
             $0.pendingRestoreBaselineIDs.removeAll()
             $0.pendingRestoreBaselineSupplies.removeAll()
         }
-        cloudSync.forgetMirror(of: destination.id)
+        await cloudSync.forgetMirror(of: destination.id)
         enqueueCloudPush(for: destination.id)
     }
 
@@ -855,10 +961,15 @@ final class DataStore {
         // CloudKit share first. If that cannot complete, keep local state so
         // the user is not left with an inaccessible shared household.
         try await removeCloudKitDataBeforeLocalDeletion(from: householdIndex.households)
-        await store.resetAllData()
-        // Pending local notifications reference the data being erased — a
-        // stale streak warning or per-task reminder firing after a reset
-        // would advertise state that no longer exists.
+        guard await store.resetAllData() else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        ckSync.forgetAllZoneCaches()
+        cloudSync.resetAll()
+        invitations.resetAll()
+        // Pending and delivered local notifications reference the data being
+        // erased — a stale streak warning or per-task reminder firing after a
+        // reset would advertise state that no longer exists.
         notificationManager?.cancelAll()
         // Clear one-shot migration flags so a fresh load seeds a new default
         // household; clear onboarding flags so ContentView falls back to the
@@ -871,6 +982,11 @@ final class DataStore {
         profile = UserProfile()
         completions = []
         supplyStock = [:]
+        householdActivityFeed = []
+        pendingNameClash = nil
+        celebrationQueue = []
+        lostAccessHouseholdIDs = []
+        cloudSyncProblem = nil
         householdIndex = makeFreshDefaultIndex(members: [profile])
         await saveCurrentWorkspaceWhileSerialized()
     }

@@ -149,7 +149,7 @@ extension DataStore {
         // send an invite at any time.
         guard try await !ckSync.ownedShareHasParticipants(for: target) else { return false }
         try await ckSync.removeHouseholdCloudData(for: target)
-        cloudSync.forgetMirror(of: target.id)
+        await cloudSync.forgetMirror(of: target.id)
         await cloudSync.updateSyncState(for: target.id) { $0 = CloudSyncState() }
         return true
     }
@@ -275,6 +275,8 @@ extension DataStore {
         guard activeHouseholdId == target.id,
               target.isCloudBacked,
               ckSync.isAvailable else { return true }
+        let hadBaseline = await cloudSync.hasBaseline(for: target.id)
+        enqueueCloudPush(for: target.id)
         await waitForCloudPushes()
         let payload: CloudKitPayload
         do {
@@ -288,8 +290,22 @@ extension DataStore {
             return false
         }
         lostAccessHouseholdIDs.remove(target.id)
-        cloudSyncProblem = nil
-        await applyCloudKitPayloadWhileSerialized(payload, for: target)
+        let skipRedundantPush = hadBaseline && cloudSyncProblem == .unsentChanges
+        let applied = await applyCloudKitPayloadWhileSerialized(
+            payload,
+            for: target,
+            enqueuesCloudPush: !skipRedundantPush
+        )
+        guard applied else { return false }
+        cloudSync.reconcileUnconfirmed(
+            for: target.id, tasks: tasks, completions: completions, profile: profile, supplyStock: supplyStock
+        )
+        let remainingUnsent = await cloudSync.unsentChanges(
+            for: target.id, tasks: tasks, supplyStock: supplyStock
+        )
+        cloudSyncProblem = await cloudSync.hasUnsentSyncWork(
+            for: target.id, unsent: remainingUnsent
+        ) ? .unsentChanges : nil
         return true
     }
 
@@ -310,24 +326,59 @@ extension DataStore {
         return await pullFromCloudKit()
     }
 
-    func applyCloudKitPayloadWhileSerialized(_ payload: CloudKitPayload, for target: Household) async {
+    @discardableResult
+    func applyCloudKitPayloadWhileSerialized(
+        _ payload: CloudKitPayload,
+        for target: Household,
+        enqueuesCloudPush: Bool = true
+    ) async -> Bool {
         // Snapshot before merge for change detection
         let activityBefore = activitySnapshot
 
         let syncState = await cloudSync.syncState(for: target.id)
         let pendingDeletions = syncState.pendingDeletions
+        let unsent = await cloudSync.unsentChanges(for: target.id, tasks: tasks, supplyStock: supplyStock)
         let merge = CloudMerge.apply(payload, to: CloudMerge.Local(
             tasks: tasks,
             completions: completions,
             supplyStock: supplyStock,
             pendingDeletions: pendingDeletions,
-            seenRecordIDs: syncState.seenRecordIDs
+            seenRecordIDs: syncState.seenRecordIDs,
+            unsentTaskIDs: unsent.taskIDs,
+            unsentSupplyNames: unsent.supplyNames
         ), householdID: target.id, currentProfileID: profile.id)
+        let preTasks = tasks
+        let preCompletions = completions
+        let preSupplyStock = supplyStock
+        let preHouseholdIndex = householdIndex
+        let previousSharedSupplies = Self.sharedSupplyNames(in: tasks)
         completions = merge.completions
         tasks = merge.tasks
+        var stockSaved = true
+        let sharedSuppliesAfterMerge = Self.sharedSupplyNames(in: tasks)
+        let sharedSuppliesChanged = sharedSuppliesAfterMerge != previousSharedSupplies
         if let mergedStock = merge.supplyStock {
             supplyStock = mergedStock
-            await store.saveSupplyStock(supplyStock, for: target.id)
+            stockSaved = await store.saveSupplyStock(
+                supplyStock,
+                for: target.id,
+                mirror: target.taskMirror,
+                sharedSupplies: sharedSuppliesAfterMerge,
+                forceMirrorUpdate: sharedSuppliesChanged
+            )
+        } else if target.taskMirror == .privateOnly {
+            let needsMirrorSave = sharedSuppliesChanged
+                ? true
+                : !(await store.hasPrivateSupplyStockMirror(for: target.id))
+            if needsMirrorSave {
+                stockSaved = await store.saveSupplyStock(
+                    supplyStock,
+                    for: target.id,
+                    mirror: target.taskMirror,
+                    sharedSupplies: sharedSuppliesAfterMerge,
+                    forceMirrorUpdate: true
+                )
+            }
         }
 
         // Refresh other members from their latest shared profile. The device
@@ -344,41 +395,80 @@ extension DataStore {
             }
         }
 
-        cloudSync.recordPull(
-            into: target.id,
-            remotelyDeleted: merge.remotelyDeleted,
-            tasks: tasks.filter { merge.cloudTaskIDs.contains($0.id) },
-            completionIDs: payload.completions.map(\.id),
-            supplyStock: Self.shareableSupplyStock(payload.supplyStock, for: tasks)
-        )
-        if let fetched = payload.recordIDs {
-            await cloudSync.updateSyncState(for: target.id) { $0.seenRecordIDs = fetched.subtracting(pendingDeletions) }
+        var needsPush = enqueuesCloudPush
+        if payload.recordIDs != nil {
             // Reconcile existing CloudKit stock records against shared task
             // references so personal-only or unreferenced supplies uploaded by
             // older builds are purged from the zone during ordinary sync.
             let staleCloudSupplies = Set(payload.supplyStock.keys)
-                .subtracting(Self.sharedSupplyNames(in: tasks))
-            await queueCloudSupplyDeletion(of: staleCloudSupplies, in: target.id)
+                .subtracting(sharedSuppliesAfterMerge)
+            if !staleCloudSupplies.isEmpty {
+                await queueCloudSupplyDeletion(of: staleCloudSupplies, in: target.id)
+                needsPush = true
+            }
         }
         // Chores assigned to someone who left go back to anyone. Only the
-        // owner does this, after the pull is recorded, so the save below
-        // pushes it once instead of every device racing to.
+        // owner does this, so the save below pushes it once instead of every
+        // device racing to.
         if target.ownerIsCurrentUser, let formerMemberIDs = payload.formerMemberIDs, !formerMemberIDs.isEmpty {
             for position in tasks.indices where tasks[position].defaultAssigneeId.map(formerMemberIDs.contains) == true {
                 tasks[position].defaultAssigneeId = nil
+                needsPush = true
             }
         }
 
-        // A pull never rewrites the device user's profile (that would give a
-        // stale copy a fresh timestamp and let it beat a newer one from
-        // another device), and its push only sends this device's unsent
-        // changes, never the pulled records.
-        await saveCurrentWorkspaceWhileSerialized(savesProfile: false)
+        // Persist the merged workspace before updating `seenRecordIDs` or the
+        // confirmed baseline so a crash or failed disk write can never pair
+        // newer sync metadata with stale local files. A pull never rewrites the
+        // device user's profile.
+        let workspaceSaved = await saveCurrentWorkspaceWhileSerialized(savesProfile: false, enqueuesCloudPush: false)
+        guard workspaceSaved && stockSaved else {
+            tasks = preTasks
+            completions = preCompletions
+            supplyStock = preSupplyStock
+            editHouseholdIndex { $0 = preHouseholdIndex }
+            return false
+        }
+        if let fetched = payload.recordIDs {
+            await cloudSync.updateSyncState(for: target.id) { $0.seenRecordIDs = fetched.subtracting(pendingDeletions) }
+        }
+
+        let fetchedCompletionIDs = Set(payload.completions.map(\.id))
+        let zoneLatestByTask = CloudMerge.latestCompletionDates(
+            completions.lazy.filter {
+                $0.matchesHouseholdOrLegacy(target.id) && fetchedCompletionIDs.contains($0.id)
+            }
+        )
+        let fetchedTasksByID = Dictionary(
+            payload.tasks.filter { merge.cloudTaskIDs.contains($0.id) }.map { fetched -> (UUID, HouseholdTask) in
+                var baselineTask = fetched
+                if let zoneLatest = zoneLatestByTask[fetched.id] {
+                    baselineTask.lastCompleted = zoneLatest
+                }
+                return (fetched.id, baselineTask)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let sharedSupplies = Self.sharedSupplyNames(in: tasks)
+        await cloudSync.recordPull(
+            into: target.id,
+            remotelyDeleted: merge.remotelyDeleted,
+            tasks: Array(fetchedTasksByID.values),
+            completionIDs: payload.completions.map(\.id),
+            supplyStock: Self.shareableSupplyStock(payload.supplyStock, for: tasks),
+            unsent: unsent,
+            authoritativeStock: payload.recordIDs != nil,
+            sharedSupplies: sharedSupplies
+        )
+        if needsPush {
+            enqueueCloudPush(for: target.id)
+        }
         logger.info("☁️ CloudKit pull merged: \(self.tasks.count) tasks, \(self.completions.count) completions")
 
         detectHouseholdChanges(since: activityBefore)
         detectNameClashInJoinedHouseholds()
         notificationManager?.reconcileTaskReminders()
+        return true
     }
 
     /// What change detection compares against after a reload or pull.
@@ -482,7 +572,7 @@ extension DataStore {
             deletingSupplies: personalOnlySupplies,
             household: sharedTarget
         )
-        cloudSync.recordShareSnapshot(
+        await cloudSync.recordShareSnapshot(
             of: sharedTarget.id,
             tasks: sharedTasks,
             completionIDs: shareableCompletions.map(\.id),

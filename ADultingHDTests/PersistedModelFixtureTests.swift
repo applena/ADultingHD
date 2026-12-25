@@ -134,11 +134,16 @@ final class PersistedModelFixtureTests: XCTestCase {
 
     func testCloudSyncStateToleratesMissingPendingSupplyDeletions() throws {
         let id = UUID()
-        let legacyJSON = Data(#"{"seenRecordIDs":["\#(id.uuidString)"],"pendingDeletions":[]}"#.utf8)
+        let pendingDelete = UUID()
+        let legacyJSON = Data(#"{"seenRecordIDs":["\#(id.uuidString)"],"pendingDeletions":["\#(pendingDelete.uuidString)"]}"#.utf8)
         let state = try decoder.decode(CloudSyncState.self, from: legacyJSON)
         XCTAssertEqual(state.seenRecordIDs, [id])
-        XCTAssertTrue(state.pendingDeletions.isEmpty)
+        XCTAssertEqual(state.pendingDeletions, [pendingDelete])
         XCTAssertTrue(state.pendingSupplyDeletions.isEmpty)
+        XCTAssertNil(state.baseline)
+        XCTAssertFalse(state.pendingFullPush)
+        XCTAssertTrue(state.pendingEditTaskIDs.isEmpty)
+        XCTAssertTrue(state.pendingEditSupplyNames.isEmpty)
     }
 
     // MARK: - Stored raw values

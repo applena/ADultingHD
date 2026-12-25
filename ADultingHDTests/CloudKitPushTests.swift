@@ -51,6 +51,8 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     }
     /// Record names whose save fails (the batch then fails atomically).
     var rejectedRecordNames: Set<String> = []
+    /// When true, successful saves update `stored` so subsequent pulls see them.
+    var persistSavesToStored = false
 
     /// What each zone-change fetch returned, so tests can check a pull
     /// with nothing new transfers no records.
@@ -81,7 +83,23 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
                 saved: recordsToSave.map(\.recordID.recordName).sorted(),
                 deleted: recordIDsToDelete.map(\.recordName).sorted()
             ))
-            if !rejected { _savedRecords += recordsToSave }
+            if !rejected {
+                _savedRecords += recordsToSave
+                if persistSavesToStored {
+                    for record in recordsToSave {
+                        var list = stored[record.recordType] ?? []
+                        list.removeAll { $0.recordID == record.recordID }
+                        list.append(record)
+                        stored[record.recordType] = list
+                    }
+                }
+            }
+            if persistSavesToStored, !recordIDsToDelete.isEmpty, !(atomically && rejected) {
+                let deletedIDs = Set(recordIDsToDelete)
+                for key in stored.keys {
+                    stored[key]?.removeAll { deletedIDs.contains($0.recordID) }
+                }
+            }
         }
         var saves: [CKRecord.ID: Result<CKRecord, any Error>] = [:]
         for record in recordsToSave {
@@ -295,6 +313,8 @@ final class CloudKitPushTests: XCTestCase {
 
         let data = DataStore.isolated(store: files, ckSync: ckSync ?? sync)
         await data.load()
+        await data.pullFromCloudKit()
+        await data.waitForCloudPushes()
         await data.addCustomTask(task("Dishes"))
         await data.waitForCloudPushes()
         owned.reset()
@@ -429,6 +449,7 @@ final class CloudKitPushTests: XCTestCase {
 
         let deviceA = DataStore.isolated(store: filesA, ckSync: sync)
         await deviceA.load()
+        await deviceA.pullFromCloudKit()
         await deviceA.addCustomTask(task("Journal"))
         let journal = try XCTUnwrap(deviceA.tasks.first)
         await deviceA.completeTask(journal)
@@ -977,5 +998,96 @@ final class CloudKitPushTests: XCTestCase {
         let pulled = await data.pullFromCloudKit()
         XCTAssertTrue(pulled)
         XCTAssertEqual(data.completions.map(\.id), [ownFromOtherDevice.id])
+    }
+
+    // MARK: - Avatar sync
+
+    private func unsharedStore() async -> DataStore {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let data = DataStore.isolated(store: TaskStore(directory: root), ckSync: sync)
+        await data.load()
+        return data
+    }
+
+    private func assertSyncedAvatar(
+        _ item: AvatarItem,
+        in data: DataStore,
+        expectCloudPush: Bool,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(
+            data.householdProfiles.first?.avatarState.equipped(slot: .character),
+            item.id,
+            file: file,
+            line: line
+        )
+        XCTAssertEqual(
+            data.leaderboard.first?.avatarState.equipped(slot: .character),
+            item.id,
+            file: file,
+            line: line
+        )
+        if expectCloudPush {
+            XCTAssertEqual(owned.savedRecords.map(\.recordType), [RecordType.profile], file: file, line: line)
+            XCTAssertEqual(owned.requests.count, 1, file: file, line: line)
+            let decoded = owned.savedRecords.first.flatMap(UserProfile.init(from:))
+            XCTAssertEqual(decoded?.avatarState.equipped(slot: .character), item.id, file: file, line: line)
+        } else {
+            XCTAssertTrue(owned.requests.isEmpty, file: file, line: line)
+        }
+    }
+
+    func testPurchaseAvatarItemUpdatesHouseholdAndPushesOnlyProfileWhenShared() async throws {
+        let data = try await sharedStore()
+        let cat = try XCTUnwrap(avatarShopItems.first { $0.id == "cat" })
+        data.profile.coins = cat.cost
+
+        await data.purchaseAvatarItem(cat)
+        await data.waitForCloudPushes()
+
+        assertSyncedAvatar(cat, in: data, expectCloudPush: true)
+    }
+
+    func testEquipAvatarItemUpdatesHouseholdAndPushesOnlyProfileWhenShared() async throws {
+        let data = try await sharedStore()
+        let cat = try XCTUnwrap(avatarShopItems.first { $0.id == "cat" })
+        let person = try XCTUnwrap(avatarShopItems.first { $0.id == "person" })
+        data.profile.coins = cat.cost
+        await data.purchaseAvatarItem(cat)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        await data.equipAvatarItem(person)
+        await data.waitForCloudPushes()
+
+        assertSyncedAvatar(person, in: data, expectCloudPush: true)
+    }
+
+    func testPurchaseAvatarItemUpdatesHouseholdWithoutCloudPushWhenUnshared() async throws {
+        let data = await unsharedStore()
+        let cat = try XCTUnwrap(avatarShopItems.first { $0.id == "cat" })
+        data.profile.coins = cat.cost
+
+        await data.purchaseAvatarItem(cat)
+        await data.waitForCloudPushes()
+
+        assertSyncedAvatar(cat, in: data, expectCloudPush: false)
+    }
+
+    func testEquipAvatarItemUpdatesHouseholdWithoutCloudPushWhenUnshared() async throws {
+        let data = await unsharedStore()
+        let cat = try XCTUnwrap(avatarShopItems.first { $0.id == "cat" })
+        let person = try XCTUnwrap(avatarShopItems.first { $0.id == "person" })
+        data.profile.coins = cat.cost
+        await data.purchaseAvatarItem(cat)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        await data.equipAvatarItem(person)
+        await data.waitForCloudPushes()
+
+        assertSyncedAvatar(person, in: data, expectCloudPush: false)
     }
 }

@@ -42,9 +42,12 @@ enum HouseholdActivityDetector {
             if member.level > previous.level {
                 add(member, .leveledUp(level: member.level))
             }
-            for achievementID in Set(member.unlockedAchievements).subtracting(previous.unlockedAchievements) {
+            let newAchievements = Set(member.unlockedAchievements).subtracting(previous.unlockedAchievements)
+            if newAchievements.count == 1, let achievementID = newAchievements.first {
                 let name = allAchievements.first { $0.id == achievementID }?.name ?? achievementID
                 add(member, .achievementUnlocked(name: name))
+            } else if newAchievements.count > 1 {
+                add(member, .achievementsUnlocked(count: newAchievements.count))
             }
             let newCompletions = completions.filter {
                 $0.profileId == member.id && !before.completionIDs.contains($0.id)

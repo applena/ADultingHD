@@ -220,11 +220,14 @@ extension DataStore {
         }
     }
 
-    private func persistActiveTasksWhileSerialized() async {
+    private func persistActiveTasksWhileSerialized(pendingEditTaskID: UUID? = nil) async {
         let householdID = activeHouseholdId
         let snapshot = tasks
         guard let household = householdIndex.households.first(where: { $0.id == householdID }) else { return }
         await store.saveTasks(snapshot, for: householdID, mirror: household.taskMirror)
+        if let pendingEditTaskID, household.isCloudBacked {
+            await cloudSync.recordPendingTaskEdit(pendingEditTaskID, in: householdID)
+        }
         updateWidgetData()
         enqueueCloudPush(for: householdID)
     }
@@ -240,7 +243,7 @@ extension DataStore {
         if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
             tasks[idx].isActive.toggle()
             syncReminder(for: tasks[idx])
-            await persistActiveTasksWhileSerialized()
+            await persistActiveTasksWhileSerialized(pendingEditTaskID: tasks[idx].isPersonal ? nil : tasks[idx].id)
         }
     }
 
@@ -264,14 +267,25 @@ extension DataStore {
     }
 
     private func addCustomTaskWhileSerialized(_ task: HouseholdTask) async {
+        let previousSharedSupplies = Self.sharedSupplyNames(in: tasks)
         var normalizedTask = normalizePersonalAssignment(task.withDefaultSchedule())
         normalizedTask.createdBy = normalizedTask.createdBy ?? profile.id
         tasks.append(normalizedTask)
+        let newSharedSupplies = Self.sharedSupplyNames(in: tasks)
         syncReminder(for: normalizedTask)
         if !normalizedTask.isPersonal {
             await cloudSync.cancelSupplyDeletion(of: Set(normalizedTask.supplies), in: activeHouseholdId)
         }
-        await persistActiveTasksWhileSerialized()
+        if activeHousehold.taskMirror == .privateOnly, newSharedSupplies != previousSharedSupplies {
+            await store.saveSupplyStock(
+                supplyStock,
+                for: activeHouseholdId,
+                mirror: activeHousehold.taskMirror,
+                sharedSupplies: newSharedSupplies,
+                forceMirrorUpdate: true
+            )
+        }
+        await persistActiveTasksWhileSerialized(pendingEditTaskID: normalizedTask.isPersonal ? nil : normalizedTask.id)
     }
 
     /// Custom tasks this user added, counted against the free-tier limit.
@@ -305,11 +319,22 @@ extension DataStore {
     }
 
     private func deleteTaskWhileSerialized(_ task: HouseholdTask) async {
+        let previousSharedSupplies = Self.sharedSupplyNames(in: tasks)
         tasks.removeAll { $0.id == task.id }
+        let newSharedSupplies = Self.sharedSupplyNames(in: tasks)
         if !task.isPersonal {
             await queueCloudDeletion(of: [task.id], in: activeHouseholdId)
-            let orphanedSupplies = Set(task.supplies).subtracting(Self.sharedSupplyNames(in: tasks))
+            let orphanedSupplies = Set(task.supplies).subtracting(newSharedSupplies)
             await queueCloudSupplyDeletion(of: orphanedSupplies, in: activeHouseholdId)
+        }
+        if activeHousehold.taskMirror == .privateOnly, newSharedSupplies != previousSharedSupplies {
+            await store.saveSupplyStock(
+                supplyStock,
+                for: activeHouseholdId,
+                mirror: activeHousehold.taskMirror,
+                sharedSupplies: newSharedSupplies,
+                forceMirrorUpdate: true
+            )
         }
         notificationManager?.cancelTaskReminder(for: task)
         await persistActiveTasksWhileSerialized()
@@ -324,10 +349,11 @@ extension DataStore {
 
     private func updateTaskWhileSerialized(_ task: HouseholdTask) async {
         if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
-            let previousIsPersonal = tasks[idx].isPersonal
-            let previousSupplies = tasks[idx].supplies
+            let previousTask = tasks[idx]
+            let previousIsPersonal = previousTask.isPersonal
+            let previousSupplies = previousTask.supplies
             var updated = normalizePersonalAssignment(task)
-            if tasks[idx].recurrenceRule != updated.recurrenceRule {
+            if previousTask.recurrenceRule != updated.recurrenceRule {
                 // Editing the recurrence rule of a task that's never been
                 // completed gives it a fresh start instead of re-anchoring to
                 // a stale creation date — see `HouseholdTask.createdAt`. A
@@ -344,7 +370,9 @@ extension DataStore {
                     updated.scheduledOverrideDate = nil
                 }
             }
+            let previousSharedSupplies = Self.sharedSupplyNames(in: tasks)
             tasks[idx] = updated
+            let newSharedSupplies = Self.sharedSupplyNames(in: tasks)
             syncReminder(for: updated)
             switch (previousIsPersonal, updated.isPersonal) {
             case (false, true): await makePersonalWhileSerialized(updated, previousSupplies: previousSupplies)
@@ -353,15 +381,31 @@ extension DataStore {
                 // pushed like any changed shared task.
                 await cloudSync.cancelDeletion(of: updated.id, in: activeHouseholdId)
                 await cloudSync.cancelSupplyDeletion(of: Set(updated.supplies), in: activeHouseholdId)
-                await persistActiveTasksWhileSerialized()
+                if activeHousehold.taskMirror == .privateOnly, newSharedSupplies != previousSharedSupplies {
+                    await store.saveSupplyStock(
+                        supplyStock,
+                        for: activeHouseholdId,
+                        mirror: activeHousehold.taskMirror,
+                        sharedSupplies: newSharedSupplies
+                    )
+                }
+                await persistActiveTasksWhileSerialized(pendingEditTaskID: updated.id)
             case (false, false):
-                let remainingSharedSupplies = Self.sharedSupplyNames(in: tasks)
                 let orphanedSupplies = Set(previousSupplies)
                     .subtracting(updated.supplies)
-                    .subtracting(remainingSharedSupplies)
+                    .subtracting(newSharedSupplies)
                 await queueCloudSupplyDeletion(of: orphanedSupplies, in: activeHouseholdId)
                 await cloudSync.cancelSupplyDeletion(of: Set(updated.supplies), in: activeHouseholdId)
-                await persistActiveTasksWhileSerialized()
+                if activeHousehold.taskMirror == .privateOnly, newSharedSupplies != previousSharedSupplies {
+                    await store.saveSupplyStock(
+                        supplyStock,
+                        for: activeHouseholdId,
+                        mirror: activeHousehold.taskMirror,
+                        sharedSupplies: newSharedSupplies
+                    )
+                }
+                let sharedChanged = CloudMirror.fingerprint(of: previousTask) != CloudMirror.fingerprint(of: updated)
+                await persistActiveTasksWhileSerialized(pendingEditTaskID: sharedChanged ? updated.id : nil)
             case (true, true):
                 await persistActiveTasksWhileSerialized()
             }
@@ -381,6 +425,15 @@ extension DataStore {
         let orphanedSupplies = Set(previousSupplies).union(task.supplies).subtracting(remainingSharedSupplies)
         await queueCloudDeletion(of: Set(marked).union([task.id]), in: householdID)
         await queueCloudSupplyDeletion(of: orphanedSupplies, in: householdID)
+        if !orphanedSupplies.isEmpty {
+            await store.saveSupplyStock(
+                supplyStock,
+                for: householdID,
+                mirror: activeHousehold.taskMirror,
+                sharedSupplies: remainingSharedSupplies,
+                forceMirrorUpdate: true
+            )
+        }
         await saveCurrentWorkspaceWhileSerialized(savesProfile: false)
     }
 
@@ -497,7 +550,7 @@ extension DataStore {
     private func grantAvatarItemWhileSerialized(_ item: AvatarItem) async {
         profile.avatarState.purchase(item)
         profile.avatarState.equip(item)
-        await store.saveProfile(profile)
+        await saveCurrentWorkspaceWhileSerialized()
     }
 
     func purchaseAvatarItem(_ item: AvatarItem) async {
@@ -511,7 +564,7 @@ extension DataStore {
     func equipAvatarItem(_ item: AvatarItem) async {
         await householdWorkspaceStore.withSerializedAccess {
             profile.avatarState.equip(item)
-            await store.saveProfile(profile)
+            await saveCurrentWorkspaceWhileSerialized()
         }
     }
 
@@ -527,7 +580,16 @@ extension DataStore {
         let expectedHouseholdID = activeHouseholdId
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
             supplyStock[supply] = stock
-            await store.saveSupplyStock(supplyStock, for: activeHouseholdId)
+            let sharedSupplies = Self.sharedSupplyNames(in: tasks)
+            await store.saveSupplyStock(
+                supplyStock,
+                for: activeHouseholdId,
+                mirror: activeHousehold.taskMirror,
+                sharedSupplies: sharedSupplies
+            )
+            if activeHousehold.isCloudBacked, sharedSupplies.contains(supply) {
+                await cloudSync.recordPendingSupplyEdit(supply, in: activeHouseholdId)
+            }
             enqueueCloudPush(for: activeHouseholdId)
         }
     }

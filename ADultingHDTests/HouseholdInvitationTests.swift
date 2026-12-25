@@ -374,7 +374,7 @@ final class HouseholdInvitationTests: XCTestCase {
         XCTAssertEqual(Set(f.data.completions.map(\.id)), originalCompletions)
         XCTAssertEqual(f.data.completions.first?.householdId, f.sourceID)
         let sourceBackup = await f.storage.loadTasks(for: f.sourceID, mirror: .all)
-        let sourceStock = await f.storage.loadSupplyStock(for: f.sourceID)
+        let sourceStock = await f.storage.loadSupplyStock(for: f.sourceID, mirror: .all)
         XCTAssertEqual(Set(sourceBackup.map(\.id)), [duplicateID, addition.id, personal.id])
         XCTAssertEqual(sourceStock["Private medicine"], .low)
 
