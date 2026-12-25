@@ -153,13 +153,14 @@ final class HouseholdSyncCoordinator {
         if !push.deletions.isEmpty {
             let deleted = await ckSync.deleteRecords(push.deletions, household: push.target)
             mirrors[householdID]?.deletionsInFlight.subtract(push.deletions)
-            if deleted {
+            if !deleted {
+                failed = true
+            } else if syncStates[householdID] != nil {
+                // Missing only once forgotten: don't bring its state back.
                 await updateSyncState(for: householdID) {
                     $0.pendingDeletions.subtract(push.deletions)
                     $0.seenRecordIDs.subtract(push.deletions)
                 }
-            } else {
-                failed = true
             }
         }
         if !push.tasks.isEmpty, !(await ckSync.pushTasks(push.tasks, household: push.target)) {
@@ -219,6 +220,13 @@ final class HouseholdSyncCoordinator {
     /// The household stopped sharing; a later share starts fresh.
     func forgetMirror(of householdID: UUID) {
         mirrors[householdID] = nil
+    }
+
+    /// The household was removed from this device: drop everything held for
+    /// it. Pushes already queued still send, but record nothing.
+    func forget(householdID: UUID) {
+        forgetMirror(of: householdID)
+        syncStates[householdID] = nil
     }
 
     /// Lets queued pushes land before a pull or cloud cleanup reads the zone.

@@ -7,6 +7,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
     private var database: FakeRecordDatabase!
     private var coordinator: HouseholdSyncCoordinator!
     private var household: Household!
+    private var store: TaskStore!
     private var results: [Bool] = []
 
     override func setUp() async throws {
@@ -14,9 +15,10 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         database = FakeRecordDatabase()
+        store = TaskStore(directory: root)
         coordinator = HouseholdSyncCoordinator(
             ckSync: CloudKitSync(owned: database, joined: FakeRecordDatabase()),
-            store: TaskStore(directory: root)
+            store: store
         )
         coordinator.onPushFinished = { [weak self] failed in self?.results.append(failed) }
         household = Household.newLocal(name: "Shared", members: [])
@@ -132,5 +134,30 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         coordinator.enqueue(snapshot(tasks: [pulled], profile: profile))
         await coordinator.waitForPushes()
         XCTAssertFalse(database.requests.isEmpty, "A forgotten mirror sends everything again")
+    }
+
+    /// A push still in flight when its household is removed must not leave
+    /// state behind for it.
+    func testForgettingAHouseholdDropsItsStateEvenWithAPushInFlight() async {
+        let profile = UserProfile()
+        let dishes = task("Dishes")
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        await coordinator.queueDeletion(of: [UUID()], in: household.id)
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+
+        // Neither push has run yet.
+        coordinator.forget(householdID: household.id)
+        await coordinator.waitForPushes()
+
+        var onDisk = CloudSyncState()
+        onDisk.seenRecordIDs = [UUID()]
+        await store.saveCloudSyncState(onDisk, for: household.id)
+        let state = await coordinator.syncState(for: household.id)
+        XCTAssertEqual(state, onDisk, "Nothing was cached for the forgotten household")
+
+        database.reset()
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        await coordinator.waitForPushes()
+        XCTAssertTrue(database.requests.flatMap(\.saved).contains(dishes.id.uuidString), "The mirror was dropped")
     }
 }
