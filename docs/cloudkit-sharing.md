@@ -20,11 +20,17 @@ separate household without accepting the share.
 
 Adding keeps all existing homes separate. Merging copies missing shared
 chores from a selected owned home, retaining destination edits and clearing
-assignees who are not members of the invited home. Personal chores and their
-supplies remain private. The original home stays available as a backup;
-membership and completion history are not copied, and XP is not duplicated.
-Supply stock is copied only for shared chore supplies and remains local to
-this Apple ID, because stock has no CloudKit record contract yet.
+assignees who are not members of the invited home. Personal chores are skipped,
+and stock is not copied for supplies used only by them. The original home
+stays available as a backup; membership and completion history are not copied,
+and XP is not duplicated. The merge copies supply stock only for supplies used
+by shared chores. Those levels are not part of the merge upload, which sends
+only chores; they reach the invited household's `SupplyStock` records with its
+next change push, like any other shared level. The merge does not move
+personal-only levels from the source home. Routine pushes of a home's own
+stored levels do not yet filter out supplies used only by personal chores
+(see #199), so those levels can still reach the share from the home that holds
+them.
 
 After joining, recipients can use the household switcher → **Bring chores into
 this home…** to merge shared chores from an owned home. This is available
