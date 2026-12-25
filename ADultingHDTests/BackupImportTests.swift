@@ -508,5 +508,49 @@ final class BackupImportTests: XCTestCase {
         ])
         let savedTasks = owned.savedRecords.filter { $0.recordType == RecordType.task }.map(\.recordID.recordName)
         XCTAssertEqual(savedTasks, [restoredTask.id.uuidString])
+        let finalSyncState = await data.cloudSync.syncState(for: household.id)
+        XCTAssertTrue(finalSyncState.pendingRestoreBaselineIDs.isEmpty)
+        XCTAssertTrue(finalSyncState.pendingRestoreBaselineSupplies.isEmpty)
+    }
+
+    @MainActor
+    func testImportBackupIntoSharedHouseholdDeletesOrphanedSupplyRecords() async throws {
+        let owned = FakeRecordDatabase()
+        let data = try await makeSharedStore(owned: owned)
+        let household = data.activeHousehold
+
+        let sharedTask = HouseholdTask(
+            id: UUID(), name: "Clean tub", description: "", room: "Bath",
+            frequency: .weekly, estimatedMinutes: 15, difficulty: .medium,
+            supplies: ["Tub scrub", "Sponges"], isActive: true
+        )
+        await data.addCustomTask(sharedTask)
+        await data.setSupplyStock("Tub scrub", stock: .low)
+        await data.setSupplyStock("Sponges", stock: .inStock)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        var personalVersion = sharedTask
+        personalVersion.isPersonal = true
+        let remainingShared = HouseholdTask(
+            id: UUID(), name: "Wipe sink", description: "", room: "Kitchen",
+            frequency: .daily, estimatedMinutes: 5, difficulty: .easy,
+            supplies: ["Sponges"], isActive: true
+        )
+        let backup = TaskStore.AppBackup(
+            version: 1,
+            exported: "2026-02-01T12:00:00Z",
+            tasks: [personalVersion, remainingShared],
+            profile: data.profile,
+            completions: []
+        )
+
+        try await data.importData(backup, into: household)
+        await data.waitForCloudPushes()
+
+        let zoneID = CKRecordZone.ID(zoneName: household.zoneName, ownerName: CKCurrentUserDefaultName)
+        let deletedNames = Set(owned.requests.flatMap(\.deleted))
+        XCTAssertTrue(deletedNames.contains(SupplyStockRecord.recordID(for: "Tub scrub", zoneID: zoneID).recordName))
+        XCTAssertFalse(deletedNames.contains(SupplyStockRecord.recordID(for: "Sponges", zoneID: zoneID).recordName))
     }
 }

@@ -35,13 +35,17 @@ final class CloudMergeTests: XCTestCase {
         recordIDs: Set<UUID>? = nil,
         supplyStock: [String: SupplyStock] = [:],
         otherUserCreatedCompletionIDs: Set<UUID> = [],
-        otherUserModifiedCompletionIDs: Set<UUID> = []
+        otherUserModifiedCompletionIDs: Set<UUID> = [],
+        profileCreators: [UUID: String] = [:],
+        completionAuthorship: [UUID: CloudKitPayload.RecordAuthorship] = [:]
     ) -> CloudKitPayload {
         CloudKitPayload(
             tasks: tasks, completions: completions, profiles: [], inviterName: nil,
             recordIDs: recordIDs, supplyStock: supplyStock,
             otherUserCreatedCompletionIDs: otherUserCreatedCompletionIDs,
-            otherUserModifiedCompletionIDs: otherUserModifiedCompletionIDs
+            otherUserModifiedCompletionIDs: otherUserModifiedCompletionIDs,
+            profileCreators: profileCreators,
+            completionAuthorship: completionAuthorship
         )
     }
 
@@ -264,5 +268,35 @@ final class CloudMergeTests: XCTestCase {
 
         XCTAssertEqual(result.completions.map(\.id), [cachedSpoof.id])
         XCTAssertEqual(result.completions.first?.profileId, housemateID)
+    }
+
+    func testSpoofedCompletionCreditingAnotherMemberIsRejectedOnPeerDevice() {
+        let dishes = task("Dishes")
+        let memberA = UUID()
+        let memberB = UUID()
+        let genuineA = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 1, 3), profileId: memberA
+        )
+        let spoofedA = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 1, 4), profileId: memberA
+        )
+
+        let result = CloudMerge.apply(
+            payload(
+                tasks: [dishes],
+                completions: [genuineA, spoofedA],
+                recordIDs: [dishes.id, genuineA.id, spoofedA.id],
+                profileCreators: [memberA: "_userA", memberB: "_userB"],
+                completionAuthorship: [
+                    genuineA.id: .init(creator: "_userA", lastModifier: "_userA"),
+                    spoofedA.id: .init(creator: "_userB", lastModifier: "_userB"),
+                ]
+            ),
+            to: local(tasks: [dishes]),
+            householdID: household,
+            currentProfileID: currentProfileID
+        )
+
+        XCTAssertEqual(result.completions.map(\.id), [genuineA.id])
     }
 }

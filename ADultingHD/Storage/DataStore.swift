@@ -214,12 +214,6 @@ final class DataStore {
 
     @ObservationIgnored
     private var dayRolloverObserverTokens: [NSObjectProtocol] = []
-    /// Pre-restore shared record IDs preserved across a partial-write backup
-    /// import failure so a subsequent retry still deletes the original cloud
-    /// records.
-    @ObservationIgnored
-    private var pendingBackupImportBaselineIDs: [UUID: Set<UUID>] = [:]
-
     /// The user has opted into sharing on this device. The `CKContainer`
     /// trap on unsigned builds is guarded in `CloudKitSync.runtimeSupportsCloudKit`.
     var isHouseholdSharingEnabled: Bool {
@@ -764,27 +758,49 @@ final class DataStore {
                   current.isCloudBacked == destination.isCloudBacked else {
                 throw BackupImportError.staleHousehold
             }
+            let existingState = destination.isCloudBacked
+                ? await cloudSync.syncState(for: destination.id)
+                : nil
             let previousSharedRecordIDs = destination.isCloudBacked
-                ? sharedRecordIDs(for: destination.id).union(pendingBackupImportBaselineIDs[destination.id] ?? [])
+                ? sharedRecordIDs(for: destination.id).union(existingState?.pendingRestoreBaselineIDs ?? [])
                 : []
+            let previousSharedSupplies = destination.isCloudBacked
+                ? Self.sharedSupplyNames(in: tasks).union(existingState?.pendingRestoreBaselineSupplies ?? [])
+                : []
+            if destination.isCloudBacked {
+                // Persist the pre-restore baseline before writing local files so
+                // a failed partial restore still deletes replaced CloudKit records
+                // and orphaned supplies on retry even across an app restart.
+                await cloudSync.updateSyncState(for: destination.id) {
+                    $0.pendingRestoreBaselineIDs = previousSharedRecordIDs
+                    $0.pendingRestoreBaselineSupplies = previousSharedSupplies
+                }
+            }
             do {
                 try await store.importBackup(backup, householdId: destination.id, mirrors: householdIndex.taskMirrors)
             } catch BackupImportError.saveFailed {
                 // Atomic writes protect individual files, not the whole set.
                 // Publish any partial changes before another mutation saves,
-                // without propagating a failed restore to CloudKit, while
-                // preserving the pre-restore baseline for a subsequent retry.
-                if destination.isCloudBacked {
-                    pendingBackupImportBaselineIDs[destination.id] = previousSharedRecordIDs
-                }
+                // without propagating a failed restore to CloudKit, keeping the
+                // persisted pre-restore baseline for a subsequent retry.
                 await loadSerializedWorkspace()
                 throw BackupImportError.saveFailed
+            } catch {
+                // Pre-write validation failed; nothing on disk changed, so restore
+                // any prior baseline untouched.
+                if destination.isCloudBacked, let existingState {
+                    await cloudSync.updateSyncState(for: destination.id) {
+                        $0.pendingRestoreBaselineIDs = existingState.pendingRestoreBaselineIDs
+                        $0.pendingRestoreBaselineSupplies = existingState.pendingRestoreBaselineSupplies
+                    }
+                }
+                throw error
             }
-            pendingBackupImportBaselineIDs.removeValue(forKey: destination.id)
             await loadSerializedWorkspace()
             await syncRestoredBackupToCloudIfNeeded(
                 for: destination,
-                previousSharedRecordIDs: previousSharedRecordIDs
+                previousSharedRecordIDs: previousSharedRecordIDs,
+                previousSharedSupplies: previousSharedSupplies
             )
         }
     }
@@ -797,18 +813,23 @@ final class DataStore {
 
     private func syncRestoredBackupToCloudIfNeeded(
         for destination: Household,
-        previousSharedRecordIDs: Set<UUID>
+        previousSharedRecordIDs: Set<UUID>,
+        previousSharedSupplies: Set<String>
     ) async {
         guard destination.isCloudBacked,
               activeHouseholdId == destination.id,
               activeHousehold.isCloudBacked else { return }
         let restoredSharedRecordIDs = sharedRecordIDs(for: destination.id)
         let removedIDs = previousSharedRecordIDs.subtracting(restoredSharedRecordIDs)
+        let restoredSharedSupplies = Self.sharedSupplyNames(in: tasks)
+        let removedSupplies = previousSharedSupplies.subtracting(restoredSharedSupplies)
         await queueCloudDeletion(of: removedIDs, in: destination.id)
-        if !restoredSharedRecordIDs.isEmpty {
-            await cloudSync.updateSyncState(for: destination.id) {
-                $0.pendingDeletions.subtract(restoredSharedRecordIDs)
-            }
+        await cloudSync.queueSupplyDeletion(of: removedSupplies, in: destination.id)
+        await cloudSync.cancelSupplyDeletion(of: restoredSharedSupplies, in: destination.id)
+        await cloudSync.updateSyncState(for: destination.id) {
+            $0.pendingDeletions.subtract(restoredSharedRecordIDs)
+            $0.pendingRestoreBaselineIDs.removeAll()
+            $0.pendingRestoreBaselineSupplies.removeAll()
         }
         cloudSync.forgetMirror(of: destination.id)
         enqueueCloudPush(for: destination.id)
@@ -837,7 +858,6 @@ final class DataStore {
         defaults.removeObject(forKey: PrefKey.defaultHouseholdId)
         PrefKey.clearOnboardingState(defaults)
         defaults.removeObject(forKey: PrefKey.householdSharingEnabled)
-        pendingBackupImportBaselineIDs.removeAll()
         tasks = []
         profile = UserProfile()
         completions = []

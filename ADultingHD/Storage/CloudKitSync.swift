@@ -729,27 +729,38 @@ final class CloudKitSync {
             let p = zone[RecordType.profile] ?? []
             let s = zone[RecordType.supplyStock] ?? []
             let profilePairs = p.compactMap { record in
-                UserProfile(from: record).map { (profile: $0, creator: record.creatorUserRecordID?.recordName) }
+                UserProfile(from: record).map { (profile: $0, creator: recordAuthorship(record).creator) }
             }
             let decodedProfiles = profilePairs.map(\.profile)
+            let profileCreators = Dictionary(
+                profilePairs.compactMap { pair in pair.creator.map { (pair.profile.id, $0) } },
+                uniquingKeysWith: { first, _ in first }
+            )
             let formerMemberIDs = zone[CKRecord.SystemType.share]?.lazy.compactMap { $0 as? CKShare }.first
                 .flatMap { Self.acceptedUserRecordNames(of: $0, household: household) }
                 .map { accepted in
                     Self.formerMemberIDs(profiles: profilePairs.map { ($0.profile.id, $0.creator) }, acceptedUserRecordNames: accepted)
                 }
             let inviterName = household.ownerUserRecordName.flatMap { ownerRecordName in
-                p.lazy
-                    .filter { $0.creatorUserRecordID?.recordName == ownerRecordName }
-                    .compactMap { UserProfile(from: $0)?.name.trimmedNilIfEmpty }
+                profilePairs.lazy
+                    .filter { $0.creator == ownerRecordName }
+                    .compactMap { $0.profile.name.trimmedNilIfEmpty }
                     .first
             }
             var otherUserCreatedCompletionIDs: Set<UUID> = []
             var otherUserModifiedCompletionIDs: Set<UUID> = []
+            var completionAuthorship: [UUID: CloudKitPayload.RecordAuthorship] = [:]
             let decodedCompletions = c.compactMap { record -> TaskCompletion? in
                 // Record authorship by record ID even if decoding fails so
                 // previously cached spoofs can still be evicted.
                 if let id = UUID(uuidString: record.recordID.recordName) {
                     let authorship = recordAuthorship(record)
+                    if authorship.creator != nil || authorship.lastModifier != nil {
+                        completionAuthorship[id] = .init(
+                            creator: authorship.creator,
+                            lastModifier: authorship.lastModifier
+                        )
+                    }
                     if Self.isOtherCloudKitUser(authorship.creator) {
                         otherUserCreatedCompletionIDs.insert(id)
                     }
@@ -768,7 +779,9 @@ final class CloudKitSync {
                 formerMemberIDs: formerMemberIDs,
                 supplyStock: Dictionary(s.compactMap(SupplyStockRecord.decode), uniquingKeysWith: { _, last in last }),
                 otherUserCreatedCompletionIDs: otherUserCreatedCompletionIDs,
-                otherUserModifiedCompletionIDs: otherUserModifiedCompletionIDs
+                otherUserModifiedCompletionIDs: otherUserModifiedCompletionIDs,
+                profileCreators: profileCreators,
+                completionAuthorship: completionAuthorship
             )
             logger.info("☁️ Pulled \(payload.tasks.count) tasks, \(payload.completions.count) completions, \(payload.profiles.count) profiles and \(payload.supplyStock.count) supply levels from \(household.zoneName, privacy: .private)")
             return payload
@@ -1086,6 +1099,11 @@ struct HouseholdShareInfo: Sendable {
 // MARK: - Payload
 
 struct CloudKitPayload {
+    struct RecordAuthorship: Equatable {
+        let creator: String?
+        let lastModifier: String?
+    }
+
     let tasks: [HouseholdTask]
     let completions: [TaskCompletion]
     let profiles: [UserProfile]
@@ -1102,10 +1120,41 @@ struct CloudKitPayload {
     var otherUserCreatedCompletionIDs: Set<UUID> = []
     /// Completion IDs last modified by a different CloudKit user.
     var otherUserModifiedCompletionIDs: Set<UUID> = []
+    /// Known CloudKit creator user record name for each pulled `MemberProfile`.
+    var profileCreators: [UUID: String] = [:]
+    /// CloudKit creator and last-modifier user record names for pulled completions.
+    var completionAuthorship: [UUID: RecordAuthorship] = [:]
 
     /// Whether a completion record was created or last modified by another CloudKit user.
     func isOtherUserCompletion(_ id: UUID) -> Bool {
         otherUserCreatedCompletionIDs.contains(id) || otherUserModifiedCompletionIDs.contains(id)
+    }
+
+    /// Whether a remote completion's CloudKit authorship contradicts the
+    /// profile it claims to belong to (for either the current user or any
+    /// other household member whose `MemberProfile` has a known creator).
+    func hasSpoofedAuthorship(
+        for completion: TaskCompletion,
+        currentProfileID: UUID,
+        creatorOnly: Bool = false
+    ) -> Bool {
+        if completion.isBy(currentProfileID) {
+            return creatorOnly
+                ? otherUserCreatedCompletionIDs.contains(completion.id)
+                : isOtherUserCompletion(completion.id)
+        }
+        guard let claimedProfileID = completion.profileId,
+              let expectedCreator = profileCreators[claimedProfileID],
+              let authorship = completionAuthorship[completion.id] else {
+            return false
+        }
+        if let creator = authorship.creator, creator != expectedCreator {
+            return true
+        }
+        if !creatorOnly, let modifier = authorship.lastModifier, modifier != expectedCreator {
+            return true
+        }
+        return false
     }
 }
 

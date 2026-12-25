@@ -222,16 +222,28 @@ final class HouseholdSyncCoordinator {
         }
         if !batchSupplyDeletesWithRecordDeletes && !activeSupplyDeletions.isEmpty {
             if tasksSucceeded {
-                let deleted = await ckSync.deleteRecords(
-                    [],
-                    supplyNames: Set(activeSupplyDeletions.keys),
-                    household: push.target
-                )
-                clearInFlightSupplyDeletions(activeSupplyDeletions, in: householdID)
-                if deleted {
-                    await finishSupplyDeletions(activeSupplyDeletions, recordDeletions: [], in: householdID)
-                } else {
-                    failed = true
+                // Revalidate intents and revisions after the awaited task save
+                // so a supply re-added while the task save was in flight is
+                // not deleted from CloudKit.
+                let deferredPendingSupplies = syncStates[householdID]?.pendingSupplyDeletions ?? []
+                let deferredSupplyDeletions = activeSupplyDeletions.filter { supply, revision in
+                    deferredPendingSupplies.contains(supply)
+                        && (mirrors[householdID]?.supplyDeletionRevisions[supply] ?? 0) == revision
+                }
+                let cancelledDuringTaskSave = activeSupplyDeletions.filter { deferredSupplyDeletions[$0.key] == nil }
+                clearInFlightSupplyDeletions(cancelledDuringTaskSave, in: householdID)
+                if !deferredSupplyDeletions.isEmpty {
+                    let deleted = await ckSync.deleteRecords(
+                        [],
+                        supplyNames: Set(deferredSupplyDeletions.keys),
+                        household: push.target
+                    )
+                    clearInFlightSupplyDeletions(deferredSupplyDeletions, in: householdID)
+                    if deleted {
+                        await finishSupplyDeletions(deferredSupplyDeletions, recordDeletions: [], in: householdID)
+                    } else {
+                        failed = true
+                    }
                 }
             } else {
                 clearInFlightSupplyDeletions(activeSupplyDeletions, in: householdID)
