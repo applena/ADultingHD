@@ -353,12 +353,17 @@ final class CloudKitSync {
         return await saveRecords([record], in: recordDatabase(for: household))
     }
 
-    /// Delete task and completion records (by id) in one request.
-    func deleteRecords(_ ids: Set<UUID>, household: Household) async -> Bool {
+    /// Delete task, completion, and supply-stock records in one request.
+    func deleteRecords(
+        _ ids: Set<UUID>,
+        supplyNames: Set<String> = [],
+        household: Household
+    ) async -> Bool {
         guard isAvailable else { return false }
         let zoneID = zoneID(for: household)
-        return await saveRecords([], deleting: ids.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) },
-                                 in: recordDatabase(for: household))
+        let recordIDs = ids.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) }
+            + supplyNames.map { SupplyStockRecord.recordID(for: $0, zoneID: zoneID) }
+        return await saveRecords([], deleting: recordIDs, in: recordDatabase(for: household))
     }
 
     /// Changed supply levels in one batched request.
@@ -383,15 +388,17 @@ final class CloudKitSync {
     /// sheet is presented. Unlike ordinary best-effort sync, this path is
     /// fail-closed: every per-record result must succeed or invite preparation
     /// throws and the user can retry without sending an incomplete household.
-    /// `deleting` lists task and completion ids that must not be in the zone
-    /// (personal ones): a household shared before may still hold their
-    /// records. A record already gone counts as deleted.
+    /// `deleting` lists task and completion ids, and `deletingSupplies` lists
+    /// personal-only supply names, that must not be in the zone: a household
+    /// shared before may still hold their records. A record already gone
+    /// counts as deleted.
     func uploadInitialShareSnapshot(
         tasks: [HouseholdTask],
         profile: UserProfile,
         completions: [TaskCompletion],
         supplyStock: [String: SupplyStock] = [:],
         deleting deletedIDs: Set<UUID> = [],
+        deletingSupplies deletedSupplyNames: Set<String> = [],
         household: Household
     ) async throws {
         guard isAvailable else {
@@ -401,15 +408,19 @@ final class CloudKitSync {
         let zoneID = zoneID(for: household)
         let rootID = rootRecordID(for: household)
         let db = recordDatabase(for: household)
-        // Personal tasks and their completions stay on the user's devices
-        // and are not part of the snapshot a new participant receives.
-        let records = tasks.filter { !$0.isPersonal }.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
+        // Personal tasks, their completions, and supplies not referenced by
+        // any shared task stay on the user's devices and are not part of the
+        // snapshot a new participant receives.
+        let sharedTasks = tasks.filter { !$0.isPersonal }
+        let shareableSupplyStock = DataStore.shareableSupplyStock(supplyStock, for: sharedTasks)
+        let records = sharedTasks.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
             + completions.filter { !$0.isPersonal }.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
-            + SupplyStockRecord.records(supplyStock, zoneID: zoneID, parentRecordID: rootID)
+            + SupplyStockRecord.records(shareableSupplyStock, zoneID: zoneID, parentRecordID: rootID)
             // Other members' cached profiles may be stale. Only their own
             // devices can authoritatively publish their profile changes.
             + [profile.toCKRecord(zoneID: zoneID, parentRecordID: rootID)]
         let recordsToDelete = deletedIDs.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) }
+            + deletedSupplyNames.map { SupplyStockRecord.recordID(for: $0, zoneID: zoneID) }
 
         // Keep the combined save + delete count within CloudKit's operation
         // limit while retaining exact per-record validation for every batch.

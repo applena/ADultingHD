@@ -298,6 +298,7 @@ extension DataStore {
     private func updateTaskWhileSerialized(_ task: HouseholdTask) async {
         if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
             let previousIsPersonal = tasks[idx].isPersonal
+            let previousSupplies = tasks[idx].supplies
             var updated = normalizePersonalAssignment(task)
             if tasks[idx].recurrenceRule != updated.recurrenceRule {
                 // Editing the recurrence rule of a task that's never been
@@ -319,11 +320,12 @@ extension DataStore {
             tasks[idx] = updated
             syncReminder(for: updated)
             switch (previousIsPersonal, updated.isPersonal) {
-            case (false, true): await makePersonalWhileSerialized(updated)
+            case (false, true): await makePersonalWhileSerialized(updated, previousSupplies: previousSupplies)
             case (true, false):
                 // Its earlier completions stay personal; from now on it is
                 // pushed like any changed shared task.
                 await cloudSync.cancelDeletion(of: updated.id, in: activeHouseholdId)
+                await cloudSync.cancelSupplyDeletion(of: Set(updated.supplies), in: activeHouseholdId)
                 await persistActiveTasksWhileSerialized()
             default: await persistActiveTasksWhileSerialized()
             }
@@ -331,15 +333,18 @@ extension DataStore {
     }
 
     /// A shared task made personal leaves the household's zone, with this
-    /// household's completions of it: housemates' devices drop them as
-    /// deleted, and the user's other devices get them back as personal
-    /// through iCloud Documents.
-    private func makePersonalWhileSerialized(_ task: HouseholdTask) async {
+    /// household's completions of it and any supplies no longer referenced by
+    /// a remaining shared task: housemates' devices drop them as deleted, and
+    /// the user's other devices get them back as personal through iCloud Documents.
+    private func makePersonalWhileSerialized(_ task: HouseholdTask, previousSupplies: [String]) async {
         let householdID = activeHouseholdId
         let before = completions
         completions = TaskCompletion.markingPersonal(completions, taskIDs: [task.id], in: householdID)
         let marked = zip(before, completions).filter { !$0.isPersonal && $1.isPersonal }.map(\.1.id)
+        let remainingSharedSupplies = Self.sharedSupplyNames(in: tasks)
+        let orphanedSupplies = Set(previousSupplies).union(task.supplies).subtracting(remainingSharedSupplies)
         await queueCloudDeletion(of: Set(marked).union([task.id]), in: householdID)
+        await queueCloudSupplyDeletion(of: orphanedSupplies, in: householdID)
         await saveCurrentWorkspaceWhileSerialized(savesProfile: false)
     }
 

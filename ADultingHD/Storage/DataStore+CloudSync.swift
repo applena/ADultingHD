@@ -34,17 +34,47 @@ extension DataStore {
 
     // MARK: - CloudKit push queue
 
+    /// Supplies referenced by at least one non-personal task.
+    nonisolated static func sharedSupplyNames(in tasks: [HouseholdTask]) -> Set<String> {
+        Set(tasks.lazy.filter { !$0.isPersonal }.flatMap(\.supplies))
+    }
+
+    /// Filters `supplyStock` to supplies referenced by at least one shared task.
+    /// Supplies used exclusively by personal tasks (or unreferenced by any shared
+    /// task) stay local / iCloud-Documents-only and never upload to CloudKit.
+    nonisolated static func shareableSupplyStock(
+        _ stock: [String: SupplyStock],
+        for tasks: [HouseholdTask]
+    ) -> [String: SupplyStock] {
+        let shared = sharedSupplyNames(in: tasks)
+        return stock.filter { shared.contains($0.key) }
+    }
+
+    /// Supplies referenced by personal tasks or present in `supplyStock` that
+    /// no shared task references. Used when re-sharing to purge stale
+    /// `SupplyStock` records from the zone.
+    nonisolated static func personalOnlySupplyNames(
+        in tasks: [HouseholdTask],
+        supplyStock: [String: SupplyStock]
+    ) -> Set<String> {
+        let shared = sharedSupplyNames(in: tasks)
+        return Set(tasks.lazy.filter(\.isPersonal).flatMap(\.supplies))
+            .union(supplyStock.keys)
+            .subtracting(shared)
+    }
+
     /// Queue whatever in `householdID` differs from its CloudKit mirror.
     /// Call with the workspace lock held; the network work happens later.
     func enqueueCloudPush(for householdID: UUID) {
         guard let target = cloudKitSyncTarget(for: householdID) else { return }
+        let sharedTasks = tasks.filter { !$0.isPersonal }
         cloudSync.enqueue(.init(
             target: target,
-            // Personal tasks and their completions never go to the zone.
-            tasks: tasks.filter { !$0.isPersonal },
+            // Personal tasks, their completions, and personal-only supplies never go to the zone.
+            tasks: sharedTasks,
             completions: completions,
             profile: profile,
-            supplyStock: supplyStock
+            supplyStock: Self.shareableSupplyStock(supplyStock, for: sharedTasks)
         ))
     }
 
@@ -62,6 +92,14 @@ extension DataStore {
         guard !ids.isEmpty,
               householdIndex.households.first(where: { $0.id == householdID })?.isCloudBacked == true else { return }
         await cloudSync.queueDeletion(of: ids, in: householdID)
+    }
+
+    /// Remember to delete these supply stock records from a shared household's
+    /// zone; the next push sends them, and retries until they land.
+    func queueCloudSupplyDeletion(of supplies: Set<String>, in householdID: UUID) async {
+        guard !supplies.isEmpty,
+              householdIndex.households.first(where: { $0.id == householdID })?.isCloudBacked == true else { return }
+        await cloudSync.queueSupplyDeletion(of: supplies, in: householdID)
     }
 
 
@@ -362,21 +400,34 @@ extension DataStore {
         defaults.set(true, forKey: PrefKey.householdSharingEnabled)
         await ckSync.setupSubscriptions(for: target)
         let sharedTarget = householdIndex.households.first(where: { $0.id == target.id }) ?? target
+        try await uploadInitialShareSnapshotWhileSerialized(for: sharedTarget)
+        return PreparedHouseholdShare(
+            share: share,
+            container: ckSync.cloudContainer,
+            householdID: sharedTarget.id,
+            householdName: sharedTarget.name
+        )
+    }
+
+    func uploadInitialShareSnapshotWhileSerialized(for sharedTarget: Household) async throws {
         // This is still inside HouseholdWorkspaceStore's serialized boundary.
         // The throwing upload prevents a newer task/profile save from reaching
         // CloudKit first and prevents presenting an incomplete share.
         let sharedTasks = tasks.filter { !$0.isPersonal }
-        let shareableCompletions = Self.completionsForSharing(completions, householdID: target.id)
+        let shareableCompletions = Self.completionsForSharing(completions, householdID: sharedTarget.id)
+        let shareableStock = Self.shareableSupplyStock(supplyStock, for: sharedTasks)
         // A household shared before may still hold records of tasks made
-        // personal while it wasn't shared.
+        // personal while it wasn't shared, or supplies only personal tasks use.
         let personalRecordIDs = Set(tasks.filter(\.isPersonal).map(\.id))
-            .union(completions.filter { $0.isPersonal && $0.householdId == target.id }.map(\.id))
+            .union(completions.filter { $0.isPersonal && $0.householdId == sharedTarget.id }.map(\.id))
+        let personalOnlySupplies = Self.personalOnlySupplyNames(in: tasks, supplyStock: supplyStock)
         try await ckSync.uploadInitialShareSnapshot(
             tasks: sharedTasks,
             profile: profile,
             completions: shareableCompletions,
-            supplyStock: supplyStock,
+            supplyStock: shareableStock,
             deleting: personalRecordIDs,
+            deletingSupplies: personalOnlySupplies,
             household: sharedTarget
         )
         cloudSync.recordShareSnapshot(
@@ -384,13 +435,7 @@ extension DataStore {
             tasks: sharedTasks,
             completionIDs: shareableCompletions.map(\.id),
             profile: profile,
-            supplyStock: supplyStock
-        )
-        return PreparedHouseholdShare(
-            share: share,
-            container: ckSync.cloudContainer,
-            householdID: sharedTarget.id,
-            householdName: sharedTarget.name
+            supplyStock: shareableStock
         )
     }
 }

@@ -106,12 +106,14 @@ final class CloudKitPushTests: XCTestCase {
         sync = CloudKitSync(owned: owned, joined: FakeRecordDatabase())
     }
 
-    private func task(_ name: String) -> HouseholdTask {
-        HouseholdTask(
+    private func task(_ name: String, supplies: [String] = [], isPersonal: Bool = false) -> HouseholdTask {
+        var task = HouseholdTask(
             id: UUID(), name: name, description: "", room: "Kitchen",
             frequency: .daily, estimatedMinutes: 10, difficulty: .easy,
-            supplies: [], isActive: true
+            supplies: supplies, isActive: true
         )
+        task.isPersonal = isPersonal
+        return task
     }
 
     private func sharedHousehold() -> Household {
@@ -446,6 +448,9 @@ final class CloudKitPushTests: XCTestCase {
 
     func testChangingASupplyLevelSendsOnlyThatSupply() async throws {
         let data = try await sharedStore()
+        await data.addCustomTask(task("Scrub sink", supplies: ["Dish soap"]))
+        await data.waitForCloudPushes()
+        owned.reset()
 
         await data.setSupplyStock("Dish soap", stock: .low)
         await data.waitForCloudPushes()
@@ -463,6 +468,7 @@ final class CloudKitPushTests: XCTestCase {
 
     func testPulledSupplyLevelsReplaceLocalOnesAndAreNotSentBack() async throws {
         let data = try await sharedStore()
+        await data.addCustomTask(task("Kitchen reset", supplies: ["Sponges", "Trash bags"]))
         await data.setSupplyStock("Sponges", stock: .inStock)
         await data.waitForCloudPushes()
         let household = data.activeHousehold
@@ -480,5 +486,105 @@ final class CloudKitPushTests: XCTestCase {
         XCTAssertEqual(data.supplyStock["Sponges"], .out)
         XCTAssertEqual(data.supplyStock["Trash bags"], .low)
         XCTAssertFalse(owned.savedRecords.contains { $0.recordType == RecordType.supplyStock })
+    }
+
+    func testPersonalOnlySupplyStockNeverUploadsToCloudKit() async throws {
+        let data = try await sharedStore()
+        await data.addCustomTask(task("Skincare", supplies: ["Private serum"], isPersonal: true))
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        await data.setSupplyStock("Private serum", stock: .low)
+        await data.setSupplyStock("Unreferenced item", stock: .out)
+        await data.waitForCloudPushes()
+
+        XCTAssertEqual(data.supplyStock["Private serum"], .low)
+        XCTAssertEqual(data.supplyStock["Unreferenced item"], .out)
+        XCTAssertTrue(
+            owned.savedRecords.filter { $0.recordType == RecordType.supplyStock }.isEmpty,
+            "Supplies used only by personal tasks or unreferenced by shared tasks must stay local"
+        )
+        XCTAssertTrue(owned.requests.isEmpty)
+    }
+
+    func testSupplyUsedByBothSharedAndPersonalTaskStillSyncsToCloudKit() async throws {
+        let data = try await sharedStore()
+        await data.addCustomTask(task("Wipe counters", supplies: ["Paper towels"]))
+        await data.addCustomTask(task("Desk tidy", supplies: ["Paper towels", "Monitor wipes"], isPersonal: true))
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        await data.setSupplyStock("Paper towels", stock: .low)
+        await data.setSupplyStock("Monitor wipes", stock: .out)
+        await data.waitForCloudPushes()
+
+        let savedSupplies = owned.savedRecords.compactMap(SupplyStockRecord.decode)
+        XCTAssertEqual(savedSupplies.map(\.supply), ["Paper towels"])
+        XCTAssertEqual(savedSupplies.map(\.stock), [.low])
+    }
+
+    func testInitialShareSnapshotExcludesPersonalOnlySuppliesAndDeletesStaleOnes() async throws {
+        let data = try await sharedStore()
+        let sharedTask = task("Wipe counters", supplies: ["Paper towels", "All-purpose spray"])
+        let personalTask = task("Skincare", supplies: ["Paper towels", "Private serum"], isPersonal: true)
+        await data.addCustomTask(sharedTask)
+        await data.addCustomTask(personalTask)
+        await data.setSupplyStock("Paper towels", stock: .inStock)
+        await data.setSupplyStock("Private serum", stock: .low)
+        await data.setSupplyStock("Orphaned supply", stock: .out)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        let household = data.activeHousehold
+        let zone = zoneID(household)
+        try await data.uploadInitialShareSnapshotWhileSerialized(for: household)
+
+        let savedSupplies = owned.savedRecords.compactMap(SupplyStockRecord.decode)
+        XCTAssertEqual(savedSupplies.map(\.supply), ["Paper towels"])
+        XCTAssertEqual(savedSupplies.map(\.stock), [.inStock])
+
+        let deletedNames = Set(owned.requests.flatMap(\.deleted))
+        XCTAssertTrue(deletedNames.contains(personalTask.id.uuidString))
+        XCTAssertTrue(deletedNames.contains(SupplyStockRecord.recordID(for: "Private serum", zoneID: zone).recordName))
+        XCTAssertTrue(deletedNames.contains(SupplyStockRecord.recordID(for: "Orphaned supply", zoneID: zone).recordName))
+        XCTAssertFalse(deletedNames.contains(SupplyStockRecord.recordID(for: "Paper towels", zoneID: zone).recordName))
+        XCTAssertFalse(deletedNames.contains(SupplyStockRecord.recordID(for: "All-purpose spray", zoneID: zone).recordName))
+    }
+
+    func testMakingSharedTaskPersonalDeletesOrphanedSupplyRecordsWhileKeepingLocalStock() async throws {
+        let data = try await sharedStore()
+        var bathTask = task("Clean tub", supplies: ["Tub scrub", "Sponges"])
+        let sinkTask = task("Clean sink", supplies: ["Sponges"])
+        await data.addCustomTask(bathTask)
+        await data.addCustomTask(sinkTask)
+        await data.setSupplyStock("Tub scrub", stock: .low)
+        await data.setSupplyStock("Sponges", stock: .inStock)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        bathTask.isPersonal = true
+        await data.updateTask(bathTask)
+        await data.waitForCloudPushes()
+
+        let zone = zoneID(data.activeHousehold)
+        let tubScrubRecordName = SupplyStockRecord.recordID(for: "Tub scrub", zoneID: zone).recordName
+        let spongesRecordName = SupplyStockRecord.recordID(for: "Sponges", zoneID: zone).recordName
+        XCTAssertEqual(
+            owned.requests,
+            [.init(saved: [], deleted: [bathTask.id.uuidString, tubScrubRecordName].sorted())]
+        )
+        XCTAssertFalse(owned.requests.flatMap(\.deleted).contains(spongesRecordName),
+                       "Sponges is still referenced by a remaining shared task")
+        XCTAssertEqual(data.supplyStock["Tub scrub"], .low, "Local supply stock stays intact")
+        XCTAssertEqual(data.supplyStock["Sponges"], .inStock)
+        let state = await data.cloudSync.syncState(for: data.activeHouseholdId)
+        XCTAssertTrue(state.pendingSupplyDeletions.isEmpty, "The supply deletion landed")
+
+        // Making the task shared again re-uploads its supply stock.
+        owned.reset()
+        bathTask.isPersonal = false
+        await data.updateTask(bathTask)
+        await data.waitForCloudPushes()
+        XCTAssertEqual(owned.savedRecords.compactMap(SupplyStockRecord.decode).map(\.supply), ["Tub scrub"])
     }
 }
