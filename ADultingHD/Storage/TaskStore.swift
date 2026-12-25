@@ -1024,7 +1024,7 @@ actor TaskStore {
     func exportBackup(householdId: UUID, mirrors: [UUID: TaskMirror]) -> Data? {
         let mirror = mirrors[householdId] ?? .all
         let exportedTasks = loadTasks(for: householdId, mirror: mirror)
-        let sharedSupplies = Set(exportedTasks.filter(\.isShared).flatMap(\.supplies))
+        let sharedSupplies = DataStore.sharedSupplyNames(in: exportedTasks)
         let backup = AppBackup(
             version: AppBackup.currentVersion,
             exported: ISO8601DateFormatter().string(from: Date()),
@@ -1075,7 +1075,7 @@ actor TaskStore {
             knownHouseholdIds: Set(mirrors.keys)
         )
         let destinationMirror = mirrors[householdId] ?? .all
-        let destinationSharedSupplies = Set(sanitized.tasks.filter(\.isShared).flatMap(\.supplies))
+        let destinationSharedSupplies = DataStore.sharedSupplyNames(in: sanitized.tasks)
         do {
             try writeTaskFiles(sanitized.tasks, for: householdId, mirror: destinationMirror)
         } catch {
