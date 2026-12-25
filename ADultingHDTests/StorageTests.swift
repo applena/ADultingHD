@@ -235,4 +235,96 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(tasksAfterDecode.map(\.id), [task.id], "Decoding for preview must not change stored data")
         XCTAssertNil(TaskStore.decodeBackup(Data("not json".utf8)))
     }
+
+    func testResetAllDataRemovesAllLocalAndICloudFilesAndResetsState() async throws {
+        let localDir = try temporaryDirectory()
+        let cloudDir = try temporaryDirectory()
+        let store = TaskStore(directory: localDir, cloudDirectory: cloudDir)
+        let householdId = UUID()
+        let fm = FileManager.default
+
+        // Seed local and iCloud files: current, legacy flat, pre-split,
+        // recovery, bootstrap, nested household dirs, and reconciliation marker.
+        let localSubdir = localDir.appendingPathComponent("households/\(householdId.uuidString)", isDirectory: true)
+        let cloudSubdir = cloudDir.appendingPathComponent("households/\(householdId.uuidString)", isDirectory: true)
+        try fm.createDirectory(at: localSubdir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: cloudSubdir, withIntermediateDirectories: true)
+
+        let invalidJSON = Data("{not valid json".utf8)
+        let sampleData = Data("{}".utf8)
+        for name in [
+            "tasks.json", "supply_stock.json", "household.json",
+            "completions.json", "households.json", "device_state.json",
+            "completions.json.pre-split",
+            "profile.json.recovery-1234",
+            "households.json.bootstrap-5678",
+        ] {
+            try sampleData.write(to: localDir.appendingPathComponent(name))
+        }
+        try invalidJSON.write(to: localDir.appendingPathComponent("profile.json"))
+        try sampleData.write(to: localSubdir.appendingPathComponent("tasks.json"))
+
+        for name in [
+            "tasks.json", "supply_stock.json", "household.json",
+            "completions.json", "households.json",
+            "tasks.json.recovery-9999",
+        ] {
+            try sampleData.write(to: cloudDir.appendingPathComponent(name))
+        }
+        try invalidJSON.write(to: cloudDir.appendingPathComponent("profile.json"))
+        try sampleData.write(to: cloudSubdir.appendingPathComponent("tasks.json"))
+
+        // Populate in-memory actor state: unreadableFiles + reconciliationMarkerExists.
+        _ = await store.loadProfile()
+        await store.beginCloudReconciliation()
+        let awaitingBefore = await store.isAwaitingCloudReconciliation
+        XCTAssertTrue(awaitingBefore)
+
+        await store.resetAllData()
+
+        let remainingLocal = try fm.contentsOfDirectory(at: localDir, includingPropertiesForKeys: nil)
+        let remainingCloud = try fm.contentsOfDirectory(at: cloudDir, includingPropertiesForKeys: nil)
+        XCTAssertTrue(remainingLocal.isEmpty, "Expected empty local dir, found: \(remainingLocal.map(\.lastPathComponent))")
+        XCTAssertTrue(remainingCloud.isEmpty, "Expected empty iCloud dir, found: \(remainingCloud.map(\.lastPathComponent))")
+        let awaitingAfter = await store.isAwaitingCloudReconciliation
+        XCTAssertFalse(awaitingAfter, "Reconciliation marker state should be cleared on reset")
+
+        // Post-reset save must mirror to iCloud (reconciliation cleared) and
+        // must not create a recovery copy (unreadableFiles cleared).
+        let saved = await store.saveProfile(UserProfile())
+        XCTAssertTrue(saved)
+        XCTAssertTrue(fm.fileExists(atPath: cloudDir.appendingPathComponent("profile.json").path))
+        let localAfterSave = try fm.contentsOfDirectory(at: localDir, includingPropertiesForKeys: nil)
+        XCTAssertFalse(localAfterSave.contains { $0.lastPathComponent.contains(".recovery-") })
+    }
+
+    @MainActor
+    func testCloudKitZoneCacheRemoveAllClearsFilesMemoryAndInvalidatesStaleWrites() throws {
+        let cacheDir = try temporaryDirectory()
+        let cache = CloudKitZoneCache(directory: cacheDir)
+        let fm = FileManager.default
+
+        // Orphaned cache file for a zone no longer in memory or householdIndex.
+        let orphanURL = cacheDir.appendingPathComponent("orphaned-zone.plist")
+        try Data("orphan".utf8).write(to: orphanURL)
+
+        var zone = cache.zone("owner|zone-a")
+        zone.token = Data("token-1".utf8)
+        cache.store(zone, for: "owner|zone-a")
+
+        // Capture a copy before removeAll() to simulate an in-flight fetch.
+        var inFlight = cache.zone("owner|zone-a")
+        inFlight.token = Data("token-2".utf8)
+
+        cache.removeAll()
+
+        let remaining = try fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)
+        XCTAssertTrue(remaining.isEmpty, "All persisted zone cache files should be removed")
+        XCTAssertNil(cache.zone("owner|zone-a").token)
+
+        // A stale write captured before removeAll() must be ignored.
+        cache.store(inFlight, for: "owner|zone-a")
+        XCTAssertNil(cache.zone("owner|zone-a").token)
+        XCTAssertTrue(try fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil).isEmpty)
+    }
 }

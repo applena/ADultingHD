@@ -83,4 +83,13 @@ where Invitation.ID == String, OnboardingShare.ID == String {
     func clearOnboarding(_ id: String? = nil) {
         if id == nil || onboardingShare?.id == id { onboardingShare = nil }
     }
+
+    /// Clears all pending, queued, onboarding, and accepted invitation state.
+    func resetAll() {
+        pending = nil
+        queued.removeAll()
+        onboardingShare = nil
+        acceptedInfo.removeAll()
+        linkError = nil
+    }
 }

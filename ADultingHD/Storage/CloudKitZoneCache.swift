@@ -110,6 +110,21 @@ final class CloudKitZoneCache {
         try? FileManager.default.removeItem(at: fileURL(key, in: directory))
     }
 
+    func removeAll() {
+        for key in Set(zones.keys).union(removals.keys) {
+            removals[key, default: 0] += 1
+        }
+        zones.removeAll()
+        guard let directory,
+              let entries = try? FileManager.default.contentsOfDirectory(
+                  at: directory,
+                  includingPropertiesForKeys: nil
+              ) else { return }
+        for entry in entries {
+            try? FileManager.default.removeItem(at: entry)
+        }
+    }
+
     private func load(_ key: String) -> Zone? {
         guard let directory,
               let data = try? Data(contentsOf: fileURL(key, in: directory)),

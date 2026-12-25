@@ -338,6 +338,12 @@ final class HouseholdSyncCoordinator {
         mirrors[householdID] = nil
     }
 
+    /// Drops all cached mirrors and per-household sync states.
+    func resetAll() {
+        mirrors.removeAll()
+        syncStates.removeAll()
+    }
+
     /// Lets queued pushes land before a pull or cloud cleanup reads the zone.
     func waitForPushes() async {
         await pushTail?.value

@@ -906,26 +906,24 @@ actor TaskStore {
     // MARK: - Reset
 
     func resetAllData() {
-        // Remove legacy flat files
-        try? fileManager.removeItem(at: tasksURL)
-        try? fileManager.removeItem(at: supplyStockURL)
-        try? fileManager.removeItem(at: householdURL)
-        // Remove global files
-        try? fileManager.removeItem(at: profileURL)
-        try? fileManager.removeItem(at: completionsURL)
-        writtenCompletions = [:]
-        // Remove household directories (both local and iCloud)
-        let localHouseholds = documentsURL.appendingPathComponent("households", isDirectory: true)
-        try? fileManager.removeItem(at: localHouseholds)
+        removeAllItems(in: documentsURL)
         if let cloud = iCloudURL {
-            try? fileManager.removeItem(at: cloud.appendingPathComponent("households", isDirectory: true))
+            removeAllItems(in: cloud)
         }
-        try? fileManager.removeItem(at: householdIndexURL)
-        try? fileManager.removeItem(at: deviceStateURL)
+        unreadableFiles.removeAll()
+        writtenCompletions = [:]
         lastSavedActiveHouseholdId = nil
-        if let cloudIndex = cloudURL(for: Self.indexFilename) {
-            try? fileManager.removeItem(at: cloudIndex)
-        }
+        reconciliationMarkerExists = false
         logger.info("All data reset")
+    }
+
+    private func removeAllItems(in directory: URL) {
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        for entry in entries {
+            try? fileManager.removeItem(at: entry)
+        }
     }
 }

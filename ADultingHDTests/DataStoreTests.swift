@@ -970,4 +970,103 @@ final class DataStoreTests: XCTestCase {
         XCTAssertEqual(targets.confirmed.map(\.id), [joined.id])
         XCTAssertTrue(targets.ambiguous.isEmpty)
     }
+
+    func testResetAllClearsZoneCachesCoordinatorsInMemoryStateAndNotifications() async throws {
+        let localDir = try temporaryDirectory()
+        let cloudDir = try temporaryDirectory()
+        let zoneCacheDir = try temporaryDirectory()
+        let store = TaskStore(directory: localDir, cloudDirectory: cloudDir)
+        let ckSync = CloudKitSync(
+            owned: FakeRecordDatabase(),
+            joined: FakeRecordDatabase(),
+            zoneCacheDirectory: zoneCacheDir
+        )
+        let dataStore = DataStore.isolated(store: store, ckSync: ckSync)
+        await dataStore.load()
+
+        let previousHouseholdID = dataStore.activeHouseholdId
+
+        // Seed an orphaned CloudKit zone cache file for a zone not in householdIndex.
+        let orphanZoneFile = zoneCacheDir.appendingPathComponent("removed-owner%7Cold-zone.plist")
+        try Data("cached".utf8).write(to: orphanZoneFile)
+
+        // Seed HouseholdSyncCoordinator state.
+        await dataStore.cloudSync.queueDeletion(of: [UUID()], in: previousHouseholdID)
+        dataStore.cloudSync.recordShareSnapshot(
+            of: previousHouseholdID,
+            tasks: [],
+            completionIDs: [],
+            profile: dataStore.profile,
+            supplyStock: ["Soap": .low]
+        )
+
+        // Seed HouseholdInvitationCoordinator state (pending, queued, linkError).
+        let shareInfo = HouseholdShareInfo(
+            shareRecordName: "share-1",
+            zoneName: "Household-1",
+            ownerUserRecordName: "_owner",
+            title: "Home 1",
+            inviterName: "Alex"
+        )
+        dataStore.invitations.stage(.init(
+            id: "inv-1", householdName: "Home 1", inviterName: "Alex",
+            existingHouseholdID: nil, info: shareInfo, accept: { shareInfo }
+        ))
+        dataStore.invitations.stage(.init(
+            id: "inv-2", householdName: "Home 2", inviterName: "Sam",
+            existingHouseholdID: nil, info: shareInfo, accept: { shareInfo }
+        ))
+        dataStore.invitationLinkError = HouseholdShareDiagnostic(
+            message: "Link failed", code: "ERR", technicalDetails: "detail"
+        )
+
+        // Seed transient in-memory DataStore state.
+        dataStore.householdActivityFeed = [
+            HouseholdActivity(
+                profileId: UUID(), profileName: "Alex", avatarState: AvatarState(),
+                event: .completedTask(name: "Dishes", xp: 10), timestamp: Date()
+            )
+        ]
+        dataStore.pendingNameClash = DataStore.NameClash(
+            householdName: "Home", existingNames: ["Alex"], currentName: "Alex"
+        )
+        dataStore.celebrationQueue = [Celebration(type: .levelUp(2))]
+        dataStore.lostAccessHouseholdIDs = [UUID()]
+        dataStore.cloudSyncProblem = .unreachable
+
+        // Seed NotificationManager streak state.
+        let notificationManager = NotificationManager()
+        notificationManager.syncStreakReminder(streak: 5, lastActiveDate: Date())
+        XCTAssertEqual(notificationManager.streakSnapshot.streak, 5)
+        XCTAssertNotNil(notificationManager.appliedStreakPlan)
+        dataStore.configure(notificationManager: notificationManager)
+
+        try await dataStore.resetAll()
+
+        let remainingZoneCaches = try FileManager.default.contentsOfDirectory(
+            at: zoneCacheDir,
+            includingPropertiesForKeys: nil
+        )
+        XCTAssertTrue(remainingZoneCaches.isEmpty, "All CloudKitZoneCache files should be wiped on reset")
+        XCTAssertTrue(dataStore.householdActivityFeed.isEmpty)
+        XCTAssertNil(dataStore.pendingNameClash)
+        XCTAssertTrue(dataStore.celebrationQueue.isEmpty)
+        XCTAssertTrue(dataStore.lostAccessHouseholdIDs.isEmpty)
+        XCTAssertNil(dataStore.cloudSyncProblem)
+        XCTAssertNil(dataStore.pendingHouseholdInvitation)
+        XCTAssertNil(dataStore.invitationLinkError)
+
+        // Declining after reset confirms the queued invitation was also cleared.
+        dataStore.invitations.decline()
+        XCTAssertNil(dataStore.pendingHouseholdInvitation)
+
+        // CloudSyncCoordinator state for the previous household was cleared.
+        let syncStateAfterReset = await dataStore.cloudSync.syncState(for: previousHouseholdID)
+        XCTAssertTrue(syncStateAfterReset.pendingDeletions.isEmpty)
+
+        // NotificationManager streak state was reset.
+        XCTAssertEqual(notificationManager.streakSnapshot.streak, 0)
+        XCTAssertNil(notificationManager.streakSnapshot.lastActiveDate)
+        XCTAssertNil(notificationManager.appliedStreakPlan)
+    }
 }
