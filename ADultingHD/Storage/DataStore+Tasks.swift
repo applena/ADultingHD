@@ -83,7 +83,8 @@ extension DataStore {
             householdCompletions: activeHouseholdCompletions,
             ownCompletions: personalCompletions,
             now: actionTime,
-            calendar: .current
+            calendar: .current,
+            allowedAchievementIDs: unlocksAllAchievements() ? nil : StoreManager.freeAchievementIDs
         )
         let completion = result.record
 
@@ -184,6 +185,25 @@ extension DataStore {
 
         await saveCurrentWorkspaceWhileSerialized()
         logger.info("Uncompleted '\(completion.taskName)' -\(completion.totalXP + periodBonusTotal)XP")
+    }
+
+    // MARK: - Achievements
+
+    /// Unlocks what a Pro player has already earned. Silent: a batch of old
+    /// milestones shouldn't bury the screen in celebrations. Does nothing
+    /// before the workspace loads; loading runs it itself.
+    func unlockEarnedAchievements() async {
+        await householdWorkspaceStore.withSerializedAccess {
+            await unlockEarnedAchievementsWhileSerialized()
+        }
+    }
+
+    func unlockEarnedAchievementsWhileSerialized() async {
+        guard isLoaded, unlocksAllAchievements() else { return }
+        let earned = RewardEngine.retroactiveAchievements(profile: profile)
+        guard !earned.isEmpty else { return }
+        profile.unlockedAchievements.append(contentsOf: earned)
+        await saveCurrentWorkspaceWhileSerialized()
     }
 
     // MARK: - Task Management
