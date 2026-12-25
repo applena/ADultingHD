@@ -876,10 +876,19 @@ final class HouseholdSyncCoordinator {
         if state != before { await store.saveCloudSyncState(state, for: householdID) }
     }
 
-    /// Drops all cached mirrors and per-household sync states.
+    /// Drops all cached mirrors, unconfirmed failures, and per-household sync states.
     func resetAll() {
+        let knownIDs = Set(mirrors.keys)
+            .union(syncStates.keys)
+            .union(unconfirmed.keys)
+            .union(baselineGenerations.keys)
+        for id in knownIDs {
+            baselineGenerations[id, default: 0] &+= 1
+        }
         mirrors.removeAll()
         syncStates.removeAll()
+        unconfirmed.removeAll()
+        enqueueRevisions.removeAll()
     }
 
     /// Lets queued pushes land before a pull or cloud cleanup reads the zone.
