@@ -49,14 +49,14 @@ struct StatsAggregates {
         var roomCounts: [String: Int] = [:]
         for completion in householdCompletions {
             if let profileID, !completion.isBy(profileID) { continue }
-            completionCount += 1
+            completionCount = completionCount.saturatingAdding(1)
             let date = calendar.startOfDay(for: completion.completedAt)
             var day = days[date] ?? Day(date: date)
-            day.count += 1
-            day.xp += completion.totalXP
+            day.count = day.count.saturatingAdding(1)
+            day.xp = day.xp.saturatingAdding(max(0, completion.totalXP))
             days[date] = day
             if let room = roomByTaskID[completion.taskId] {
-                roomCounts[room, default: 0] += 1
+                roomCounts[room] = (roomCounts[room] ?? 0).saturatingAdding(1)
             }
         }
 

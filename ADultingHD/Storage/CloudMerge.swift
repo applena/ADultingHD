@@ -26,7 +26,12 @@ enum CloudMerge {
         var remotelyDeleted: Set<UUID>
     }
 
-    static func apply(_ payload: CloudKitPayload, to local: Local, householdID: UUID) -> Result {
+    static func apply(
+        _ payload: CloudKitPayload,
+        to local: Local,
+        householdID: UUID,
+        currentProfileID: UUID
+    ) -> Result {
         // Personal tasks and completions live only on the user's devices;
         // the zone never holds them. A task made personal elsewhere left the
         // zone, so it leaves here like any deleted task (this user's other
@@ -50,19 +55,36 @@ enum CloudMerge {
             fetched: payload.recordIDs,
             personal: localPersonalTaskIDs.union(local.completions.filter(\.isPersonal).map(\.id))
         )
-        // Merge completions: union by ID.
-        let localCompletionIDs = Set(local.completions.map(\.id))
-        let newCompletions = payload.completions.filter {
-            cloudTaskIDs.contains($0.taskId)
-                && !localCompletionIDs.contains($0.id)
-                && !local.pendingDeletions.contains($0.id)
+        // Evict remotely deleted records and any previously imported spoofed
+        // completions (created by another CloudKit user, which is immutable
+        // server metadata). Only check creator — not lastModifier — on cached
+        // entries so another participant cannot erase genuine local completions
+        // by touching their remote copy. Compute keptCompletions first so a
+        // remote record corrected to credit its true author can replace an
+        // evicted cached spoof in the same pull.
+        let keptCompletions = local.completions.filter { completion in
+            let matchesHousehold = completion.matchesHouseholdOrLegacy(householdID)
+            let deletedRemotely = remotelyDeleted.contains(completion.id) && matchesHousehold
+            let previouslyImportedSpoof = !completion.isPersonal
+                && matchesHousehold
+                && payload.hasSpoofedAuthorship(for: completion, currentProfileID: currentProfileID, creatorOnly: true)
+            return !deletedRemotely && !previouslyImportedSpoof
+        }
+        // Merge completions: union by ID. Drop any incoming completion authored
+        // or modified by a CloudKit user that contradicts the claimed profile
+        // (for the current user, legacy nil profileId, or any household member
+        // with a known MemberProfile creator), since shared zones grant
+        // read/write to every participant.
+        let keptCompletionIDs = Set(keptCompletions.map(\.id))
+        let newCompletions = payload.completions.filter { completion in
+            cloudTaskIDs.contains(completion.taskId)
+                && !keptCompletionIDs.contains(completion.id)
+                && !local.pendingDeletions.contains(completion.id)
+                && !payload.hasSpoofedAuthorship(for: completion, currentProfileID: currentProfileID)
         }.map { completion in
             var scoped = completion
             scoped.householdId = householdID
             return scoped
-        }
-        let keptCompletions = local.completions.filter {
-            !(remotelyDeleted.contains($0.id) && $0.matchesHouseholdOrLegacy(householdID))
         }
         let completions = (keptCompletions + newCompletions).sorted { $0.completedAt > $1.completedAt }
         let tasks = mergeCloudTasks(
@@ -71,10 +93,14 @@ enum CloudMerge {
         ) + localOnly.filter { !remotelyDeleted.contains($0.id) }
 
         // Queued pushes landed before this pull, so the zone's levels are
-        // the newest anyone set.
-        let stockChanged = payload.supplyStock.contains { local.supplyStock[$0.key] != $0.value }
+        // the newest anyone set — but only apply levels for supplies still
+        // referenced by a shared task so stale/legacy cloud records never
+        // overwrite a newer local level for a personal-only supply.
+        let sharedSupplies = Set(tasks.lazy.filter { !$0.isPersonal }.flatMap(\.supplies))
+        let sharedCloudStock = payload.supplyStock.filter { sharedSupplies.contains($0.key) }
+        let stockChanged = sharedCloudStock.contains { local.supplyStock[$0.key] != $0.value }
         let supplyStock = stockChanged
-            ? local.supplyStock.merging(payload.supplyStock) { _, remote in remote }
+            ? local.supplyStock.merging(sharedCloudStock) { _, remote in remote }
             : nil
 
         return Result(

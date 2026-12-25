@@ -136,12 +136,14 @@ final class CloudKitPushTests: XCTestCase {
         sync = CloudKitSync(owned: owned, joined: FakeRecordDatabase())
     }
 
-    private func task(_ name: String) -> HouseholdTask {
-        HouseholdTask(
+    private func task(_ name: String, supplies: [String] = [], isPersonal: Bool = false) -> HouseholdTask {
+        var task = HouseholdTask(
             id: UUID(), name: name, description: "", room: "Kitchen",
             frequency: .daily, estimatedMinutes: 10, difficulty: .easy,
-            supplies: [], isActive: true
+            supplies: supplies, isActive: true
         )
+        task.isPersonal = isPersonal
+        return task
     }
 
     private func sharedHousehold() -> Household {
@@ -275,7 +277,7 @@ final class CloudKitPushTests: XCTestCase {
 
     /// A loaded store whose active household is shared, with its first full
     /// upload already sent and cleared from the fake.
-    private func sharedStore() async throws -> DataStore {
+    private func sharedStore(ckSync: CloudKitSync? = nil) async throws -> DataStore {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let files = TaskStore(directory: root)
@@ -291,7 +293,7 @@ final class CloudKitPushTests: XCTestCase {
         index.households[0].shareRecordName = "cloudkit.share"
         await files.saveHouseholdIndex(index)
 
-        let data = DataStore.isolated(store: files, ckSync: sync)
+        let data = DataStore.isolated(store: files, ckSync: ckSync ?? sync)
         await data.load()
         await data.addCustomTask(task("Dishes"))
         await data.waitForCloudPushes()
@@ -580,6 +582,9 @@ final class CloudKitPushTests: XCTestCase {
 
     func testChangingASupplyLevelSendsOnlyThatSupply() async throws {
         let data = try await sharedStore()
+        await data.addCustomTask(task("Scrub sink", supplies: ["Dish soap"]))
+        await data.waitForCloudPushes()
+        owned.reset()
 
         await data.setSupplyStock("Dish soap", stock: .low)
         await data.waitForCloudPushes()
@@ -597,6 +602,7 @@ final class CloudKitPushTests: XCTestCase {
 
     func testPulledSupplyLevelsReplaceLocalOnesAndAreNotSentBack() async throws {
         let data = try await sharedStore()
+        await data.addCustomTask(task("Kitchen reset", supplies: ["Sponges", "Trash bags"]))
         await data.setSupplyStock("Sponges", stock: .inStock)
         await data.waitForCloudPushes()
         let household = data.activeHousehold
@@ -668,5 +674,308 @@ final class CloudKitPushTests: XCTestCase {
 
         XCTAssertEqual(result, .noData)
         XCTAssertEqual(owned.zoneFetches.count, fetches)
+    }
+
+    // MARK: - Personal supply stock filtering
+
+    func testPersonalOnlySupplyStockNeverUploadsToCloudKit() async throws {
+        let data = try await sharedStore()
+        await data.addCustomTask(task("Skincare", supplies: ["Private serum"], isPersonal: true))
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        await data.setSupplyStock("Private serum", stock: .low)
+        await data.setSupplyStock("Unreferenced item", stock: .out)
+        await data.waitForCloudPushes()
+
+        XCTAssertEqual(data.supplyStock["Private serum"], .low)
+        XCTAssertEqual(data.supplyStock["Unreferenced item"], .out)
+        XCTAssertTrue(
+            owned.savedRecords.filter { $0.recordType == RecordType.supplyStock }.isEmpty,
+            "Supplies used only by personal tasks or unreferenced by shared tasks must stay local"
+        )
+        XCTAssertTrue(owned.requests.isEmpty)
+    }
+
+    func testSupplyUsedByBothSharedAndPersonalTaskStillSyncsToCloudKit() async throws {
+        let data = try await sharedStore()
+        await data.addCustomTask(task("Wipe counters", supplies: ["Paper towels"]))
+        await data.addCustomTask(task("Desk tidy", supplies: ["Paper towels", "Monitor wipes"], isPersonal: true))
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        await data.setSupplyStock("Paper towels", stock: .low)
+        await data.setSupplyStock("Monitor wipes", stock: .out)
+        await data.waitForCloudPushes()
+
+        let savedSupplies = owned.savedRecords.compactMap(SupplyStockRecord.decode)
+        XCTAssertEqual(savedSupplies.map(\.supply), ["Paper towels"])
+        XCTAssertEqual(savedSupplies.map(\.stock), [.low])
+    }
+
+    func testInitialShareSnapshotExcludesPersonalOnlySuppliesAndDeletesStaleOnes() async throws {
+        let data = try await sharedStore()
+        let sharedTask = task("Wipe counters", supplies: ["Paper towels", "All-purpose spray"])
+        let personalTask = task("Skincare", supplies: ["Paper towels", "Private serum"], isPersonal: true)
+        await data.addCustomTask(sharedTask)
+        await data.addCustomTask(personalTask)
+        await data.setSupplyStock("Paper towels", stock: .inStock)
+        await data.setSupplyStock("Private serum", stock: .low)
+        await data.setSupplyStock("Orphaned supply", stock: .out)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        let household = data.activeHousehold
+        let zone = zoneID(household)
+        // Simulate a stale cloud-only supply record uploaded by an older client
+        // that is absent from both local tasks and local supplyStock.
+        owned.stored[RecordType.supplyStock] = [
+            SupplyStockRecord.record(supply: "Cloud-only stale supply", stock: .low, zoneID: zone),
+            SupplyStockRecord.record(supply: "Paper towels", stock: .inStock, zoneID: zone),
+        ]
+        try await data.uploadInitialShareSnapshotWhileSerialized(for: household)
+
+        let savedSupplies = owned.savedRecords.compactMap(SupplyStockRecord.decode)
+        XCTAssertEqual(savedSupplies.map(\.supply), ["Paper towels"])
+        XCTAssertEqual(savedSupplies.map(\.stock), [.inStock])
+
+        let deletedNames = Set(owned.requests.flatMap(\.deleted))
+        XCTAssertTrue(deletedNames.contains(personalTask.id.uuidString))
+        XCTAssertTrue(deletedNames.contains(SupplyStockRecord.recordID(for: "Private serum", zoneID: zone).recordName))
+        XCTAssertTrue(deletedNames.contains(SupplyStockRecord.recordID(for: "Orphaned supply", zoneID: zone).recordName))
+        XCTAssertTrue(deletedNames.contains(SupplyStockRecord.recordID(for: "Cloud-only stale supply", zoneID: zone).recordName))
+        XCTAssertFalse(deletedNames.contains(SupplyStockRecord.recordID(for: "Paper towels", zoneID: zone).recordName))
+        XCTAssertFalse(deletedNames.contains(SupplyStockRecord.recordID(for: "All-purpose spray", zoneID: zone).recordName))
+    }
+
+    func testMakingSharedTaskPersonalDeletesOrphanedSupplyRecordsWhileKeepingLocalStock() async throws {
+        let data = try await sharedStore()
+        var bathTask = task("Clean tub", supplies: ["Tub scrub", "Sponges"])
+        let sinkTask = task("Clean sink", supplies: ["Sponges"])
+        await data.addCustomTask(bathTask)
+        await data.addCustomTask(sinkTask)
+        await data.setSupplyStock("Tub scrub", stock: .low)
+        await data.setSupplyStock("Sponges", stock: .inStock)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        bathTask.isPersonal = true
+        await data.updateTask(bathTask)
+        await data.waitForCloudPushes()
+
+        let zone = zoneID(data.activeHousehold)
+        let tubScrubRecordName = SupplyStockRecord.recordID(for: "Tub scrub", zoneID: zone).recordName
+        let spongesRecordName = SupplyStockRecord.recordID(for: "Sponges", zoneID: zone).recordName
+        XCTAssertEqual(
+            owned.requests,
+            [.init(saved: [], deleted: [bathTask.id.uuidString, tubScrubRecordName].sorted())]
+        )
+        XCTAssertFalse(owned.requests.flatMap(\.deleted).contains(spongesRecordName),
+                       "Sponges is still referenced by a remaining shared task")
+        XCTAssertEqual(data.supplyStock["Tub scrub"], .low, "Local supply stock stays intact")
+        XCTAssertEqual(data.supplyStock["Sponges"], .inStock)
+        let state = await data.cloudSync.syncState(for: data.activeHouseholdId)
+        XCTAssertTrue(state.pendingSupplyDeletions.isEmpty, "The supply deletion landed")
+
+        // Making the task shared again re-uploads its supply stock.
+        owned.reset()
+        bathTask.isPersonal = false
+        await data.updateTask(bathTask)
+        await data.waitForCloudPushes()
+        XCTAssertEqual(owned.savedRecords.compactMap(SupplyStockRecord.decode).map(\.supply), ["Tub scrub"])
+    }
+
+    func testRemovingSupplyFromLastSharedTaskDeletesItsCloudRecord() async throws {
+        let data = try await sharedStore()
+        var wipeTask = task("Wipe counters", supplies: ["Counter spray", "Paper towels"])
+        let personalTask = task("Skincare", supplies: ["Counter spray"], isPersonal: true)
+        await data.addCustomTask(wipeTask)
+        await data.addCustomTask(personalTask)
+        await data.setSupplyStock("Counter spray", stock: .low)
+        await data.setSupplyStock("Paper towels", stock: .inStock)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        wipeTask.supplies = ["Paper towels"]
+        await data.updateTask(wipeTask)
+        await data.waitForCloudPushes()
+
+        let zone = zoneID(data.activeHousehold)
+        let counterSprayRecordName = SupplyStockRecord.recordID(for: "Counter spray", zoneID: zone).recordName
+        XCTAssertTrue(owned.requests.flatMap(\.deleted).contains(counterSprayRecordName))
+        XCTAssertEqual(data.supplyStock["Counter spray"], .low, "Local stock stays intact")
+    }
+
+    func testPullReconcilesAndDeletesStalePersonalOnlySupplyRecordsFromZone() async throws {
+        let data = try await sharedStore()
+        await data.addCustomTask(task("Wipe counters", supplies: ["Sponges"]))
+        await data.addCustomTask(task("Skincare", supplies: ["Private serum"], isPersonal: true))
+        await data.waitForCloudPushes()
+        let zone = zoneID(data.activeHousehold)
+        owned.stored[RecordType.supplyStock] = [
+            SupplyStockRecord.record(supply: "Sponges", stock: .inStock, zoneID: zone),
+            SupplyStockRecord.record(supply: "Private serum", stock: .low, zoneID: zone),
+        ]
+        owned.reset()
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        await data.waitForCloudPushes()
+
+        let deletedNames = Set(owned.requests.flatMap(\.deleted))
+        XCTAssertTrue(deletedNames.contains(SupplyStockRecord.recordID(for: "Private serum", zoneID: zone).recordName))
+        XCTAssertFalse(deletedNames.contains(SupplyStockRecord.recordID(for: "Sponges", zoneID: zone).recordName))
+    }
+
+    // MARK: - Completion authorship verification
+
+    func testOtherCloudKitUserPredicate() {
+        XCTAssertFalse(CloudKitSync.isOtherCloudKitUser(nil))
+        XCTAssertFalse(CloudKitSync.isOtherCloudKitUser(CKCurrentUserDefaultName))
+        XCTAssertTrue(CloudKitSync.isOtherCloudKitUser("_housemate"))
+        XCTAssertTrue(CloudKitSync.isOtherCloudKitUser("_attacker"))
+    }
+
+    func testPullFlagsCompletionsAuthoredOrModifiedByAnotherCloudKitUser() async throws {
+        let household = sharedHousehold()
+        let zone = zoneID(household)
+        let dishes = task("Dishes")
+        let byOther = TestFixtures.completion(taskId: dishes.id, profileId: UUID())
+        let tampered = TestFixtures.completion(taskId: dishes.id, profileId: UUID())
+        let sameAppleID = TestFixtures.completion(taskId: dishes.id, profileId: UUID())
+        let inMemory = TestFixtures.completion(taskId: dishes.id, profileId: UUID())
+        let undecodableID = UUID()
+        let undecodableRecord = CKRecord(
+            recordType: RecordType.completion,
+            recordID: CKRecord.ID(recordName: undecodableID.uuidString, zoneID: zone)
+        )
+
+        let authorshipByRecordName: [String: (creator: String?, lastModifier: String?)] = [
+            byOther.id.uuidString: ("_housemate", "_housemate"),
+            tampered.id.uuidString: (CKCurrentUserDefaultName, "_attacker"),
+            sameAppleID.id.uuidString: (CKCurrentUserDefaultName, CKCurrentUserDefaultName),
+            undecodableID.uuidString: ("_attacker", "_attacker"),
+        ]
+        let authoredSync = CloudKitSync(owned: owned, joined: FakeRecordDatabase()) { record in
+            authorshipByRecordName[record.recordID.recordName] ?? (nil, nil)
+        }
+
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
+        owned.stored[RecordType.completion] = [byOther, tampered, sameAppleID, inMemory]
+            .map { $0.toCKRecord(zoneID: zone) } + [undecodableRecord]
+
+        let payload = try await authoredSync.pullAllRequired(for: household)
+
+        XCTAssertEqual(payload.otherUserCreatedCompletionIDs, [byOther.id, undecodableID])
+        XCTAssertEqual(payload.otherUserModifiedCompletionIDs, [byOther.id, tampered.id, undecodableID])
+        XCTAssertTrue(payload.isOtherUserCompletion(byOther.id))
+        XCTAssertTrue(payload.isOtherUserCompletion(tampered.id))
+        XCTAssertTrue(payload.isOtherUserCompletion(undecodableID))
+        XCTAssertFalse(payload.isOtherUserCompletion(sameAppleID.id))
+        XCTAssertFalse(payload.isOtherUserCompletion(inMemory.id))
+    }
+
+    func testPullDropsSpoofedAndUnattributedOtherUserCompletionsWhileKeepingValidOnes() async throws {
+        var authorshipByRecordName: [String: (creator: String?, lastModifier: String?)] = [:]
+        let authoredSync = CloudKitSync(owned: owned, joined: FakeRecordDatabase()) { record in
+            authorshipByRecordName[record.recordID.recordName] ?? (nil, nil)
+        }
+        let data = try await sharedStore(ckSync: authoredSync)
+        let dishes = try XCTUnwrap(data.tasks.first)
+        let zone = zoneID(data.activeHousehold)
+        let housemateID = UUID()
+        let now = Date()
+
+        let spoofedProfile = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now, xp: 999, profileId: data.profile.id
+        )
+        let tamperedOwn = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now.addingTimeInterval(-10), xp: 999, profileId: data.profile.id
+        )
+        let unattributedOther = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now.addingTimeInterval(-20), xp: 999, profileId: nil
+        )
+        let validHousemate = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now.addingTimeInterval(-30), profileId: housemateID
+        )
+        let validSameAppleID = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now.addingTimeInterval(-40), profileId: data.profile.id
+        )
+        let validLegacySameAppleID = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now.addingTimeInterval(-50), profileId: nil
+        )
+        let validInMemory = TestFixtures.completion(
+            taskId: dishes.id, taskName: dishes.name, at: now.addingTimeInterval(-60), profileId: data.profile.id
+        )
+
+        authorshipByRecordName = [
+            spoofedProfile.id.uuidString: ("_attacker", "_attacker"),
+            tamperedOwn.id.uuidString: (CKCurrentUserDefaultName, "_attacker"),
+            unattributedOther.id.uuidString: ("_attacker", "_attacker"),
+            validHousemate.id.uuidString: ("_housemate", "_housemate"),
+            validSameAppleID.id.uuidString: (CKCurrentUserDefaultName, CKCurrentUserDefaultName),
+            validLegacySameAppleID.id.uuidString: (CKCurrentUserDefaultName, CKCurrentUserDefaultName),
+        ]
+
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
+        owned.stored[RecordType.completion] = [
+            spoofedProfile, tamperedOwn, unattributedOther,
+            validHousemate, validSameAppleID, validLegacySameAppleID, validInMemory,
+        ].map { $0.toCKRecord(zoneID: zone) }
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+
+        XCTAssertEqual(
+            Set(data.completions.map(\.id)),
+            [validHousemate.id, validSameAppleID.id, validLegacySameAppleID.id, validInMemory.id]
+        )
+        XCTAssertEqual(
+            Set(data.personalCompletions.map(\.id)),
+            [validSameAppleID.id, validLegacySameAppleID.id, validInMemory.id]
+        )
+        let syncedSameAppleID = try XCTUnwrap(data.completions.first { $0.id == validSameAppleID.id })
+        let syncedHousemate = try XCTUnwrap(data.completions.first { $0.id == validHousemate.id })
+        XCTAssertTrue(data.canUndoCompletion(syncedSameAppleID))
+        XCTAssertFalse(data.canUndoCompletion(syncedHousemate))
+    }
+
+    func testPullAcceptsCurrentUsersOwnCompletionsWithConcreteUserRecordName() async throws {
+        let concreteUser = "_currentAccountRecordID"
+        var authorshipByRecordName: [String: (creator: String?, lastModifier: String?)] = [:]
+        let sync = CloudKitSync(
+            owned: owned,
+            joined: FakeRecordDatabase(),
+            recordAuthorship: { record in
+                authorshipByRecordName[record.recordID.recordName] ?? (nil, nil)
+            },
+            currentUserRecordName: concreteUser
+        )
+        let data = try await sharedStore(ckSync: sync)
+        let dishes = task("Dishes")
+        await data.addCustomTask(dishes)
+        await data.waitForCloudPushes()
+        let zone = zoneID(data.activeHousehold)
+
+        let ownFromOtherDevice = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 2, 1),
+            profileId: data.profile.id, householdId: data.activeHouseholdId
+        )
+        let spoofedFromOtherUser = TestFixtures.completion(
+            taskId: dishes.id, at: TestFixtures.date(2026, 2, 2),
+            profileId: data.profile.id, householdId: data.activeHouseholdId
+        )
+        authorshipByRecordName[ownFromOtherDevice.id.uuidString] = (concreteUser, concreteUser)
+        authorshipByRecordName[spoofedFromOtherUser.id.uuidString] = ("_otherUser", "_otherUser")
+
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
+        owned.stored[RecordType.completion] = [
+            ownFromOtherDevice.toCKRecord(zoneID: zone),
+            spoofedFromOtherUser.toCKRecord(zoneID: zone),
+        ]
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        XCTAssertEqual(data.completions.map(\.id), [ownFromOtherDevice.id])
     }
 }

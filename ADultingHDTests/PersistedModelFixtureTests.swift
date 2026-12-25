@@ -132,6 +132,15 @@ final class PersistedModelFixtureTests: XCTestCase {
         XCTAssertEqual(state.equipped(slot: .character), "person")
     }
 
+    func testCloudSyncStateToleratesMissingPendingSupplyDeletions() throws {
+        let id = UUID()
+        let legacyJSON = Data(#"{"seenRecordIDs":["\#(id.uuidString)"],"pendingDeletions":[]}"#.utf8)
+        let state = try decoder.decode(CloudSyncState.self, from: legacyJSON)
+        XCTAssertEqual(state.seenRecordIDs, [id])
+        XCTAssertTrue(state.pendingDeletions.isEmpty)
+        XCTAssertTrue(state.pendingSupplyDeletions.isEmpty)
+    }
+
     // MARK: - Stored raw values
 
     /// These strings are on disk and in CloudKit. Change the label in

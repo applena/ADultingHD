@@ -1,3 +1,4 @@
+import CloudKit
 import XCTest
 @testable import ADultingHD
 
@@ -147,5 +148,409 @@ final class BackupImportTests: XCTestCase {
             XCTFail("The pending history would hide the restored history")
         } catch BackupImportError.downloadingHistory {}
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: local.path).isEmpty)
+    }
+
+    func testDecodeAndImportBackupClampsExtremeNumericFields() async throws {
+        let home = UUID()
+        let maxTask = HouseholdTask(
+            id: UUID(), name: "Huge", description: "", room: "Kitchen",
+            frequency: .daily, estimatedMinutes: Int.max, difficulty: .hard, supplies: [], isActive: true
+        )
+        let minTask = HouseholdTask(
+            id: UUID(), name: "Negative", description: "", room: "Kitchen",
+            frequency: .daily, estimatedMinutes: Int.min, difficulty: .easy, supplies: [], isActive: true
+        )
+        var extremeProfile = UserProfile()
+        extremeProfile.totalXP = Int.max
+        extremeProfile.coins = Int.min
+        extremeProfile.currentStreak = Int.max
+        extremeProfile.longestStreak = -5
+        extremeProfile.totalTasksCompleted = Int.max
+
+        let maxCompletion = TaskCompletion(
+            id: UUID(), taskId: maxTask.id, taskName: maxTask.name, completedAt: Date(),
+            xpEarned: Int.max, streakBonus: Int.min, notes: nil,
+            householdId: home, periodBonuses: ["daily": Int.max, "weekly": -10]
+        )
+        let minCompletion = TaskCompletion(
+            id: UUID(), taskId: minTask.id, taskName: minTask.name, completedAt: Date(),
+            xpEarned: -1, streakBonus: Int.max, notes: nil,
+            householdId: home, periodBonuses: ["monthly": Int.min]
+        )
+
+        let rawBackup = TaskStore.AppBackup(
+            version: 1, exported: "2026-02-01T12:00:00Z",
+            tasks: [maxTask, minTask], profile: extremeProfile, completions: [maxCompletion, minCompletion]
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(rawBackup)
+
+        let decoded = try XCTUnwrap(TaskStore.decodeBackup(data))
+        XCTAssertEqual(decoded.tasks.first(where: { $0.id == maxTask.id })?.estimatedMinutes, HouseholdTask.maxEstimatedMinutes)
+        XCTAssertEqual(decoded.tasks.first(where: { $0.id == minTask.id })?.estimatedMinutes, 0)
+        XCTAssertEqual(decoded.profile.totalXP, UserProfile.maxTotalXP)
+        XCTAssertEqual(decoded.profile.coins, 0)
+        XCTAssertEqual(decoded.profile.currentStreak, UserProfile.maxStreak)
+        XCTAssertEqual(decoded.profile.longestStreak, UserProfile.maxStreak)
+        XCTAssertEqual(decoded.profile.totalTasksCompleted, UserProfile.maxTasksCompleted)
+        let decodedMax = try XCTUnwrap(decoded.completions.first(where: { $0.id == maxCompletion.id }))
+        XCTAssertEqual(decodedMax.xpEarned, TaskCompletion.maxXPEarned)
+        XCTAssertEqual(decodedMax.streakBonus, 0)
+        XCTAssertEqual(decodedMax.periodBonuses, ["daily": TaskCompletion.maxPeriodBonus, "weekly": 0])
+        let decodedMin = try XCTUnwrap(decoded.completions.first(where: { $0.id == minCompletion.id }))
+        XCTAssertEqual(decodedMin.xpEarned, 0)
+        XCTAssertEqual(decodedMin.streakBonus, TaskCompletion.maxStreakBonus)
+        XCTAssertEqual(decodedMin.periodBonuses, ["monthly": 0])
+
+        let store = TaskStore(directory: try temporaryDirectory())
+        try await store.importBackup(rawBackup, householdId: home, mirrors: [home: .all])
+        let loadedTasks = await store.loadTasks(for: home, mirror: .all)
+        let loadedProfile = await store.loadProfile()
+        let loadedCompletions = await store.loadCompletions(mirrors: [home: .all])
+
+        XCTAssertEqual(loadedTasks.first(where: { $0.id == maxTask.id })?.estimatedMinutes, HouseholdTask.maxEstimatedMinutes)
+        XCTAssertEqual(loadedTasks.first(where: { $0.id == minTask.id })?.estimatedMinutes, 0)
+        XCTAssertEqual(loadedProfile.totalXP, UserProfile.maxTotalXP)
+        XCTAssertEqual(loadedProfile.coins, 0)
+        XCTAssertEqual(loadedProfile.currentStreak, UserProfile.maxStreak)
+        XCTAssertEqual(loadedProfile.longestStreak, UserProfile.maxStreak)
+        XCTAssertEqual(loadedProfile.totalTasksCompleted, UserProfile.maxTasksCompleted)
+        XCTAssertEqual(loadedCompletions.first(where: { $0.id == maxCompletion.id })?.xpEarned, TaskCompletion.maxXPEarned)
+        XCTAssertEqual(loadedCompletions.first(where: { $0.id == minCompletion.id })?.streakBonus, TaskCompletion.maxStreakBonus)
+    }
+
+    // MARK: - CloudKit backup sync
+
+    @MainActor
+    private func makeSharedStore(
+        owned: FakeRecordDatabase,
+        joined: FakeRecordDatabase = FakeRecordDatabase(),
+        sharingEnabled: Bool = true,
+        directory: URL? = nil
+    ) async throws -> DataStore {
+        let root = try directory ?? temporaryDirectory()
+        let files = TaskStore(directory: root)
+        let defaults = TestFixtures.defaults
+        let sharingWasEnabled = defaults.bool(forKey: PrefKey.householdSharingEnabled)
+        defaults.set(sharingEnabled, forKey: PrefKey.householdSharingEnabled)
+        addTeardownBlock { defaults.set(sharingWasEnabled, forKey: PrefKey.householdSharingEnabled) }
+
+        let setup = DataStore.isolated(store: files)
+        await setup.load()
+        let loadedIndex = await files.loadHouseholdIndex()
+        var index = try XCTUnwrap(loadedIndex)
+        index.households[0].shareRecordName = "cloudkit.share"
+        await files.saveHouseholdIndex(index)
+
+        let sync = CloudKitSync(owned: owned, joined: joined)
+        let data = DataStore.isolated(store: files, ckSync: sync)
+        await data.load()
+        return data
+    }
+
+    private func sampleTask(_ name: String, isPersonal: Bool = false) -> HouseholdTask {
+        var task = HouseholdTask(
+            id: UUID(), name: name, description: "", room: "Kitchen",
+            frequency: .daily, estimatedMinutes: 10, difficulty: .easy,
+            supplies: [], isActive: true
+        )
+        task.isPersonal = isPersonal
+        return task
+    }
+
+    @MainActor
+    func testImportingIntoCloudBackedHouseholdQueuesDeletionsAndPushesRestoredRecords() async throws {
+        let owned = FakeRecordDatabase()
+        let data = try await makeSharedStore(owned: owned)
+        let household = data.activeHousehold
+
+        let replacedTask = sampleTask("Old Dishes")
+        let switchedTask = sampleTask("Switched Task")
+        let oldPersonalTask = sampleTask("Old Journal", isPersonal: true)
+        await data.addCustomTask(replacedTask)
+        await data.addCustomTask(switchedTask)
+        await data.addCustomTask(oldPersonalTask)
+        await data.completeTask(replacedTask)
+        await data.completeTask(switchedTask)
+        await data.completeTask(oldPersonalTask)
+        await data.waitForCloudPushes()
+
+        let oldProfileID = data.profile.id
+        let replacedCompletion = try XCTUnwrap(data.completions.first { $0.taskId == replacedTask.id })
+        let switchedCompletion = try XCTUnwrap(data.completions.first { $0.taskId == switchedTask.id })
+        owned.reset()
+
+        let restoredSharedTask = sampleTask("Restored Dishes")
+        let restoredPersonalTask = sampleTask("Restored Journal", isPersonal: true)
+        var nowPersonalTask = switchedTask
+        nowPersonalTask.isPersonal = true
+        var nowPersonalCompletion = switchedCompletion
+        nowPersonalCompletion.isPersonal = true
+
+        let restoredSharedCompletion = TestFixtures.completion(
+            taskId: restoredSharedTask.id,
+            taskName: restoredSharedTask.name,
+            householdId: household.id
+        )
+        var restoredPersonalCompletion = TestFixtures.completion(
+            taskId: restoredPersonalTask.id,
+            taskName: restoredPersonalTask.name,
+            householdId: household.id
+        )
+        restoredPersonalCompletion.isPersonal = true
+
+        var restoredProfile = UserProfile(name: "Restored Member")
+        restoredProfile.totalXP = 420
+        let restoredBackup = TaskStore.AppBackup(
+            version: 1,
+            exported: "2026-02-01T12:00:00Z",
+            tasks: [restoredSharedTask, nowPersonalTask, restoredPersonalTask],
+            profile: restoredProfile,
+            completions: [restoredSharedCompletion, nowPersonalCompletion, restoredPersonalCompletion]
+        )
+
+        try await data.importData(restoredBackup, into: household)
+        await data.waitForCloudPushes()
+
+        let deletedIDs = Set(owned.requests.flatMap(\.deleted))
+        let expectedDeletions: Set<String> = [
+            replacedTask.id.uuidString,
+            replacedCompletion.id.uuidString,
+            switchedTask.id.uuidString,
+            switchedCompletion.id.uuidString,
+            oldProfileID.uuidString,
+        ]
+        XCTAssertEqual(deletedIDs, expectedDeletions)
+        XCTAssertFalse(deletedIDs.contains(oldPersonalTask.id.uuidString))
+
+        let savedTasks = owned.savedRecords.filter { $0.recordType == RecordType.task }.map(\.recordID.recordName)
+        let savedCompletions = owned.savedRecords.filter { $0.recordType == RecordType.completion }.map(\.recordID.recordName)
+        let savedProfiles = owned.savedRecords.filter { $0.recordType == RecordType.profile }
+        XCTAssertEqual(savedTasks, [restoredSharedTask.id.uuidString])
+        XCTAssertEqual(savedCompletions, [restoredSharedCompletion.id.uuidString])
+        XCTAssertEqual(savedProfiles.count, 1)
+        XCTAssertEqual(savedProfiles.first?.recordID.recordName, restoredProfile.id.uuidString)
+
+        let syncState = await data.cloudSync.syncState(for: household.id)
+        XCTAssertTrue(syncState.pendingDeletions.isEmpty)
+    }
+
+    @MainActor
+    func testPullAfterBackupImportDoesNotResurrectReplacedSharedTasks() async throws {
+        let owned = FakeRecordDatabase()
+        let data = try await makeSharedStore(owned: owned, sharingEnabled: false)
+        let household = data.activeHousehold
+        let zoneID = CKRecordZone.ID(zoneName: household.zoneName)
+
+        let replacedTask = sampleTask("Old Chore")
+        await data.addCustomTask(replacedTask)
+        await data.completeTask(replacedTask)
+        let replacedCompletion = try XCTUnwrap(data.completions.first { $0.taskId == replacedTask.id })
+        owned.stored[RecordType.task] = [replacedTask.toCKRecord(zoneID: zoneID)]
+        owned.stored[RecordType.completion] = [replacedCompletion.toCKRecord(zoneID: zoneID)]
+
+        let restoredTask = sampleTask("Restored Chore")
+        let restoredBackup = TaskStore.AppBackup(
+            version: 1,
+            exported: "2026-02-01T12:00:00Z",
+            tasks: [restoredTask],
+            profile: data.profile,
+            completions: []
+        )
+
+        try await data.importData(restoredBackup, into: household)
+
+        // Even before the deletion push lands on the server, pendingDeletions
+        // prevents a pull from resurrecting the replaced shared records.
+        let pendingBeforePull = await data.cloudSync.syncState(for: household.id).pendingDeletions
+        XCTAssertEqual(pendingBeforePull, [replacedTask.id, replacedCompletion.id])
+
+        let pulled = await data.pullFromCloudKit()
+        XCTAssertTrue(pulled)
+        XCTAssertEqual(data.tasks.map(\.id), [restoredTask.id])
+        XCTAssertTrue(data.completions.isEmpty)
+    }
+
+    @MainActor
+    func testImportingIntoLocalHouseholdIssuesZeroCloudKitOperations() async throws {
+        let owned = FakeRecordDatabase()
+        let joined = FakeRecordDatabase()
+        let defaults = TestFixtures.defaults
+        let sharingWasEnabled = defaults.bool(forKey: PrefKey.householdSharingEnabled)
+        defaults.set(true, forKey: PrefKey.householdSharingEnabled)
+        addTeardownBlock { defaults.set(sharingWasEnabled, forKey: PrefKey.householdSharingEnabled) }
+
+        let store = TaskStore(directory: try temporaryDirectory())
+        let sync = CloudKitSync(owned: owned, joined: joined)
+        let data = DataStore.isolated(store: store, ckSync: sync)
+        await data.load()
+
+        let household = data.activeHousehold
+        XCTAssertFalse(household.isCloudBacked)
+
+        let oldTask = sampleTask("Local Old")
+        await data.addCustomTask(oldTask)
+        await data.completeTask(oldTask)
+        await data.waitForCloudPushes()
+        owned.reset()
+        joined.reset()
+
+        let restoredTask = sampleTask("Local Restored")
+        let restoredBackup = TaskStore.AppBackup(
+            version: 1,
+            exported: "2026-02-01T12:00:00Z",
+            tasks: [restoredTask],
+            profile: data.profile,
+            completions: []
+        )
+
+        try await data.importData(restoredBackup, into: household)
+        await data.waitForCloudPushes()
+
+        XCTAssertTrue(owned.requests.isEmpty)
+        XCTAssertTrue(joined.requests.isEmpty)
+        let syncState = await data.cloudSync.syncState(for: household.id)
+        XCTAssertTrue(syncState.pendingDeletions.isEmpty)
+    }
+
+    @MainActor
+    func testImportingDifferentProfileIDDeletesOldCloudProfileAndLeavesOneProfile() async throws {
+        let owned = FakeRecordDatabase()
+        let data = try await makeSharedStore(owned: owned)
+        let household = data.activeHousehold
+        let zoneID = CKRecordZone.ID(zoneName: household.zoneName)
+        let oldProfile = data.profile
+        owned.stored[RecordType.profile] = [oldProfile.toCKRecord(zoneID: zoneID)]
+        owned.reset()
+
+        var restoredProfile = UserProfile(name: "Restored Owner")
+        restoredProfile.totalXP = 300
+        let restoredBackup = TaskStore.AppBackup(
+            version: 1,
+            exported: "2026-02-01T12:00:00Z",
+            tasks: [],
+            profile: restoredProfile,
+            completions: []
+        )
+
+        try await data.importData(restoredBackup, into: household)
+        await data.waitForCloudPushes()
+
+        let deletedIDs = Set(owned.requests.flatMap(\.deleted))
+        XCTAssertEqual(deletedIDs, [oldProfile.id.uuidString])
+
+        let savedProfiles = owned.savedRecords.filter { $0.recordType == RecordType.profile }
+        XCTAssertEqual(savedProfiles.map(\.recordID.recordName), [restoredProfile.id.uuidString])
+
+        // Applying the pushed deletions and saves to the zone leaves a single
+        // profile record for the importing member.
+        var zoneProfiles = Dictionary(
+            uniqueKeysWithValues: (owned.stored[RecordType.profile] ?? []).map { ($0.recordID.recordName, $0) }
+        )
+        for id in deletedIDs { zoneProfiles.removeValue(forKey: id) }
+        for record in savedProfiles { zoneProfiles[record.recordID.recordName] = record }
+        XCTAssertEqual(Array(zoneProfiles.keys), [restoredProfile.id.uuidString])
+    }
+
+    @MainActor
+    func testPartialWriteFailureOnCloudBackedHouseholdQueuesNoCloudOperations() async throws {
+        let root = try temporaryDirectory()
+        let owned = FakeRecordDatabase()
+        let data = try await makeSharedStore(owned: owned, directory: root)
+        let household = data.activeHousehold
+
+        let existingTask = sampleTask("Existing Shared")
+        let oldProfileID = data.profile.id
+        await data.addCustomTask(existingTask)
+        await data.completeTask(existingTask)
+        await data.waitForCloudPushes()
+        let existingCompletion = try XCTUnwrap(data.completions.first { $0.taskId == existingTask.id })
+        owned.reset()
+
+        // Block the completions file so writeTaskFiles succeeds but saveCompletions fails.
+        let blocked = root.appendingPathComponent("households/\(household.id)/completions.json")
+        try FileManager.default.removeItem(at: blocked)
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
+
+        let restoredTask = sampleTask("Partial Restored")
+        let restoredCompletion = TestFixtures.completion(taskId: restoredTask.id, householdId: household.id)
+        let restoredProfile = UserProfile(name: "New Profile")
+        let restoredBackup = TaskStore.AppBackup(
+            version: 1,
+            exported: "2026-02-01T12:00:00Z",
+            tasks: [restoredTask],
+            profile: restoredProfile,
+            completions: [restoredCompletion]
+        )
+
+        do {
+            try await data.importData(restoredBackup, into: household)
+            XCTFail("Expected partial write failure to throw")
+        } catch BackupImportError.saveFailed {}
+
+        await data.waitForCloudPushes()
+        XCTAssertTrue(owned.requests.isEmpty)
+        let syncStateAfterFailure = await data.cloudSync.syncState(for: household.id)
+        XCTAssertTrue(syncStateAfterFailure.pendingDeletions.isEmpty)
+
+        // Unblock and retry: the original pre-failure shared records must still
+        // be deleted from CloudKit when the restore succeeds.
+        try FileManager.default.removeItem(at: blocked)
+        try await data.importData(restoredBackup, into: household)
+        await data.waitForCloudPushes()
+
+        let deletedIDs = Set(owned.requests.flatMap(\.deleted))
+        XCTAssertEqual(deletedIDs, [
+            existingTask.id.uuidString,
+            existingCompletion.id.uuidString,
+            oldProfileID.uuidString,
+        ])
+        let savedTasks = owned.savedRecords.filter { $0.recordType == RecordType.task }.map(\.recordID.recordName)
+        XCTAssertEqual(savedTasks, [restoredTask.id.uuidString])
+        let finalSyncState = await data.cloudSync.syncState(for: household.id)
+        XCTAssertTrue(finalSyncState.pendingRestoreBaselineIDs.isEmpty)
+        XCTAssertTrue(finalSyncState.pendingRestoreBaselineSupplies.isEmpty)
+    }
+
+    @MainActor
+    func testImportBackupIntoSharedHouseholdDeletesOrphanedSupplyRecords() async throws {
+        let owned = FakeRecordDatabase()
+        let data = try await makeSharedStore(owned: owned)
+        let household = data.activeHousehold
+
+        let sharedTask = HouseholdTask(
+            id: UUID(), name: "Clean tub", description: "", room: "Bath",
+            frequency: .weekly, estimatedMinutes: 15, difficulty: .medium,
+            supplies: ["Tub scrub", "Sponges"], isActive: true
+        )
+        await data.addCustomTask(sharedTask)
+        await data.setSupplyStock("Tub scrub", stock: .low)
+        await data.setSupplyStock("Sponges", stock: .inStock)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        var personalVersion = sharedTask
+        personalVersion.isPersonal = true
+        let remainingShared = HouseholdTask(
+            id: UUID(), name: "Wipe sink", description: "", room: "Kitchen",
+            frequency: .daily, estimatedMinutes: 5, difficulty: .easy,
+            supplies: ["Sponges"], isActive: true
+        )
+        let backup = TaskStore.AppBackup(
+            version: 1,
+            exported: "2026-02-01T12:00:00Z",
+            tasks: [personalVersion, remainingShared],
+            profile: data.profile,
+            completions: []
+        )
+
+        try await data.importData(backup, into: household)
+        await data.waitForCloudPushes()
+
+        let zoneID = CKRecordZone.ID(zoneName: household.zoneName, ownerName: CKCurrentUserDefaultName)
+        let deletedNames = Set(owned.requests.flatMap(\.deleted))
+        XCTAssertTrue(deletedNames.contains(SupplyStockRecord.recordID(for: "Tub scrub", zoneID: zoneID).recordName))
+        XCTAssertFalse(deletedNames.contains(SupplyStockRecord.recordID(for: "Sponges", zoneID: zoneID).recordName))
     }
 }

@@ -318,4 +318,45 @@ struct CloudSyncState: Codable, Equatable {
     /// Tasks deleted and completions undone here whose CloudKit records
     /// still need deleting. Kept across launches so offline deletes retry.
     var pendingDeletions: Set<UUID> = []
+    /// Supply names whose `SupplyStock` records still need deleting from the
+    /// shared zone (for example, after a shared task is made personal and no
+    /// remaining shared task references them). Kept across launches so
+    /// offline deletes retry.
+    var pendingSupplyDeletions: Set<String> = []
+    /// Pre-restore shared record IDs persisted before `importBackup` writes
+    /// local files so a failed partial restore still deletes the original
+    /// CloudKit records on retry even across an app restart.
+    var pendingRestoreBaselineIDs: Set<UUID> = []
+    /// Pre-restore shared supply names persisted before `importBackup` writes
+    /// local files so orphaned supply stock is deleted from CloudKit on retry
+    /// even across an app restart.
+    var pendingRestoreBaselineSupplies: Set<String> = []
+
+    init(
+        seenRecordIDs: Set<UUID> = [],
+        pendingDeletions: Set<UUID> = [],
+        pendingSupplyDeletions: Set<String> = [],
+        pendingRestoreBaselineIDs: Set<UUID> = [],
+        pendingRestoreBaselineSupplies: Set<String> = []
+    ) {
+        self.seenRecordIDs = seenRecordIDs
+        self.pendingDeletions = pendingDeletions
+        self.pendingSupplyDeletions = pendingSupplyDeletions
+        self.pendingRestoreBaselineIDs = pendingRestoreBaselineIDs
+        self.pendingRestoreBaselineSupplies = pendingRestoreBaselineSupplies
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case seenRecordIDs, pendingDeletions, pendingSupplyDeletions
+        case pendingRestoreBaselineIDs, pendingRestoreBaselineSupplies
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        seenRecordIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .seenRecordIDs) ?? []
+        pendingDeletions = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingDeletions) ?? []
+        pendingSupplyDeletions = try container.decodeIfPresent(Set<String>.self, forKey: .pendingSupplyDeletions) ?? []
+        pendingRestoreBaselineIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingRestoreBaselineIDs) ?? []
+        pendingRestoreBaselineSupplies = try container.decodeIfPresent(Set<String>.self, forKey: .pendingRestoreBaselineSupplies) ?? []
+    }
 }

@@ -259,6 +259,156 @@ final class ModelTests: XCTestCase {
         XCTAssert(profile.level >= 5)
     }
 
+    func testLevelClosedFormMatchesExactBoundariesAndExtremeInputs() {
+        var profile = UserProfile()
+        for expectedLevel in 0...25 {
+            let threshold = expectedLevel * (expectedLevel + 1) / 2 * 100
+            let nextThreshold = (expectedLevel + 1) * (expectedLevel + 2) / 2 * 100
+            if threshold > 0 {
+                profile.totalXP = threshold - 1
+                XCTAssertEqual(profile.level, expectedLevel - 1)
+                XCTAssertGreaterThan(profile.xpProgress, 0.9)
+                XCTAssertLessThan(profile.xpProgress, 1.0)
+            }
+            profile.totalXP = threshold
+            XCTAssertEqual(profile.level, expectedLevel)
+            XCTAssertEqual(profile.xpForCurrentLevel, threshold)
+            XCTAssertEqual(profile.xpForNextLevel, nextThreshold)
+            XCTAssertEqual(profile.xpProgress, 0, accuracy: 0.0001)
+        }
+
+        for negativeXP in [Int.min, -1000, -1] {
+            profile.totalXP = negativeXP
+            XCTAssertEqual(profile.level, 0)
+            XCTAssertEqual(profile.xpForCurrentLevel, 0)
+            XCTAssertEqual(profile.xpForNextLevel, 100)
+            XCTAssertEqual(profile.xpProgress, 0, accuracy: 0.0001)
+        }
+
+        var capped = UserProfile()
+        capped.totalXP = UserProfile.maxTotalXP
+        XCTAssertEqual(capped.level, UserProfile.maxLevel)
+        XCTAssertEqual(capped.xpForCurrentLevel, UserProfile.maxTotalXP)
+        XCTAssertEqual(capped.xpForNextLevel, UserProfile.maxTotalXP)
+        XCTAssertEqual(capped.xpProgress, 1.0, accuracy: 0.0001)
+
+        profile.totalXP = Int.max
+        XCTAssertEqual(profile.level, UserProfile.maxLevel)
+        XCTAssertEqual(profile.xpForCurrentLevel, UserProfile.maxTotalXP)
+        XCTAssertEqual(profile.xpForNextLevel, UserProfile.maxTotalXP)
+        XCTAssertEqual(profile.xpProgress, 1.0, accuracy: 0.0001)
+
+        XCTAssertEqual(UserProfile.streakBonusXP(for: Int.max), 50)
+        XCTAssertEqual(UserProfile.streakBonusXP(for: Int.min), 0)
+    }
+
+    func testOverflowSafeCompletionAndTaskSums() {
+        let maxCompletion = TaskCompletion(
+            id: UUID(), taskId: UUID(), taskName: "Max", completedAt: Date(),
+            xpEarned: Int.max, streakBonus: Int.max, notes: nil,
+            periodBonuses: ["daily": Int.max, "weekly": Int.max]
+        )
+        XCTAssertEqual(maxCompletion.totalXP, TaskCompletion.maxXPEarned + TaskCompletion.maxStreakBonus)
+        XCTAssertEqual(maxCompletion.periodBonusTotal, TaskCompletion.maxPeriodBonus * 2)
+
+        let minCompletion = TaskCompletion(
+            id: UUID(), taskId: UUID(), taskName: "Min", completedAt: Date(),
+            xpEarned: Int.min, streakBonus: -1, notes: nil,
+            periodBonuses: ["daily": Int.min, "weekly": -1]
+        )
+        XCTAssertEqual(minCompletion.totalXP, 0)
+        XCTAssertEqual(minCompletion.periodBonusTotal, 0)
+
+        let hugeTasks = [
+            HouseholdTask(
+                id: UUID(), name: "A", description: "", room: "Kitchen",
+                frequency: .daily, estimatedMinutes: Int.max, difficulty: .epic, supplies: [], isActive: true
+            ),
+            HouseholdTask(
+                id: UUID(), name: "B", description: "", room: "Kitchen",
+                frequency: .yearly, estimatedMinutes: Int.max, difficulty: .epic, supplies: [], isActive: true
+            ),
+        ]
+        XCTAssertEqual(hugeTasks.totalMinutes, HouseholdTask.maxEstimatedMinutes * 2)
+        XCTAssertGreaterThan(hugeTasks.totalXP, 0)
+
+        let negativeTasks = [
+            HouseholdTask(
+                id: UUID(), name: "C", description: "", room: "Kitchen",
+                frequency: .daily, estimatedMinutes: Int.min, difficulty: .easy, supplies: [], isActive: true
+            ),
+            HouseholdTask(
+                id: UUID(), name: "D", description: "", room: "Kitchen",
+                frequency: .daily, estimatedMinutes: -10, difficulty: .easy, supplies: [], isActive: true
+            ),
+        ]
+        XCTAssertEqual(negativeTasks.totalMinutes, 0)
+        XCTAssertEqual(negativeTasks.totalXP, 30)
+
+        // Order independence when mixing huge positive and negative inputs
+        let mixedA = [
+            HouseholdTask(id: UUID(), name: "Max", description: "", room: "Kitchen",
+                          frequency: .daily, estimatedMinutes: Int.max, difficulty: .easy, supplies: [], isActive: true),
+            HouseholdTask(id: UUID(), name: "One", description: "", room: "Kitchen",
+                          frequency: .daily, estimatedMinutes: 1, difficulty: .easy, supplies: [], isActive: true),
+            HouseholdTask(id: UUID(), name: "Neg", description: "", room: "Kitchen",
+                          frequency: .daily, estimatedMinutes: -1, difficulty: .easy, supplies: [], isActive: true),
+        ]
+        let mixedB = [mixedA[0], mixedA[2], mixedA[1]]
+        XCTAssertEqual(mixedA.totalMinutes, HouseholdTask.maxEstimatedMinutes + 1)
+        XCTAssertEqual(mixedA.totalMinutes, mixedB.totalMinutes)
+    }
+
+    func testMultiRecordLeaderboardAndStatsAggregatesDoNotOverflow() {
+        let now = Date()
+        let calendar = Calendar.current
+        let alice = UserProfile(name: "Alice")
+        let task = HouseholdTask(
+            id: UUID(), name: "Clean", description: "", room: "Kitchen",
+            frequency: .daily, estimatedMinutes: 10, difficulty: .easy, supplies: [], isActive: true
+        )
+        let maxRecord = TaskCompletion(
+            id: UUID(), taskId: task.id, taskName: task.name, completedAt: now,
+            xpEarned: Int.max, streakBonus: Int.max, notes: nil, profileId: alice.id
+        )
+        let plusOne = TaskCompletion(
+            id: UUID(), taskId: task.id, taskName: task.name, completedAt: now,
+            xpEarned: 1, streakBonus: 0, notes: nil, profileId: alice.id
+        )
+        let negative = TaskCompletion(
+            id: UUID(), taskId: task.id, taskName: task.name, completedAt: now,
+            xpEarned: -1, streakBonus: Int.min, notes: nil, profileId: alice.id
+        )
+
+        let orderA = [maxRecord, plusOne, negative]
+        let orderB = [maxRecord, negative, plusOne]
+
+        let entriesA = WeeklyLeaderboard.entries(
+            members: [alice], completions: orderA, referenceDate: now, calendar: calendar
+        )
+        let entriesB = WeeklyLeaderboard.entries(
+            members: [alice], completions: orderB, referenceDate: now, calendar: calendar
+        )
+        let expectedClampedXP = TaskCompletion.maxXPEarned + TaskCompletion.maxStreakBonus + 1
+        XCTAssertEqual(entriesA.first?.weeklyXP, expectedClampedXP)
+        XCTAssertEqual(entriesA.first?.weeklyXP, entriesB.first?.weeklyXP)
+        XCTAssertEqual(entriesA.first?.taskCount, 3)
+
+        let statsA = StatsAggregates(
+            householdCompletions: orderA, tasks: [task],
+            profileID: alice.id, now: now, calendar: calendar
+        )
+        let statsB = StatsAggregates(
+            householdCompletions: orderB, tasks: [task],
+            profileID: alice.id, now: now, calendar: calendar
+        )
+        let today = calendar.startOfDay(for: now)
+        XCTAssertEqual(statsA.completionCount, 3)
+        XCTAssertEqual(statsA.days[today]?.xp, expectedClampedXP)
+        XCTAssertEqual(statsA.days[today]?.xp, statsB.days[today]?.xp)
+        XCTAssertEqual(statsA.days[today]?.count, 3)
+    }
+
     // MARK: - TaskFrequency
 
     func testFrequencyDays() {

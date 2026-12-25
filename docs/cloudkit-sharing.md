@@ -27,10 +27,8 @@ and XP is not duplicated. The merge copies supply stock only for supplies used
 by shared chores. Those levels are not part of the merge upload, which sends
 only chores; they reach the invited household's `SupplyStock` records with its
 next change push, like any other shared level. The merge does not move
-personal-only levels from the source home. Routine pushes of a home's own
-stored levels do not yet filter out supplies used only by personal chores
-(see #199), so those levels can still reach the share from the home that holds
-them.
+personal-only levels from the source home, and pushes filter out supplies that
+no shared chore uses, so those levels stay off the share.
 
 After joining, recipients can use the household switcher → **Bring chores into
 this home…** to merge shared chores from an owned home. This is available
