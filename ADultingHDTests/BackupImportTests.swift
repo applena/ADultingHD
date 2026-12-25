@@ -156,9 +156,11 @@ final class BackupImportTests: XCTestCase {
     private func makeSharedStore(
         owned: FakeRecordDatabase,
         joined: FakeRecordDatabase = FakeRecordDatabase(),
-        sharingEnabled: Bool = true
+        sharingEnabled: Bool = true,
+        directory: URL? = nil
     ) async throws -> DataStore {
-        let files = TaskStore(directory: try temporaryDirectory())
+        let root = try directory ?? temporaryDirectory()
+        let files = TaskStore(directory: root)
         let defaults = TestFixtures.defaults
         let sharingWasEnabled = defaults.bool(forKey: PrefKey.householdSharingEnabled)
         defaults.set(sharingEnabled, forKey: PrefKey.householdSharingEnabled)
@@ -379,5 +381,43 @@ final class BackupImportTests: XCTestCase {
         for id in deletedIDs { zoneProfiles.removeValue(forKey: id) }
         for record in savedProfiles { zoneProfiles[record.recordID.recordName] = record }
         XCTAssertEqual(Array(zoneProfiles.keys), [restoredProfile.id.uuidString])
+    }
+
+    @MainActor
+    func testPartialWriteFailureOnCloudBackedHouseholdQueuesNoCloudOperations() async throws {
+        let root = try temporaryDirectory()
+        let owned = FakeRecordDatabase()
+        let data = try await makeSharedStore(owned: owned, directory: root)
+        let household = data.activeHousehold
+
+        let existingTask = sampleTask("Existing Shared")
+        await data.addCustomTask(existingTask)
+        await data.completeTask(existingTask)
+        await data.waitForCloudPushes()
+        owned.reset()
+
+        // Block the completions file so writeTaskFiles succeeds but saveCompletions fails.
+        let blocked = root.appendingPathComponent("households/\(household.id)/completions.json")
+        try FileManager.default.removeItem(at: blocked)
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
+
+        let restoredTask = sampleTask("Partial Restored")
+        let restoredBackup = TaskStore.AppBackup(
+            version: 1,
+            exported: "2026-02-01T12:00:00Z",
+            tasks: [restoredTask],
+            profile: UserProfile(name: "New Profile"),
+            completions: [TestFixtures.completion(taskId: restoredTask.id, householdId: household.id)]
+        )
+
+        do {
+            try await data.importData(restoredBackup, into: household)
+            XCTFail("Expected partial write failure to throw")
+        } catch BackupImportError.saveFailed {}
+
+        await data.waitForCloudPushes()
+        XCTAssertTrue(owned.requests.isEmpty)
+        let syncState = await data.cloudSync.syncState(for: household.id)
+        XCTAssertTrue(syncState.pendingDeletions.isEmpty)
     }
 }

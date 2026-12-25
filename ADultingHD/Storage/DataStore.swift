@@ -766,12 +766,9 @@ final class DataStore {
                 try await store.importBackup(backup, householdId: destination.id, mirrors: householdIndex.taskMirrors)
             } catch BackupImportError.saveFailed {
                 // Atomic writes protect individual files, not the whole set.
-                // Publish any partial changes before another mutation saves.
+                // Publish any partial changes before another mutation saves,
+                // without propagating a failed restore to CloudKit.
                 await loadSerializedWorkspace()
-                await syncRestoredBackupToCloudIfNeeded(
-                    for: destination,
-                    previousSharedRecordIDs: previousSharedRecordIDs
-                )
                 throw BackupImportError.saveFailed
             }
             await loadSerializedWorkspace()
