@@ -48,17 +48,14 @@ private final class MetadataQuerySession: @unchecked Sendable {
         stopRequested.withLock { $0 }
     }
 
-    init(notificationCenter: NotificationCenter) {
-        let queue = OperationQueue()
-        queue.name = "net.shadowpuppet.ADultingHD.iCloudMonitor"
-        queue.maxConcurrentOperationCount = 1
-        queue.qualityOfService = .utility
+    init(queue: OperationQueue, notificationCenter: NotificationCenter) {
         self.queue = queue
         self.notificationCenter = notificationCenter
     }
 
     func start(
         queryFactory: @escaping @Sendable () -> any MetadataQuerying,
+        onStarted: @escaping @Sendable () -> Void,
         onGatherComplete: @escaping @Sendable () -> Void,
         onUpdate: @escaping @Sendable () -> Void,
         onStartFailed: @escaping @Sendable () -> Void
@@ -105,6 +102,7 @@ private final class MetadataQuerySession: @unchecked Sendable {
 
             if query.start() {
                 logger.info("☁️ iCloud monitor started")
+                onStarted()
             } else {
                 logger.warning("☁️ iCloud metadata query failed to start")
                 self.tearDownOnQueue(stopQuery: false)
@@ -218,16 +216,24 @@ final class ICloudMonitor {
         }
     }
 
+    private enum QueryState {
+        case idle
+        case starting
+        case running
+    }
+
     private let isRunningUnitTests: () -> Bool
     private let queryFactory: @Sendable () -> any MetadataQuerying
     private let checkICloudAvailability: @Sendable () -> Bool
     private let notificationCenter: NotificationCenter
     private let debounceInterval: TimeInterval
     private let writeSuppressionWindow: TimeInterval
+    private let queryQueue: OperationQueue
     private let cleanup: CleanupToken
 
     private var isStarted = false
-    private(set) var isQueryActive = false
+    private var queryState: QueryState = .idle
+    private var retryQueryOnStartFailure = false
     private var sessionGeneration: UInt64 = 0
     private var queryGeneration: UInt64 = 0
     private var availabilityWorker: Task<Bool?, Never>?
@@ -235,6 +241,7 @@ final class ICloudMonitor {
     private var debounceTask: Task<Void, Never>?
     private var lastWriteDate = Date.distantPast
 
+    var isQueryActive: Bool { queryState != .idle }
     private(set) var isICloud = false
 
     init(
@@ -253,6 +260,11 @@ final class ICloudMonitor {
         self.notificationCenter = notificationCenter
         self.debounceInterval = debounceInterval
         self.writeSuppressionWindow = writeSuppressionWindow
+        let queue = OperationQueue()
+        queue.name = "net.shadowpuppet.ADultingHD.iCloudMonitor"
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .utility
+        self.queryQueue = queue
         self.cleanup = CleanupToken(notificationCenter: notificationCenter)
     }
 
@@ -311,17 +323,23 @@ final class ICloudMonitor {
             cleanup.installForegroundObserver(foregroundObserver)
         }
 
-        guard !isQueryActive else { return }
+        guard queryState == .idle else { return }
 
-        isQueryActive = true
+        queryState = .starting
+        retryQueryOnStartFailure = false
         queryGeneration &+= 1
         let activeQueryGeneration = queryGeneration
 
-        let session = MetadataQuerySession(notificationCenter: notificationCenter)
+        let session = MetadataQuerySession(queue: queryQueue, notificationCenter: notificationCenter)
         cleanup.installSession(session)
 
         session.start(
             queryFactory: queryFactory,
+            onStarted: { [weak self] in
+                Task { @MainActor in
+                    self?.queryDidStart(queryGeneration: activeQueryGeneration)
+                }
+            },
             onGatherComplete: { [weak self] in
                 Task { @MainActor in
                     self?.queryDidFinishGathering(queryGeneration: activeQueryGeneration)
@@ -340,15 +358,26 @@ final class ICloudMonitor {
         )
     }
 
+    private func queryDidStart(queryGeneration: UInt64) {
+        guard isStarted, self.queryGeneration == queryGeneration, queryState == .starting else { return }
+        queryState = .running
+        retryQueryOnStartFailure = false
+    }
+
     private func queryDidFailToStart(queryGeneration: UInt64) {
-        guard isStarted, isQueryActive, self.queryGeneration == queryGeneration else { return }
-        isQueryActive = false
+        guard isStarted, self.queryGeneration == queryGeneration, queryState != .idle else { return }
+        queryState = .idle
         cleanup.clearSession()
+        if retryQueryOnStartFailure {
+            retryQueryOnStartFailure = false
+            start()
+        }
     }
 
     func stop() {
         isStarted = false
-        isQueryActive = false
+        queryState = .idle
+        retryQueryOnStartFailure = false
         sessionGeneration &+= 1
         queryGeneration &+= 1
         needsFollowUpAvailabilityRefresh = false
@@ -363,15 +392,15 @@ final class ICloudMonitor {
     }
 
     private func queryDidFinishGathering(queryGeneration: UInt64) {
-        guard isStarted, isQueryActive, self.queryGeneration == queryGeneration else { return }
+        guard isStarted, queryState != .idle, self.queryGeneration == queryGeneration else { return }
         logger.info("☁️ initial iCloud gather complete")
         notificationCenter.post(name: .iCloudInitialGatherDidFinish, object: nil)
-        guard isStarted, isQueryActive, self.queryGeneration == queryGeneration else { return }
+        guard isStarted, queryState != .idle, self.queryGeneration == queryGeneration else { return }
         scheduleReload()
     }
 
     private func queryDidUpdate(queryGeneration: UInt64) {
-        guard isStarted, isQueryActive, self.queryGeneration == queryGeneration else { return }
+        guard isStarted, queryState != .idle, self.queryGeneration == queryGeneration else { return }
         logger.info("☁️ iCloud files changed, scheduling reload")
         scheduleReload()
     }
@@ -379,8 +408,13 @@ final class ICloudMonitor {
     private func appDidEnterForeground(generation: UInt64) {
         guard isStarted, sessionGeneration == generation else { return }
         logger.info("☁️ app foregrounded — scheduling proactive iCloud sync")
-        if !isQueryActive {
+        switch queryState {
+        case .idle:
             start()
+        case .starting:
+            retryQueryOnStartFailure = true
+        case .running:
+            break
         }
         refreshICloudAvailability(generation: generation)
         scheduleReload()
