@@ -132,6 +132,8 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
     /// A one-time task that has been completed and has no new date.
     var isDoneOneTime: Bool { isOpenEnded && lastCompleted != nil }
 
+    static let maxEstimatedMinutes = 10_080
+
     var xpReward: Int {
         Self.computeXP(difficulty: difficulty, frequency: frequency, estimatedMinutes: estimatedMinutes)
     }
@@ -139,8 +141,14 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
     static func computeXP(difficulty: Difficulty, frequency: TaskFrequency, estimatedMinutes: Int) -> Int {
         let baseXP = difficulty.rawValue * 10
         let frequencyMultiplier = max(1, frequency.days / 7)
-        let timeBonus = estimatedMinutes / 10
+        let timeBonus = estimatedMinutes.clamped(to: 0...maxEstimatedMinutes) / 10
         return baseXP + (frequencyMultiplier * 5) + (timeBonus * 2)
+    }
+
+    func sanitized() -> HouseholdTask {
+        var copy = self
+        copy.estimatedMinutes = estimatedMinutes.clamped(to: 0...Self.maxEstimatedMinutes)
+        return copy
     }
 
     static func parseSupplies(from text: String) -> [String] {
@@ -350,6 +358,8 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
 // MARK: - Array Extensions
 
 extension Array where Element == HouseholdTask {
-    var totalMinutes: Int { reduce(0) { $0 + $1.estimatedMinutes } }
-    var totalXP: Int { reduce(0) { $0 + $1.xpReward } }
+    var totalMinutes: Int {
+        reduce(0) { $0.saturatingAdding($1.estimatedMinutes.clamped(to: 0...HouseholdTask.maxEstimatedMinutes)) }
+    }
+    var totalXP: Int { reduce(0) { $0.saturatingAdding(Swift.max(0, $1.xpReward)) } }
 }

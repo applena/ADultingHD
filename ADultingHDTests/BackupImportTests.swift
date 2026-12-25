@@ -148,4 +148,74 @@ final class BackupImportTests: XCTestCase {
         } catch BackupImportError.downloadingHistory {}
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: local.path).isEmpty)
     }
+
+    func testDecodeAndImportBackupClampsExtremeNumericFields() async throws {
+        let home = UUID()
+        let maxTask = HouseholdTask(
+            id: UUID(), name: "Huge", description: "", room: "Kitchen",
+            frequency: .daily, estimatedMinutes: Int.max, difficulty: .hard, supplies: [], isActive: true
+        )
+        let minTask = HouseholdTask(
+            id: UUID(), name: "Negative", description: "", room: "Kitchen",
+            frequency: .daily, estimatedMinutes: Int.min, difficulty: .easy, supplies: [], isActive: true
+        )
+        var extremeProfile = UserProfile()
+        extremeProfile.totalXP = Int.max
+        extremeProfile.coins = Int.min
+        extremeProfile.currentStreak = Int.max
+        extremeProfile.longestStreak = -5
+        extremeProfile.totalTasksCompleted = Int.max
+
+        let maxCompletion = TaskCompletion(
+            id: UUID(), taskId: maxTask.id, taskName: maxTask.name, completedAt: Date(),
+            xpEarned: Int.max, streakBonus: Int.min, notes: nil,
+            householdId: home, periodBonuses: ["daily": Int.max, "weekly": -10]
+        )
+        let minCompletion = TaskCompletion(
+            id: UUID(), taskId: minTask.id, taskName: minTask.name, completedAt: Date(),
+            xpEarned: -1, streakBonus: Int.max, notes: nil,
+            householdId: home, periodBonuses: ["monthly": Int.min]
+        )
+
+        let rawBackup = TaskStore.AppBackup(
+            version: 1, exported: "2026-02-01T12:00:00Z",
+            tasks: [maxTask, minTask], profile: extremeProfile, completions: [maxCompletion, minCompletion]
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(rawBackup)
+
+        let decoded = try XCTUnwrap(TaskStore.decodeBackup(data))
+        XCTAssertEqual(decoded.tasks.first(where: { $0.id == maxTask.id })?.estimatedMinutes, HouseholdTask.maxEstimatedMinutes)
+        XCTAssertEqual(decoded.tasks.first(where: { $0.id == minTask.id })?.estimatedMinutes, 0)
+        XCTAssertEqual(decoded.profile.totalXP, UserProfile.maxTotalXP)
+        XCTAssertEqual(decoded.profile.coins, 0)
+        XCTAssertEqual(decoded.profile.currentStreak, UserProfile.maxStreak)
+        XCTAssertEqual(decoded.profile.longestStreak, UserProfile.maxStreak)
+        XCTAssertEqual(decoded.profile.totalTasksCompleted, UserProfile.maxTasksCompleted)
+        let decodedMax = try XCTUnwrap(decoded.completions.first(where: { $0.id == maxCompletion.id }))
+        XCTAssertEqual(decodedMax.xpEarned, TaskCompletion.maxXPEarned)
+        XCTAssertEqual(decodedMax.streakBonus, 0)
+        XCTAssertEqual(decodedMax.periodBonuses, ["daily": TaskCompletion.maxPeriodBonus, "weekly": 0])
+        let decodedMin = try XCTUnwrap(decoded.completions.first(where: { $0.id == minCompletion.id }))
+        XCTAssertEqual(decodedMin.xpEarned, 0)
+        XCTAssertEqual(decodedMin.streakBonus, TaskCompletion.maxStreakBonus)
+        XCTAssertEqual(decodedMin.periodBonuses, ["monthly": 0])
+
+        let store = TaskStore(directory: try temporaryDirectory())
+        try await store.importBackup(rawBackup, householdId: home, mirrors: [home: .all])
+        let loadedTasks = await store.loadTasks(for: home, mirror: .all)
+        let loadedProfile = await store.loadProfile()
+        let loadedCompletions = await store.loadCompletions(mirrors: [home: .all])
+
+        XCTAssertEqual(loadedTasks.first(where: { $0.id == maxTask.id })?.estimatedMinutes, HouseholdTask.maxEstimatedMinutes)
+        XCTAssertEqual(loadedTasks.first(where: { $0.id == minTask.id })?.estimatedMinutes, 0)
+        XCTAssertEqual(loadedProfile.totalXP, UserProfile.maxTotalXP)
+        XCTAssertEqual(loadedProfile.coins, 0)
+        XCTAssertEqual(loadedProfile.currentStreak, UserProfile.maxStreak)
+        XCTAssertEqual(loadedProfile.longestStreak, UserProfile.maxStreak)
+        XCTAssertEqual(loadedProfile.totalTasksCompleted, UserProfile.maxTasksCompleted)
+        XCTAssertEqual(loadedCompletions.first(where: { $0.id == maxCompletion.id })?.xpEarned, TaskCompletion.maxXPEarned)
+        XCTAssertEqual(loadedCompletions.first(where: { $0.id == minCompletion.id })?.streakBonus, TaskCompletion.maxStreakBonus)
+    }
 }
