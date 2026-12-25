@@ -246,6 +246,10 @@ final class BackupImportTests: XCTestCase {
         let sync = CloudKitSync(owned: owned, joined: joined)
         let data = DataStore.isolated(store: files, ckSync: sync)
         await data.load()
+        if sharingEnabled {
+            await data.pullFromCloudKit()
+            await data.waitForCloudPushes()
+        }
         return data
     }
 

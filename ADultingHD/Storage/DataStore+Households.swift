@@ -19,6 +19,9 @@ extension DataStore {
             profile: profile
         )
         editHouseholdIndex { $0 = snapshot.householdIndex }
+        if householdIndex.activeHousehold?.isCloudBacked == true {
+            _ = await cloudSync.syncState(for: activeHouseholdId)
+        }
         if case .loaded(let loadedTasks, let loadedStock) = snapshot.workspaceUpdate {
             tasks = loadedTasks
             supplyStock = loadedStock
@@ -195,7 +198,7 @@ extension DataStore {
             editHouseholdIndex { $0.households[position].detachFromCloud() }
             lostAccessHouseholdIDs.remove(id)
             cloudSyncProblem = nil
-            cloudSync.forgetMirror(of: id)
+            await cloudSync.forgetMirror(of: id)
             await cloudSync.updateSyncState(for: id) { $0 = CloudSyncState() }
             await store.saveHouseholdIndex(householdIndex)
             logger.info("🏠 Kept a private copy of household \(id.uuidString, privacy: .public)")

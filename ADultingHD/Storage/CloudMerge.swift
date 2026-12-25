@@ -13,6 +13,10 @@ enum CloudMerge {
         var pendingDeletions: Set<UUID>
         /// Records this device saw in the zone on earlier pulls.
         var seenRecordIDs: Set<UUID>
+        /// Shared task ids with local edits that have not reached the zone yet.
+        var unsentTaskIDs: Set<UUID> = []
+        /// Shareable supply names with local levels that have not reached the zone yet.
+        var unsentSupplyNames: Set<String> = []
     }
 
     struct Result {
@@ -89,15 +93,19 @@ enum CloudMerge {
         let completions = (keptCompletions + newCompletions).sorted { $0.completedAt > $1.completedAt }
         let tasks = mergeCloudTasks(
             sharedCloudTasks, preserving: local.tasks,
-            completions: completions.lazy.filter { $0.matchesHouseholdOrLegacy(householdID) }
+            completions: completions.lazy.filter { $0.matchesHouseholdOrLegacy(householdID) },
+            unsentTaskIDs: local.unsentTaskIDs
         ) + localOnly.filter { !remotelyDeleted.contains($0.id) }
 
-        // Queued pushes landed before this pull, so the zone's levels are
-        // the newest anyone set — but only apply levels for supplies still
-        // referenced by a shared task so stale/legacy cloud records never
-        // overwrite a newer local level for a personal-only supply.
+        // Queued pushes normally land before this pull, so the zone's levels
+        // are newer — except for supplies still unsent locally (for example,
+        // after a failed push), which keep their local level until they land.
+        // Only apply levels for supplies still referenced by a shared task so
+        // stale/legacy cloud records never overwrite a personal-only supply.
         let sharedSupplies = Set(tasks.lazy.filter { !$0.isPersonal }.flatMap(\.supplies))
-        let sharedCloudStock = payload.supplyStock.filter { sharedSupplies.contains($0.key) }
+        let sharedCloudStock = payload.supplyStock.filter {
+            sharedSupplies.contains($0.key) && !local.unsentSupplyNames.contains($0.key)
+        }
         let stockChanged = sharedCloudStock.contains { local.supplyStock[$0.key] != $0.value }
         let supplyStock = stockChanged
             ? local.supplyStock.merging(sharedCloudStock) { _, remote in remote }
@@ -136,11 +144,21 @@ enum CloudMerge {
     static func mergeCloudTasks(
         _ cloudTasks: [HouseholdTask],
         preserving localTasks: [HouseholdTask],
-        completions: some Sequence<TaskCompletion>
+        completions: some Sequence<TaskCompletion>,
+        unsentTaskIDs: Set<UUID> = []
     ) -> [HouseholdTask] {
         let localByID = Dictionary(localTasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let latestCompletion = latestCompletionDates(completions)
         return cloudTasks.map { cloudTask in
+            if unsentTaskIDs.contains(cloudTask.id), let localTask = localByID[cloudTask.id] {
+                var merged = localTask
+                merged.lastCompleted = latestCompletion[cloudTask.id] ?? localTask.lastCompleted
+                let completedElsewhere = (merged.lastCompleted ?? .distantPast) > (localTask.lastCompleted ?? .distantPast)
+                if completedElsewhere {
+                    merged.scheduledOverrideDate = nil
+                }
+                return merged
+            }
             var merged = cloudTask
             merged.lastCompleted = latestCompletion[cloudTask.id] ?? cloudTask.lastCompleted
             guard let localTask = localByID[cloudTask.id] else { return merged }

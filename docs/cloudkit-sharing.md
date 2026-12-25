@@ -217,12 +217,23 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
 
 ## Sync model
 
-- **Push only what changed.** `DataStore` keeps a per-household `CloudMirror`
-  of what the zone holds (seeded by pulls and the initial share upload). Each
-  save queues one push with the changed tasks, new completions (one batched
-  request), the profile if it changed, and any pending deletions. Pushes run
-  in order outside the workspace lock; a failed push clears its mirror
-  entries so the next save or foreground retries it.
+- **Push only what changed.** `HouseholdSyncCoordinator` keeps an in-flight
+  mirror per household seeded from the persisted `CloudSyncState.baseline`
+  (`households/<id>/cloud_state.json`, local only): a SHA-256 fingerprint per
+  task covering only the fields `HouseholdTask.toCKRecord` writes (excluding
+  local-only fields such as `createdAt`, `scheduledOverrideDate`, `templateID`,
+  and `createdBy`), sent completion ids, supply levels, and a profile
+  fingerprint. The baseline is saved when a push lands, a pull is recorded, or
+  the initial share snapshot is recorded. Until a baseline exists (for example,
+  on the first launch after upgrading from a build without one), saves hold
+  task, completion, profile, and supply-stock pushes until the first pull
+  records a baseline; pending deletions still run, and `forgetMirror(of:)`
+  clears the stored baseline while marking `pendingFullPush` so a restored
+  backup still uploads in full. Each save queues one push with the changed
+  tasks, new completions (one batched request), the profile if it changed,
+  changed supply stock, and any pending deletions. Pushes run in order outside
+  the workspace lock; a failed push reverts only the in-flight entries to the
+  last confirmed baseline so the next save or pull retries them.
 - **Delta pulls.** A pull fetches only what changed in the zone since the
   last pull (`recordZoneChanges` with a server change token), applies it to
   `CloudKitZoneCache`, and merges the whole cached zone. The cache and token
@@ -233,8 +244,13 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   records. The cache mirrors the server, not this device's merge, so it can be
   saved as soon as it is fetched: a failed local save just merges again next
   time.
-- **Pulls don't write back.** A pull waits for queued pushes, merges, and
-  saves only tasks, completions, and the household index. It never rewrites
+- **Pulls don't write back, but send unsent edits first.** A pull enqueues any
+  changes that differ from the baseline and waits for queued pushes before
+  reading the zone. Tasks and shareable supplies still unsent locally (for
+  example, after a failed push) keep their local copy in `CloudMerge`, are not
+  overwritten in the baseline by `recordPull`, and keep
+  `cloudSyncProblem = .unsentChanges` until they land. A pull saves only tasks,
+  completions, supply stock, and the household index; it never rewrites
   `profile.json` and never re-uploads pulled records.
 - **Deletions.** Deleting a task or undoing a completion adds its id to the
   household's `CloudSyncState.pendingDeletions`; the next push deletes the
@@ -289,8 +305,9 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   syncing (iCloud unavailable, failed push or pull); `CloudSyncProblemRow`
   shows it with Retry.
 - **Supply stock** is shared per supply (`SupplyStock` records). A change
-  sends only that supply; a pull takes the zone's levels, which are the newest
-  anyone set because queued pushes land first.
+  sends only that supply; a pull takes the zone's levels except for supplies
+  whose local level is still unsent (for example, after a failed push), which
+  keep their local value until they land.
 - **Active household is per device**, stored in a local-only
   `device_state.json`, so switching homes on one device doesn't switch others.
 
