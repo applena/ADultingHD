@@ -13,6 +13,10 @@ extension DataStore {
     private func performHouseholdTransitionWhileSerialized(
         _ transition: HouseholdWorkspaceStore.Transition
     ) async {
+        let removed = transition.removedID.flatMap { id in householdIndex.households.first { $0.id == id } }
+        // Before the index changes: once a household is unlisted, any copy of
+        // its history left in the global file would load again after a crash.
+        if let removed { await eraseHistory(of: removed.id) }
         let snapshot = await householdWorkspaceStore.commit(
             transition,
             to: householdIndex,
@@ -31,6 +35,27 @@ extension DataStore {
             updateWidgetData()
             notificationManager?.reconcileTaskReminders()
         }
+        if let removed {
+            ckSync.forgetZoneCache(for: removed)
+            cloudSync.forget(householdID: removed.id)
+            lostAccessHouseholdIDs.remove(removed.id)
+        }
+    }
+
+    /// Drops every member's completions in a household being removed, in
+    /// memory and on disk, including the global, iCloud-mirrored file.
+    private func eraseHistory(of removedID: UUID) async {
+        // Removing a household promises to leave the streak alone, and streaks
+        // are recomputed from history. The profile is saved before the
+        // completions, so a crash loses no days.
+        let ownDays = personalCompletions.filter { $0.householdId == removedID }.map(\.completedAt)
+        if !ownDays.isEmpty {
+            profile.retainedActiveDays = Recurrence.onePerDay(profile.retainedActiveDays + ownDays)
+        }
+        completions.removeAll { $0.householdId == removedID }
+        // Even with nothing loaded for it: a stale global copy, ignored while
+        // the household had its own file, would otherwise load again.
+        await saveCurrentWorkspaceWhileSerialized(enqueuesCloudPush: false)
     }
 
     /// Creates a new household and makes it active. UI gates this on Pro for
@@ -181,7 +206,6 @@ extension DataStore {
             } catch where lostAccessHouseholdIDs.contains(id) {
                 // Nothing left to clean up on a share this user lost.
             }
-            lostAccessHouseholdIDs.remove(id)
             await performHouseholdTransitionWhileSerialized(
                 HouseholdWorkspaceStore.deleting(id, from: householdIndex, fresh: newLocalHousehold())
             )

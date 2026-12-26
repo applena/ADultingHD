@@ -167,6 +167,43 @@ final class RewardEngineTests: XCTestCase {
         XCTAssertEqual(ProFeature.achievements.title, "All \(allAchievements.count) Achievements")
     }
 
+    // MARK: Free tier and upgrading
+
+    func testFreeTierUnlocksOnlyFreeAchievements() {
+        var chore = task(.daily)
+        chore.difficulty = .hard
+        var profile = UserProfile()
+        profile.id = me
+        profile.totalXP = 9_999
+        profile.totalTasksCompleted = 99
+        let earlier = (1...6).map { done(chore, at: date(3, $0)) }
+
+        func unlocked(_ allowed: Set<String>?) -> [String] {
+            RewardEngine.complete(
+                chore, notes: nil, profile: profile, householdID: UUID(),
+                tasks: [chore], householdCompletions: earlier, ownCompletions: earlier,
+                now: date(3, 7), calendar: calendar, allowedAchievementIDs: allowed
+            ).profile.unlockedAchievements
+        }
+        XCTAssertEqual(unlocked(StoreManager.freeAchievementIDs), ["first_task", "ten_tasks", "streak_3"])
+        XCTAssertTrue(Set(unlocked(nil)).isSuperset(of: ["fifty_tasks", "streak_7", "level_5", "xp_10000"]))
+    }
+
+    func testRetroactiveAchievementsUseTheBestStreakAndSkipUnlockedOnes() {
+        var profile = UserProfile()
+        profile.totalTasksCompleted = 60
+        profile.totalXP = 1_500
+        profile.currentStreak = 1
+        profile.longestStreak = 14
+        profile.unlockedAchievements = ["first_task", "ten_tasks", "streak_3"]
+
+        let earned = RewardEngine.retroactiveAchievements(profile: profile)
+        XCTAssertEqual(earned, ["fifty_tasks", "streak_7", "streak_14", "level_5", "xp_1000"])
+
+        profile.unlockedAchievements += earned
+        XCTAssertEqual(RewardEngine.retroactiveAchievements(profile: profile), [])
+    }
+
     // MARK: One whole completion
 
     func testCompletingATaskUpdatesTheTaskProfileAndRecord() {

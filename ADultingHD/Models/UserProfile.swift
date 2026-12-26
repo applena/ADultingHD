@@ -15,6 +15,10 @@ struct UserProfile: Codable, Identifiable {
     var totalTasksCompleted: Int = 0
     var joinDate: Date = Date()
     var avatarState: AvatarState = AvatarState()
+    /// One time per day this user was active in households since removed from
+    /// their devices. Their completions are erased; these keep the streak.
+    /// Never sent to CloudKit.
+    var retainedActiveDays: [Date] = []
 
     static let maxLevel = 4_472
     static let maxTotalXP = xpThreshold(for: maxLevel)
@@ -137,6 +141,7 @@ extension UserProfile {
         totalTasksCompleted = try c.decodeIfPresent(Int.self, forKey: .totalTasksCompleted) ?? 0
         joinDate = try c.decodeIfPresent(Date.self, forKey: .joinDate) ?? defaults.joinDate
         avatarState = try c.decodeIfPresent(AvatarState.self, forKey: .avatarState) ?? defaults.avatarState
+        retainedActiveDays = try c.decodeIfPresent([Date].self, forKey: .retainedActiveDays) ?? []
     }
 }
 

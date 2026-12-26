@@ -900,6 +900,17 @@ final class HouseholdSyncCoordinator {
         enqueueRevisions.removeAll()
     }
 
+    /// The household was removed from this device: drop everything held for
+    /// it. Unlike `forgetMirror`, saves nothing, because its directory is
+    /// gone; a push still in flight or queued stops and records nothing.
+    func forget(householdID: UUID) {
+        baselineGenerations[householdID, default: 0] &+= 1
+        mirrors[householdID] = nil
+        syncStates[householdID] = nil
+        unconfirmed[householdID] = nil
+        enqueueRevisions[householdID] = nil
+    }
+
     /// Lets queued pushes land before a pull or cloud cleanup reads the zone.
     func waitForPushes() async {
         await pushTail?.value

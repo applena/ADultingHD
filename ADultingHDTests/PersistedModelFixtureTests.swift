@@ -3,7 +3,8 @@ import XCTest
 
 /// Saved data must keep decoding as the models change. `Fixtures/v1` is the
 /// on-disk shape as of December 2026; `v2` adds `TaskCompletion.isPersonal`
-/// and drops the index's personal-task id sets (#110). Fixtures are
+/// and drops the index's personal-task id sets (#110); `v3` adds
+/// `UserProfile.retainedActiveDays` (#205). Fixtures are
 /// append-only: a model change adds a new folder, it never edits an old file.
 final class PersistedModelFixtureTests: XCTestCase {
     private let decoder: JSONDecoder = {
@@ -29,6 +30,12 @@ final class PersistedModelFixtureTests: XCTestCase {
         XCTAssertEqual(profile.name, "Taylor")
         XCTAssertEqual(profile.totalXP, 340)
         XCTAssertEqual(profile.avatarState.equipped(slot: .character), "cat")
+    }
+
+    func testV3ProfileDecodes() throws {
+        let profile = try decoder.decode(UserProfile.self, from: fixture("profile", version: "v3"))
+        XCTAssertEqual(profile.name, "Taylor")
+        XCTAssertEqual(profile.retainedActiveDays.count, 2)
     }
 
     func testV1CompletionsDecode() throws {
@@ -108,7 +115,7 @@ final class PersistedModelFixtureTests: XCTestCase {
     }
 
     func testProfileToleratesAnyMissingField() throws {
-        try assertDecodesWithoutEachKey(UserProfile.self, from: fixture("profile"), required: ["id"])
+        try assertDecodesWithoutEachKey(UserProfile.self, from: fixture("profile", version: "v3"), required: ["id"])
         let minimal = try decoder.decode(UserProfile.self, from: Data(#"{"id":"11111111-1111-1111-1111-111111111111"}"#.utf8))
         XCTAssertEqual(minimal.totalXP, 0)
         XCTAssertTrue(minimal.avatarState.owns("person"))

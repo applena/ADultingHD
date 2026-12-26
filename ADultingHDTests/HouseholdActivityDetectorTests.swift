@@ -25,11 +25,30 @@ final class HouseholdActivityDetectorTests: XCTestCase {
         }
     }
 
+    private func chore(by member: UserProfile, xp: Int, at date: Date? = nil) -> TaskCompletion {
+        TestFixtures.completion(taskName: "Dishes", at: date ?? now, xp: xp, profileId: member.id)
+    }
+
+    /// Runs detection from `before` (as `known` members) to `after`.
+    private func detect(
+        me: UserProfile, known: [UserProfile], members: [UserProfile],
+        before: [TaskCompletion], after: [TaskCompletion]
+    ) -> [HouseholdActivity] {
+        HouseholdActivityDetector.activities(
+            before: .init(profiles: known, completionIDs: Set(before.map(\.id)), contributions: before),
+            members: members, contributions: after, completions: after, currentUser: me, now: now
+        )
+    }
+
+    private func passes(_ activities: [HouseholdActivity]) -> [String] {
+        events(activities).filter { $0.contains("passed you") }
+    }
+
     func testAloneThereIsNothingToReport() {
         let me = member("Me", xp: 10)
         let result = HouseholdActivityDetector.activities(
-            before: .init(profiles: [], completionIDs: [], rank: nil),
-            members: [me], leaderboard: [me], completions: [], currentUser: me, now: now
+            before: .init(profiles: [], completionIDs: [], contributions: []),
+            members: [me], contributions: [], completions: [], currentUser: me, now: now
         )
         XCTAssertTrue(result.isEmpty)
     }
@@ -41,15 +60,11 @@ final class HouseholdActivityDetectorTests: XCTestCase {
         alexNow.totalXP = 120
         alexNow.unlockedAchievements = ["first_task"]
         let sam = member("Sam", xp: 0)
-        let completion = TaskCompletion(
-            id: UUID(), taskId: UUID(), taskName: "Dishes", completedAt: now,
-            xpEarned: 30, streakBonus: 0, notes: nil, profileId: alexNow.id
-        )
+        let mine = chore(by: me, xp: 100)
 
-        let result = HouseholdActivityDetector.activities(
-            before: .init(profiles: [me, alexBefore], completionIDs: [], rank: 1),
-            members: [me, alexNow, sam], leaderboard: [me, alexNow, sam],
-            completions: [completion], currentUser: me, now: now
+        let result = detect(
+            me: me, known: [me, alexBefore], members: [me, alexNow, sam],
+            before: [mine], after: [mine, chore(by: alexNow, xp: 30)]
         )
 
         XCTAssertEqual(events(result).sorted(), [
@@ -57,19 +72,122 @@ final class HouseholdActivityDetectorTests: XCTestCase {
         ].sorted())
     }
 
+    func testKnownMemberStartingAtZeroXPReportsFirstChores() {
+        let me = member("Me", xp: 500)
+        let alexBefore = member("Alex", xp: 0)
+        var alexNow = alexBefore
+        alexNow.totalXP = 120
+        alexNow.unlockedAchievements = ["first_task"]
+        let mine = chore(by: me, xp: 500)
+
+        let result = detect(
+            me: me, known: [me, alexBefore], members: [me, alexNow],
+            before: [mine], after: [mine, chore(by: alexNow, xp: 120)]
+        )
+
+        XCTAssertEqual(events(result).sorted(), [
+            "Alex did Dishes +120", "Alex level 1", "Alex unlocked First Steps",
+        ])
+    }
+
+    func testUnchangedZeroXPMemberReportsNothing() {
+        let me = member("Me", xp: 0)
+        let alex = member("Alex", xp: 0)
+
+        XCTAssertTrue(detect(me: me, known: [me, alex], members: [me, alex], before: [], after: []).isEmpty)
+    }
+
     func testSomeoneWhoWasBehindPassesYou() {
+        let me = member("Me", xp: 200)
+        let alex = member("Alex", xp: 150)
+        let before = [chore(by: me, xp: 50), chore(by: alex, xp: 20)]
+
+        let result = detect(
+            me: me, known: [me, alex], members: [me, alex],
+            before: before, after: before + [chore(by: alex, xp: 40)]
+        )
+
+        XCTAssertEqual(passes(result), ["Alex passed you, now #2"])
+    }
+
+    func testBreakingATiePassesYouButReachingOneDoesNot() {
+        let me = member("Me", xp: 50)
+        let alex = member("Alex", xp: 50)
+        let mine = chore(by: me, xp: 50)
+        let tie = [mine, chore(by: alex, xp: 50)]
+
+        XCTAssertEqual(passes(detect(
+            me: me, known: [me, alex], members: [me, alex], before: [mine], after: tie
+        )), [])
+        XCTAssertEqual(passes(detect(
+            me: me, known: [me, alex], members: [me, alex],
+            before: tie, after: tie + [chore(by: alex, xp: 10)]
+        )), ["Alex passed you, now #2"])
+    }
+
+    func testAllTimeXPWithoutSharedCompletionDoesNotPassYou() {
         let me = member("Me", xp: 200)
         let alexBefore = member("Alex", xp: 150)
         var alexNow = alexBefore
-        alexNow.totalXP = 260
+        alexNow.totalXP = 900
+        let mine = [chore(by: me, xp: 50)]
 
-        let result = HouseholdActivityDetector.activities(
-            before: .init(profiles: [me, alexBefore], completionIDs: [], rank: 1),
-            members: [me, alexNow], leaderboard: [alexNow, me],
-            completions: [], currentUser: me, now: now
+        let result = detect(
+            me: me, known: [me, alexBefore], members: [me, alexNow], before: mine, after: mine
         )
 
-        XCTAssertEqual(events(result), ["Alex passed you, now #2"])
+        XCTAssertEqual(passes(result), [])
+    }
+
+    func testUndoingYourOwnChoreDoesNotCountAsBeingPassed() {
+        let me = member("Me", xp: 60)
+        let alex = member("Alex", xp: 50)
+        let kept = [chore(by: me, xp: 40), chore(by: alex, xp: 50)]
+
+        let result = detect(
+            me: me, known: [me, alex], members: [me, alex],
+            before: kept + [chore(by: me, xp: 20)], after: kept
+        )
+
+        XCTAssertEqual(passes(result), [])
+    }
+
+    func testLastWeeksRankingResettingDoesNotPassYou() {
+        let me = member("Me", xp: 200)
+        let alex = member("Alex", xp: 150)
+        let lastWeek = now.addingTimeInterval(-8 * 86_400)
+        // You led last week; the new week starts level.
+        let before = [chore(by: me, xp: 90, at: lastWeek), chore(by: alex, xp: 40, at: lastWeek)]
+
+        let result = detect(
+            me: me, known: [me, alex], members: [me, alex], before: before, after: before
+        )
+
+        XCTAssertEqual(passes(result), [])
+    }
+
+    func testNewMemberAlreadyAheadDoesNotPassSomeoneWithoutXP() {
+        let me = member("Me", xp: 0)
+        let alex = member("Alex", xp: 300)
+
+        let result = detect(
+            me: me, known: [me], members: [me, alex], before: [], after: [chore(by: alex, xp: 80)]
+        )
+
+        XCTAssertEqual(events(result), ["Alex joined"])
+    }
+
+    func testNewMemberWhoOvertakesYourXPPassesYou() {
+        let me = member("Me", xp: 50)
+        let alex = member("Alex", xp: 80)
+        let mine = chore(by: me, xp: 50)
+
+        let result = detect(
+            me: me, known: [me], members: [me, alex],
+            before: [mine], after: [mine, chore(by: alex, xp: 80)]
+        )
+
+        XCTAssertEqual(passes(result), ["Alex passed you, now #2"])
     }
 
     func testMultipleNewAchievementsCoalesceIntoSingleEvent() {
@@ -85,10 +203,11 @@ final class HouseholdActivityDetectorTests: XCTestCase {
             xpEarned: 30, streakBonus: 0, notes: nil, profileId: alexNow.id
         )
 
-        let result = HouseholdActivityDetector.activities(
-            before: .init(profiles: [me, alexBefore], completionIDs: [], rank: 1),
-            members: [me, alexNow], leaderboard: [me, alexNow],
-            completions: [completion], currentUser: me, now: now
+        let mine = chore(by: me, xp: 50)
+
+        let result = detect(
+            me: me, known: [me, alexBefore], members: [me, alexNow],
+            before: [mine], after: [mine, completion]
         )
 
         XCTAssertEqual(events(result).sorted(), [

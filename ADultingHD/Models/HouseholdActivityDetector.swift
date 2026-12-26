@@ -7,18 +7,18 @@ enum HouseholdActivityDetector {
     struct Snapshot {
         var profiles: [UserProfile]
         var completionIDs: Set<UUID>
-        /// The current user's 1-based leaderboard rank.
-        var rank: Int?
+        /// The household's shared completions, which rank its leaderboard.
+        var contributions: [TaskCompletion]
     }
 
     /// - Parameters:
     ///   - members: every member's profile now, including the current user.
-    ///   - leaderboard: members ranked by XP now.
-    ///   - completions: completions now.
+    ///   - contributions: the household's shared completions now.
+    ///   - completions: all completions now.
     static func activities(
         before: Snapshot,
         members: [UserProfile],
-        leaderboard: [UserProfile],
+        contributions: [TaskCompletion],
         completions: [TaskCompletion],
         currentUser: UserProfile,
         now: Date
@@ -39,9 +39,6 @@ enum HouseholdActivityDetector {
                 add(member, .joinedHousehold)
                 continue
             }
-            // Skip members never seen with XP, so adding one isn't a level-up.
-            guard previous.totalXP > 0 else { continue }
-
             if member.level > previous.level {
                 add(member, .leveledUp(level: member.level))
             }
@@ -60,13 +57,30 @@ enum HouseholdActivityDetector {
             }
         }
 
-        // Someone who was at or below your XP is now ranked above you.
-        let rankNow = leaderboard.firstIndex(where: { $0.id == currentUser.id }).map { $0 + 1 }
-        if let rankBefore = before.rank, let rankNow, rankNow > rankBefore {
-            let passer = leaderboard.prefix(rankNow - 1).first { member in
-                (known[member.id]?.totalXP ?? member.totalXP) <= currentUser.totalXP
+        // Someone who was at or below your weekly XP is now ahead of you. Both
+        // boards cover the week containing `now`, so last week's XP resetting
+        // passes nobody.
+        func board(_ completions: [TaskCompletion]) -> [WeeklyXPEntry] {
+            WeeklyLeaderboard.entries(members: members, completions: completions, referenceDate: now)
+        }
+        let boardBefore = board(before.contributions)
+        let boardNow = board(contributions)
+        if let meBefore = boardBefore.first(where: { $0.id == currentUser.id }),
+           let meNow = boardNow.first(where: { $0.id == currentUser.id }) {
+            let rankBefore = WeeklyLeaderboard.rank(of: meBefore, among: boardBefore, metric: .xp)
+            let rankNow = WeeklyLeaderboard.rank(of: meNow, among: boardNow, metric: .xp)
+            let xpBefore = Dictionary(boardBefore.map { ($0.id, $0.weeklyXP) }, uniquingKeysWith: { first, _ in first })
+            // They must have earned XP: undoing your own chore isn't a pass.
+            // Someone not seen before only counts if you had XP to overtake;
+            // otherwise joining a household would report everyone ahead of you.
+            if rankNow > rankBefore, let passer = boardNow.first(where: { entry in
+                guard let before = xpBefore[entry.id] else { return false }
+                return before <= meBefore.weeklyXP
+                    && entry.weeklyXP > max(before, meNow.weeklyXP)
+                    && (known[entry.id] != nil || meBefore.weeklyXP > 0)
+            }) {
+                add(passer.profile, .passedYou(newRank: rankNow))
             }
-            if let passer { add(passer, .passedYou(newRank: rankNow)) }
         }
         return activities
     }

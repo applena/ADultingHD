@@ -11,13 +11,15 @@ struct ADultingHDApp: App {
 
     @State private var dataStore: DataStore
     @State private var notificationManager: NotificationManager
-    @State private var storeManager = StoreManager()
+    @State private var storeManager: StoreManager
     @StateObject private var incomingShareInbox = IncomingShareInbox.shared
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         let notificationManager = NotificationManager()
         _notificationManager = State(initialValue: notificationManager)
+        let storeManager = StoreManager()
+        _storeManager = State(initialValue: storeManager)
         #if DEBUG
         if LaunchArgument.usesFixture {
             _dataStore = State(initialValue: LaunchArgument.fixture.makeDataStore())
@@ -31,6 +33,7 @@ struct ADultingHDApp: App {
         // may never run it.
         NotificationPresenter.install()
         dataStore.configure(notificationManager: notificationManager)
+        dataStore.unlocksAllAchievements = { storeManager.unlocks(.achievements) }
         RemoteCloudKitChange.handler = { await dataStore.handleRemoteCloudKitChange() }
     }
 
@@ -70,6 +73,10 @@ struct ADultingHDApp: App {
                     dataStore.startDayRolloverObserver()
                     await notificationManager.checkAuthorizationStatus()
                     await storeManager.loadProducts()
+                }
+                // Upgrading unlocks what was already earned.
+                .onChange(of: storeManager.unlocks(.achievements)) {
+                    Task { await dataStore.unlockEarnedAchievements() }
                 }
                 // CloudKit can call the AppDelegate after the startup task has
                 // already drained the inbox. Observe later deliveries as well

@@ -1,6 +1,7 @@
 import Foundation
 
-/// Streaks are derived from the completion log; see `computeStreak`.
+/// Streaks are derived from the completion log, plus the active days kept
+/// from removed households; see `computeStreak`.
 extension Recurrence {
     /// Days a streak survives past its last active day before dying: a
     /// completion on day D keeps the streak alive through D+1 (the grace
@@ -24,13 +25,14 @@ extension Recurrence {
     /// merges, reloads, and widgets all get the same answer.
     static func computeStreak(
         from completions: [TaskCompletion],
+        retainedDays: [Date] = [],
         asOf referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> StreakSummary {
         let referenceDay = calendar.startOfDay(for: referenceDate)
         let activeDays = Set(
-            completions
-                .map { calendar.startOfDay(for: $0.completedAt) }
+            (completions.map(\.completedAt) + retainedDays)
+                .map { calendar.startOfDay(for: $0) }
                 .filter { $0 <= referenceDay }
         )
         let sortedDays = activeDays.sorted()
@@ -73,6 +75,11 @@ extension Recurrence {
             longestStreak: longestStreak,
             lastActiveDate: lastActiveDate
         )
+    }
+
+    /// One of `dates` per calendar day, oldest first.
+    static func onePerDay(_ dates: [Date], calendar: Calendar = .current) -> [Date] {
+        Dictionary(dates.map { (calendar.startOfDay(for: $0), $0) }, uniquingKeysWith: min).values.sorted()
     }
 
     /// The moment an evening "streak at risk" warning should fire, or `nil`

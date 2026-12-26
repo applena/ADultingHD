@@ -7,12 +7,11 @@ struct ProfileView: View {
     @State private var showSettings = false
     #endif
 
-    private var unlockedCount: Int { dataStore.profile.unlockedAchievements.count }
-    private var totalCount: Int { allAchievements.count }
+    private var unlockedCount: Int { Achievement.unlockedCount(of: visibleAchievements, in: dataStore.profile) }
+    private var totalCount: Int { visibleAchievements.count }
 
     private var visibleAchievements: [Achievement] {
-        if storeManager.unlocks(.achievements) { return allAchievements }
-        return allAchievements.filter { StoreManager.freeAchievementIDs.contains($0.id) }
+        Achievement.visible(unlocksAll: storeManager.unlocks(.achievements))
     }
 
     var body: some View {

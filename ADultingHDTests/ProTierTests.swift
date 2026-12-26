@@ -66,6 +66,74 @@ final class ProTierTests: XCTestCase {
         XCTAssertEqual(merged.first?.templateID, "catalog:Mine")
     }
 
+    func testProfileCountsOnlyTheAchievementsItShows() {
+        var profile = UserProfile()
+        profile.unlockedAchievements = ["first_task", "fifty_tasks", "level_5"]
+
+        let free = Achievement.visible(unlocksAll: false)
+        XCTAssertEqual(Set(free.map(\.id)), StoreManager.freeAchievementIDs)
+        XCTAssertEqual(Achievement.unlockedCount(of: free, in: profile), 1)
+
+        let pro = Achievement.visible(unlocksAll: true)
+        XCTAssertEqual(pro.count, allAchievements.count)
+        XCTAssertEqual(Achievement.unlockedCount(of: pro, in: profile), 3)
+    }
+
+    func testFreeCompletionCelebratesNothingProAndKeepsStoredAchievements() async {
+        let store = DataStore.isolated()
+        store.unlocksAllAchievements = { false }
+        store.profile.totalTasksCompleted = 49
+        store.profile.unlockedAchievements = ["first_task", "ten_tasks", "level_25"]
+        let chore = task("Dishes")
+        store.tasks = [chore]
+
+        await store.completeTask(chore)
+
+        XCTAssertEqual(store.profile.unlockedAchievements.filter { $0 != "early_bird" }, ["first_task", "ten_tasks", "level_25"])
+        XCTAssertFalse(store.celebrationQueue.contains {
+            if case .achievement(let name) = $0.type { return name != "Early Bird" }
+            return false
+        })
+    }
+
+    func testUpgradeUnlocksEarnedAchievementsSilentlyAndOnce() async {
+        let dataStore = DataStore.isolated()
+        var isPro = false
+        dataStore.unlocksAllAchievements = { isPro }
+
+        // Nothing happens before the workspace has loaded.
+        dataStore.profile.totalTasksCompleted = 50
+        isPro = true
+        await dataStore.unlockEarnedAchievements()
+        XCTAssertEqual(dataStore.profile.unlockedAchievements, [])
+
+        isPro = false
+        await dataStore.load()
+        dataStore.profile.totalTasksCompleted = 50
+        await dataStore.unlockEarnedAchievements()
+        XCTAssertEqual(dataStore.profile.unlockedAchievements, [], "still free")
+
+        isPro = true
+        await dataStore.unlockEarnedAchievements()
+        await dataStore.unlockEarnedAchievements()
+        XCTAssertEqual(dataStore.profile.unlockedAchievements, ["first_task", "ten_tasks", "fifty_tasks"])
+        XCTAssertTrue(dataStore.celebrationQueue.isEmpty)
+        let saved = await dataStore.store.loadProfile()
+        XCTAssertEqual(saved.unlockedAchievements, dataStore.profile.unlockedAchievements)
+    }
+
+    func testLoadingAsProUnlocksEarnedAchievements() async {
+        let dataStore = DataStore.isolated()
+        var profile = UserProfile()
+        profile.name = "Alex"
+        profile.totalTasksCompleted = 100
+        await dataStore.store.saveProfile(profile)
+
+        await dataStore.load()
+
+        XCTAssertTrue(dataStore.profile.unlockedAchievements.contains("hundred_tasks"))
+    }
+
     func testPaywallCountsComeFromData() {
         XCTAssertEqual(ProFeature.achievements.title, "All \(allAchievements.count) Achievements")
         let heroes = avatarShopItems.filter { $0.tier == .hero }.count

@@ -910,6 +910,42 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertTrue(database.requests.flatMap(\.deleted).isEmpty)
         XCTAssertTrue(database.savedRecords.isEmpty)
     }
+
+    /// A push still in flight when its household is removed must not leave
+    /// state behind for it.
+    func testForgettingAHouseholdDropsItsStateEvenWithAPushInFlight() async {
+        let profile = UserProfile()
+        let dishes = task("Dishes")
+        await seedEmptyBaseline(profile: profile)
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        await coordinator.queueDeletion(of: [UUID()], in: household.id)
+        let stored = await store.loadCloudSyncState(for: household.id)
+        let coordinator: HouseholdSyncCoordinator = coordinator, householdID = household.id
+        let forgotten = expectation(description: "forgotten mid-deletion")
+        database.whileDeleting = {
+            coordinator.forget(householdID: householdID)
+            forgotten.fulfill()
+        }
+
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        await coordinator.waitForPushes()
+
+        await fulfillment(of: [forgotten], timeout: 0)
+        let afterPush = await store.loadCloudSyncState(for: household.id)
+        XCTAssertEqual(afterPush, stored, "The forgotten push wrote nothing")
+        var onDisk = CloudSyncState()
+        onDisk.seenRecordIDs = [UUID()]
+        onDisk.baseline = CloudSyncBaseline()
+        await store.saveCloudSyncState(onDisk, for: household.id)
+        let state = await coordinator.syncState(for: household.id)
+        XCTAssertEqual(state, onDisk, "Nothing was cached for the forgotten household")
+
+        database.whileDeleting = nil
+        database.reset()
+        coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
+        await coordinator.waitForPushes()
+        XCTAssertTrue(database.requests.flatMap(\.saved).contains(dishes.id.uuidString), "The mirror was dropped")
+    }
 }
 
 private actor ScriptedRecordDatabase: CloudKitRecordDatabase {
