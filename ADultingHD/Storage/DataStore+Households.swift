@@ -84,12 +84,27 @@ extension DataStore {
         }
     }
 
+    /// A device that adopted the migrated household never saved its id. Save
+    /// it while the household is listed: after a removal elsewhere, a cold
+    /// launch has nothing else to know the flat files by.
+    func rememberMigratedHousehold(in index: HouseholdIndex) {
+        guard defaults.string(forKey: PrefKey.defaultHouseholdId) == nil,
+              let migrated = index.households.first(where: Self.cameFromFlatFiles) else { return }
+        defaults.set(migrated.id.uuidString, forKey: PrefKey.defaultHouseholdId)
+    }
+
+    /// Migration's household reuses the legacy zone. So does a joined
+    /// household whose owner migrated, which isn't this user's.
+    private static func cameFromFlatFiles(_ household: Household) -> Bool {
+        household.ownerIsCurrentUser && household.zoneName == ZoneName.household
+    }
+
     /// The flat files from before households belong to the one migration
     /// created, known by this device's saved id or its reused zone.
     private func flatFilesBelong(toOneOf removed: Set<UUID>) -> Bool {
         if let migrated = defaults.string(forKey: PrefKey.defaultHouseholdId).flatMap(UUID.init(uuidString:)),
            removed.contains(migrated) { return true }
-        return householdIndex.households.contains { removed.contains($0.id) && $0.zoneName == ZoneName.household }
+        return householdIndex.households.contains { removed.contains($0.id) && Self.cameFromFlatFiles($0) }
     }
 
     /// Creates a new household and makes it active. UI gates this on Pro for
