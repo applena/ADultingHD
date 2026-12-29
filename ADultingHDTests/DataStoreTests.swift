@@ -1033,7 +1033,7 @@ final class DataStoreTests: XCTestCase {
         )
         dataStore.celebrationQueue = [Celebration(type: .levelUp(2))]
         dataStore.lostAccessHouseholdIDs = [UUID()]
-        dataStore.cloudSyncProblem = .unreachable
+        dataStore.cloudSyncProblems[dataStore.activeHouseholdId] = .unreachable
 
         // Seed NotificationManager streak state.
         let notificationManager = NotificationManager(
@@ -1055,7 +1055,7 @@ final class DataStoreTests: XCTestCase {
         XCTAssertNil(dataStore.pendingNameClash)
         XCTAssertTrue(dataStore.celebrationQueue.isEmpty)
         XCTAssertTrue(dataStore.lostAccessHouseholdIDs.isEmpty)
-        XCTAssertNil(dataStore.cloudSyncProblem)
+        XCTAssertTrue(dataStore.cloudSyncProblems.isEmpty)
         XCTAssertNil(dataStore.pendingHouseholdInvitation)
         XCTAssertNil(dataStore.invitationLinkError)
 

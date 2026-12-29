@@ -41,6 +41,7 @@ extension DataStore {
             ckSync.forgetZoneCache(for: removed)
             cloudSync.forget(householdID: removed.id)
             lostAccessHouseholdIDs.remove(removed.id)
+            cloudSyncProblems[removed.id] = nil
         }
     }
 
@@ -81,6 +82,7 @@ extension DataStore {
         for id in removed {
             cloudSync.forget(householdID: id)
             lostAccessHouseholdIDs.remove(id)
+            cloudSyncProblems[id] = nil
         }
     }
 
@@ -270,7 +272,7 @@ extension DataStore {
             ckSync.forgetZoneCache(for: householdIndex.households[position])
             editHouseholdIndex { $0.households[position].detachFromCloud() }
             lostAccessHouseholdIDs.remove(id)
-            cloudSyncProblem = nil
+            cloudSyncProblems[id] = nil
             await cloudSync.forgetMirror(of: id)
             await cloudSync.updateSyncState(for: id) { $0 = CloudSyncState() }
             await store.saveHouseholdIndex(householdIndex)

@@ -102,9 +102,9 @@ final class DataStore {
         }
     }
 
-    /// Why a shared household isn't syncing right now. The next successful
-    /// pull, or a push with no failures, clears it.
-    var cloudSyncProblem: CloudSyncProblem?
+    /// Why each shared household isn't syncing right now. That household's
+    /// next successful pull, or a push with no failures, clears it.
+    var cloudSyncProblems: [UUID: CloudSyncProblem] = [:]
     /// Joined households whose zone this device can no longer reach. Kept in
     /// memory only; the next pull finds out again.
     var lostAccessHouseholdIDs: Set<UUID> = []
@@ -118,7 +118,7 @@ final class DataStore {
         if activeHouseholdLostAccess {
             return "You no longer have access to this shared home. Its owner stopped sharing it or removed you. Keep a private copy, or remove it."
         }
-        return cloudSyncProblem?.message
+        return cloudSyncProblems[activeHouseholdId]?.message
     }
     let invitationClient: HouseholdInvitationClient
 
@@ -177,7 +177,9 @@ final class DataStore {
             case .cloudKit: await self?.pullFromCloudKit()
             }
         }
-        cloudSync.onPushFinished = { [weak self] failed in self?.cloudPushFinished(failed: failed) }
+        cloudSync.onPushFinished = { [weak self] id, failed in
+            self?.cloudPushFinished(for: id, failed: failed)
+        }
     }
 
     @ObservationIgnored
@@ -1008,7 +1010,7 @@ final class DataStore {
         pendingNameClash = nil
         celebrationQueue = []
         lostAccessHouseholdIDs = []
-        cloudSyncProblem = nil
+        cloudSyncProblems = [:]
         var freshIndex = makeFreshDefaultIndex(members: [profile])
         // The user's other devices still hold the erased households' files.
         freshIndex.recordRemoval(ofAllIn: householdIndex)

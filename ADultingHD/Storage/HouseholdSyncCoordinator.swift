@@ -284,8 +284,9 @@ final class HouseholdSyncCoordinator {
     /// personal → shared → personal toggles never drop a newer deletion.
     private var nextSupplyDeletionRevision: UInt64 = 0
 
-    /// After each push: whether any of it (or an earlier record) is still unsent.
-    var onPushFinished: (@MainActor (_ failed: Bool) -> Void)?
+    /// After each push: whether any of it (or an earlier record) is still
+    /// unsent for that household.
+    var onPushFinished: (@MainActor (_ householdID: UUID, _ failed: Bool) -> Void)?
 
     #if DEBUG
     var onBeforeIdleStateSave: (@MainActor () async -> Void)?
@@ -388,7 +389,7 @@ final class HouseholdSyncCoordinator {
                syncStates[householdID]?.pendingEditSupplyNames.isEmpty ?? true,
                mirror.deletionsInFlight.isEmpty,
                mirror.supplyDeletionsInFlight.isEmpty {
-                onPushFinished?(false)
+                onPushFinished?(householdID, false)
             }
             return
         }
@@ -665,7 +666,7 @@ final class HouseholdSyncCoordinator {
         let currentState = syncStates[householdID]
         let hasPendingDeletions = !(currentState?.pendingDeletions.isEmpty ?? true)
             || !(currentState?.pendingSupplyDeletions.isEmpty ?? true)
-        onPushFinished?(failed || hasPendingDeletions || !(unconfirmed[householdID]?.isEmpty ?? true))
+        onPushFinished?(householdID, failed || hasPendingDeletions || !(unconfirmed[householdID]?.isEmpty ?? true))
     }
 
     private func clearInFlightSupplyDeletions(_ batch: [String: UInt64], in householdID: UUID) {

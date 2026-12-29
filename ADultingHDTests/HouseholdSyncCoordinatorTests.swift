@@ -23,7 +23,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
             ckSync: CloudKitSync(owned: database, joined: FakeRecordDatabase()),
             store: store
         )
-        coordinator.onPushFinished = { [weak self] failed in self?.results.append(failed) }
+        coordinator.onPushFinished = { [weak self] _, failed in self?.results.append(failed) }
         household = Household.newLocal(name: "Shared", members: [])
         household.shareRecordName = "cloudkit.share"
     }
@@ -301,7 +301,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         await data.updateTask(dishes)
         await data.setSupplyStock("Soap", stock: .out)
         await data.waitForCloudPushes()
-        XCTAssertEqual(data.cloudSyncProblem, .unsentChanges)
+        XCTAssertEqual(data.cloudSyncProblems[data.activeHouseholdId], .unsentChanges)
         XCTAssertEqual(data.tasks.first?.name, "Wash dishes")
         XCTAssertEqual(data.supplyStock["Soap"], .out)
 
@@ -311,7 +311,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertTrue(pulled)
         XCTAssertEqual(data.tasks.first?.name, "Wash dishes")
         XCTAssertEqual(data.supplyStock["Soap"], .out)
-        XCTAssertNil(data.cloudSyncProblem)
+        XCTAssertNil(data.cloudSyncProblems[data.activeHouseholdId])
         XCTAssertTrue(owned.savedRecords.contains { $0.recordID.recordName == dishes.id.uuidString })
         XCTAssertTrue(owned.savedRecords.contains { $0.recordID.recordName == soapRecordName })
     }
@@ -335,7 +335,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         await data.updateTask(dishes)
         await data.setSupplyStock("Soap", stock: .out)
         await data.waitForCloudPushes()
-        XCTAssertEqual(data.cloudSyncProblem, .unsentChanges)
+        XCTAssertEqual(data.cloudSyncProblems[data.activeHouseholdId], .unsentChanges)
 
         // Retry succeeds for task, still fails for Soap.
         owned.rejectedRecordNames = [soapRecordName]
@@ -344,7 +344,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertTrue(pulledAfterSupplyFail)
         XCTAssertEqual(data.tasks.first?.name, "Wash dishes")
         XCTAssertEqual(data.supplyStock["Soap"], .out)
-        XCTAssertEqual(data.cloudSyncProblem, .unsentChanges)
+        XCTAssertEqual(data.cloudSyncProblems[data.activeHouseholdId], .unsentChanges)
         let stateAfterSupplyFail = await data.cloudSync.syncState(for: data.activeHouseholdId)
         XCTAssertEqual(stateAfterSupplyFail.baseline?.supplyStock["Soap"], .inStock)
 
@@ -357,7 +357,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertTrue(pulledAfterTaskFail)
         XCTAssertEqual(data.tasks.first?.name, "Scrub dishes")
         XCTAssertEqual(data.supplyStock["Soap"], .out)
-        XCTAssertEqual(data.cloudSyncProblem, .unsentChanges)
+        XCTAssertEqual(data.cloudSyncProblems[data.activeHouseholdId], .unsentChanges)
         let stateAfterTaskFail = await data.cloudSync.syncState(for: data.activeHouseholdId)
         XCTAssertEqual(stateAfterTaskFail.baseline?.supplyStock["Soap"], .out)
         XCTAssertNotEqual(stateAfterTaskFail.baseline?.tasks[dishes.id.uuidString], CloudMirror.fingerprint(of: dishes))
@@ -389,7 +389,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         let soapRecordName = SupplyStockRecord.recordID(for: "Soap", zoneID: zone).recordName
         XCTAssertEqual(relaunched.tasks.first?.name, "Wash dishes")
         XCTAssertEqual(relaunched.supplyStock["Soap"], .low)
-        XCTAssertNil(relaunched.cloudSyncProblem)
+        XCTAssertNil(relaunched.cloudSyncProblems[relaunched.activeHouseholdId])
         XCTAssertEqual(
             owned.savedRecords.first { $0.recordID.recordName == dishes.id.uuidString }?["name"] as? String,
             "Wash dishes"
@@ -618,7 +618,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
             store: store
         )
         var pushResults: [Bool] = []
-        localCoordinator.onPushFinished = { pushResults.append($0) }
+        localCoordinator.onPushFinished = { pushResults.append($1) }
         let profile = UserProfile()
         await localCoordinator.recordShareSnapshot(
             of: household.id, tasks: [], completionIDs: [], profile: profile, supplyStock: [:]
@@ -873,7 +873,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         await data.updateTask(dishes)
         await data.setSupplyStock("Soap", stock: .out)
         await data.waitForCloudPushes()
-        XCTAssertEqual(data.cloudSyncProblem, .unsentChanges)
+        XCTAssertEqual(data.cloudSyncProblems[data.activeHouseholdId], .unsentChanges)
 
         // Meanwhile the zone already converged to the exact same values while pushes still fail.
         owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
@@ -883,7 +883,87 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
 
         let pulled = await data.pullFromCloudKit()
         XCTAssertTrue(pulled)
-        XCTAssertNil(data.cloudSyncProblem)
+        XCTAssertNil(data.cloudSyncProblems[data.activeHouseholdId])
+    }
+
+    /// Two shared homes on one device, the first active.
+    private func makeTwoSharedHomes(owned: FakeRecordDatabase) async throws -> (DataStore, first: UUID, second: UUID) {
+        _ = try await makeSharedDataStore(directory: root, owned: owned)
+        let files = TaskStore(directory: root)
+        let loadedIndex = await files.loadHouseholdIndex()
+        var index = try XCTUnwrap(loadedIndex)
+        var other = Household.newLocal(name: "Other", members: index.households[0].members)
+        other.shareRecordName = "cloudkit.share"
+        index.households.append(other)
+        await files.saveHouseholdIndex(index)
+
+        let data = try await makeSharedDataStore(directory: root, owned: owned)
+        let first = data.activeHouseholdId
+        // Give both homes a baseline.
+        await data.switchHousehold(to: other.id)
+        await data.switchHousehold(to: first)
+        await data.waitForCloudPushes()
+        return (data, first, other.id)
+    }
+
+    func testEditThatFailedToUploadIsSentAfterSwitchingHomes() async throws {
+        let owned = FakeRecordDatabase()
+        owned.persistSavesToStored = true
+        let (data, first, second) = try await makeTwoSharedHomes(owned: owned)
+        let firstZone = data.activeHousehold.zoneName
+
+        var dishes = task("Dishes", supplies: ["Soap"])
+        var diary = task("Diary", supplies: ["Ink"])
+        diary.isPersonal = true
+        await data.addCustomTask(dishes)
+        await data.addCustomTask(diary)
+        await data.waitForCloudPushes()
+
+        owned.rejectedRecordNames = [dishes.id.uuidString]
+        dishes.name = "Wash dishes"
+        await data.updateTask(dishes)
+        diary.name = "Write diary"
+        await data.updateTask(diary)
+        await data.setSupplyStock("Ink", stock: .low)
+        await data.waitForCloudPushes()
+        await data.switchHousehold(to: second)
+        await data.waitForCloudPushes()
+        XCTAssertEqual(data.cloudSyncProblems[first], .unsentChanges)
+
+        owned.rejectedRecordNames = []
+        owned.reset()
+        await data.resumeHouseholdSharing()
+        await data.waitForCloudPushes()
+
+        XCTAssertEqual(data.activeHouseholdId, second)
+        XCTAssertNil(data.cloudSyncProblems[first])
+        let sent = try XCTUnwrap(owned.savedRecords.first { $0.recordID.recordName == dishes.id.uuidString })
+        XCTAssertEqual(sent.recordID.zoneID.zoneName, firstZone)
+        XCTAssertEqual(sent["name"] as? String, "Wash dishes")
+        let names = owned.requests.flatMap(\.saved)
+        XCTAssertFalse(names.contains(diary.id.uuidString))
+        XCTAssertFalse(names.contains { $0.contains("Ink") })
+    }
+
+    func testPullOfOneHomeKeepsAnotherHomesWarning() async throws {
+        let owned = FakeRecordDatabase()
+        owned.persistSavesToStored = true
+        let (data, first, second) = try await makeTwoSharedHomes(owned: owned)
+
+        var dishes = task("Dishes")
+        await data.addCustomTask(dishes)
+        await data.waitForCloudPushes()
+        owned.rejectedRecordNames = [dishes.id.uuidString]
+        dishes.name = "Wash dishes"
+        await data.updateTask(dishes)
+        await data.waitForCloudPushes()
+        await data.switchHousehold(to: second)
+        let pulled = await data.pullFromCloudKit()
+        await data.waitForCloudPushes()
+
+        XCTAssertTrue(pulled)
+        XCTAssertNil(data.cloudSyncProblems[second])
+        XCTAssertEqual(data.cloudSyncProblems[first], .unsentChanges)
     }
 
     func testResetAllClearsMirrorsAndSyncStates() async {

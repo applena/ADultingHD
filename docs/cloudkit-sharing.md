@@ -273,9 +273,15 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   example, after a failed push) keep their local copy in `CloudMerge`, are not
   marked as synced by `recordPull` (which records the fetched zone values so
   reverting back to an older value still uploads), and keep
-  `cloudSyncProblem = .unsentChanges` until they land. A pull saves only tasks,
+  that household's `cloudSyncProblems` entry `.unsentChanges` until they
+  land. A pull saves only tasks,
   completions, supply stock, and the household index; it never rewrites
   `profile.json` and never re-uploads pulled records.
+- **Other shared homes retry on resume.** After the active home pulls,
+  `resumeHouseholdSharing` reads each other shared home's saved tasks and
+  supplies and queues one push for any with unsent work, so a failed upload
+  doesn't wait for that home to be active again. Sync problems are kept per
+  household, so one home's pull never clears another's warning.
 - **One merge.** Every read of a zone into local tasks and supplies goes through
   `CloudMerge.apply`, with its input built by `DataStore.cloudMergeInput`: pulls,
   accepting an invitation again, and bringing chores into a joined home. Each
