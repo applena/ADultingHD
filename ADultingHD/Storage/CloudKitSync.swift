@@ -346,29 +346,25 @@ final class CloudKitSync {
         return zones.contains { $0.zoneID.zoneName == household.zoneName }
     }
 
-    /// Whether anyone may be holding an invitation to an owned household:
-    /// its share has someone besides the owner (invited or joined), or
-    /// anyone with the link can open it. The share is found through the root
-    /// record, since `shareRecordName` can be stale or missing. False only
-    /// when the zone, root or share reference is definitely absent; throws
-    /// when CloudKit can't tell.
-    func ownedShareHasParticipants(for household: Household) async throws -> Bool {
-        guard try await hasCloudZone(for: household) else { return false }
+    /// The share on an owned household's zone. Read from its root record,
+    /// since `shareRecordName` can be stale or missing. Nil only when the
+    /// zone, root or share reference is definitely absent; throws when
+    /// CloudKit can't tell.
+    func ownedShare(for household: Household) async throws -> CKShare? {
+        guard try await hasCloudZone(for: household) else { return nil }
         let db = recordDatabase(for: household)
         let root: CKRecord
         do {
             root = try await db.record(for: rootRecordID(for: household))
         } catch {
             guard isMissingCloudKitObject(error) else { throw error }
-            return false
+            return nil
         }
-        guard let reference = root.share else { return false }
+        guard let reference = root.share else { return nil }
         guard let share = try await db.record(for: reference.recordID) as? CKShare else {
             throw CloudKitSyncError.shareCreationFailed(detail: "the household share could not be read")
         }
-        // Participants are invited by name, so the app never makes a public
-        // link; one made elsewhere may already have been sent.
-        return share.publicPermission != .none || share.participants.contains { $0.role != .owner }
+        return share
     }
 
     // MARK: - Push (local → CloudKit)
