@@ -438,6 +438,7 @@ final class DataStore {
         } else {
             loadedIndex = householdIndex
         }
+        rememberMigratedHousehold(in: loadedIndex)
         await eraseHouseholdsRemovedElsewhere(in: loadedIndex)
 
         let activeId = loadedIndex.activeHouseholdId

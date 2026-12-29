@@ -395,6 +395,33 @@ final class CompletionFilesTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAColdLaunchDeletesAnAdoptingDevicesFlatFiles() async throws {
+        let (local, cloud) = try roots()
+        let phoneStore = TaskStore(directory: local, cloudDirectory: cloud)
+        let migrated = Household.newLocal(name: "Home", members: [], zoneName: ZoneName.household)
+        await phoneStore.saveHouseholdIndex(HouseholdIndex(
+            households: [migrated], activeHouseholdId: migrated.id,
+            schemaVersion: HouseholdIndex.currentSchemaVersion
+        ))
+        let macLocal = try temporaryDirectory()
+        try Data("[]".utf8).write(to: macLocal.appendingPathComponent("household.json"))
+        let preferences = try freshPreferences()
+        func launchMac() async {
+            await DataStore(store: TaskStore(directory: macLocal, cloudDirectory: cloud), defaults: preferences,
+                            widgetDefaults: nil).load()
+        }
+        await launchMac()
+        XCTAssertTrue(exists("household.json", in: macLocal))
+
+        let phone = DataStore.isolated(store: phoneStore)
+        await phone.load()
+        try await phone.deleteHousehold(migrated.id)
+        await launchMac()
+
+        XCTAssertFalse(exists("household.json", in: macLocal))
+    }
+
     /// The same person's second device, sharing `first`'s iCloud folder.
     @MainActor
     private func secondDevice(of first: Fixture) async throws -> Fixture {
