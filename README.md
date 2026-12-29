@@ -115,6 +115,11 @@ iOS and macOS TestFlight trains; the two platforms' Apple processing waits run
 concurrently. A superseded push is skipped so an older queued workflow cannot
 deploy after newer code, and an in-flight deploy is never cancelled.
 
+GitHub sometimes assigns no runner to a job and cancels it in the queue.
+[`rerun-unacquired.yml`](.github/workflows/rerun-unacquired.yml) retries such a
+run of CI on `main`, or of the UI tests, at most twice. It leaves a run alone if
+any job failed for another reason, or if a newer run has started since.
+
 For code changes, CI runs the iOS and macOS unit suites described above as the
 expected checks before merging. Functional UI tests
 (`ADultingHDUITests`, minus `ScreenshotTests`) run nightly and on demand in
