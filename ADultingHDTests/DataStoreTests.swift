@@ -341,36 +341,6 @@ final class DataStoreTests: XCTestCase {
         XCTAssertEqual(dataStore.tasks.first?.isDoneOneTime, true)
     }
 
-    func testCloudMirrorSendsOnlyWhatChanged() {
-        var mirror = CloudMirror()
-        var tasks = (0..<3).map { _ in makeTask() }
-        let history = tasks.map { completion(of: $0, at: Date()) }
-        let profile = CloudMirror.fingerprint(of: Data("profile".utf8))
-        let updatedProfile = CloudMirror.fingerprint(of: Data("xp".utf8))
-
-        // First save: everything is new.
-        let first = mirror.takeChanges(tasks: tasks, shareableCompletions: history, profileFingerprint: profile)
-        XCTAssertEqual(first?.tasks.count, 3)
-        XCTAssertEqual(first?.completions.count, 3)
-        XCTAssertEqual(first?.profileChanged, true)
-
-        // Nothing changed: nothing to send.
-        XCTAssertNil(mirror.takeChanges(tasks: tasks, shareableCompletions: history, profileFingerprint: profile))
-
-        // One completion: one task, one completion, the profile.
-        tasks[1].lastCompleted = Date()
-        let done = completion(of: tasks[1], at: Date())
-        let next = mirror.takeChanges(tasks: tasks, shareableCompletions: history + [done], profileFingerprint: updatedProfile)
-        XCTAssertEqual(next?.tasks.map(\.id), [tasks[1].id])
-        XCTAssertEqual(next?.completions.map(\.id), [done.id])
-        XCTAssertEqual(next?.profileChanged, true)
-
-        // A record the zone no longer holds is sent again in full.
-        mirror.forget([tasks[0].id])
-        let resent = mirror.takeChanges(tasks: tasks, shareableCompletions: history + [done], profileFingerprint: updatedProfile)
-        XCTAssertEqual(resent?.tasks.map(\.id), [tasks[0].id])
-    }
-
     func testRemoteDeletionNeedsACompleteFetchAndSkipsPrivateTasks() {
         let kept = UUID(), deleted = UUID(), personal = UUID()
         let seen: Set<UUID> = [kept, deleted, personal]

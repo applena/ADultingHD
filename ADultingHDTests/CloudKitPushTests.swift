@@ -22,7 +22,7 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     var recordError: Error?
     var zoneDeletionError: Error?
     /// Runs while a request that deletes records is in flight.
-    var whileDeleting: (@MainActor @Sendable () -> Void)?
+    var whileDeleting: (@MainActor @Sendable () async -> Void)?
 
     func record(for recordID: CKRecord.ID) async throws -> CKRecord {
         if let recordError { throw recordError }
@@ -252,17 +252,17 @@ final class CloudKitPushTests: XCTestCase {
         var personal = task("Journal")
         personal.isPersonal = true
 
-        let ok = await sync.pushTasks([shared, personal], household: sharedHousehold())
+        let landed = await sync.pushTasks([shared, personal], household: sharedHousehold())
 
-        XCTAssertTrue(ok)
+        XCTAssertEqual(landed, [shared.id])
         XCTAssertEqual(owned.requests, [.init(saved: [shared.id.uuidString], deleted: [])],
                        "A personal task never leaves the device, and needs no marker")
     }
 
     func testCompletionsGoInOneRequest() async {
         let completions = (0..<3).map { _ in TestFixtures.completion() }
-        let ok = await sync.pushCompletions(completions, household: sharedHousehold())
-        XCTAssertTrue(ok)
+        let landed = await sync.pushCompletions(completions, household: sharedHousehold())
+        XCTAssertEqual(landed, Set(completions.map(\.id)))
         XCTAssertEqual(owned.requests, [.init(saved: completions.map(\.id.uuidString).sorted(), deleted: [])])
     }
 
@@ -277,12 +277,28 @@ final class CloudKitPushTests: XCTestCase {
         let bad = TestFixtures.completion()
         owned.rejectedRecordNames = [bad.id.uuidString]
 
-        let ok = await sync.pushCompletions([good, bad], household: sharedHousehold())
+        let landed = await sync.pushCompletions([good, bad], household: sharedHousehold())
 
-        XCTAssertFalse(ok)
+        XCTAssertEqual(landed, [good.id])
         XCTAssertEqual(owned.requests.count, 3, "One batch, then one retry per record")
         XCTAssertEqual(owned.savedRecords.map(\.recordID.recordName), [good.id.uuidString])
         XCTAssertTrue(sync.syncError?.contains(bad.id.uuidString) ?? false)
+    }
+
+    func testARejectedRecordDoesNotHoldBackLaterBatches() async {
+        let completions = (0..<201).map { _ in TestFixtures.completion() }
+        owned.rejectedRecordNames = [completions[0].id.uuidString]
+        let landed = await sync.pushCompletions(completions, household: sharedHousehold())
+        XCTAssertEqual(landed, Set(completions.dropFirst().map(\.id)))
+        XCTAssertTrue(sync.syncError?.contains(completions[0].id.uuidString) ?? false)
+    }
+
+    func testABatchWhereNothingLandsStopsThePush() async {
+        let completions = (0..<201).map { _ in TestFixtures.completion() }
+        owned.rejectedRecordNames = Set(completions.prefix(200).map(\.id.uuidString))
+        let landed = await sync.pushCompletions(completions, household: sharedHousehold())
+        XCTAssertEqual(landed, [])
+        XCTAssertFalse(owned.requests.contains { $0.saved.contains(completions[200].id.uuidString) })
     }
 
     func testJoinedHouseholdsWriteToTheSharedDatabase() async {

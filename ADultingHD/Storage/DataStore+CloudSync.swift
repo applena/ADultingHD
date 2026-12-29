@@ -63,7 +63,7 @@ extension DataStore {
             .subtracting(shared)
     }
 
-    /// Queue whatever in `householdID` differs from its CloudKit mirror.
+    /// Queue whatever in `householdID` differs from its CloudKit zone.
     /// Call with the workspace lock held; the network work happens later.
     func enqueueCloudPush(for householdID: UUID) {
         guard let target = cloudKitSyncTarget(for: householdID) else { return }
@@ -302,14 +302,11 @@ extension DataStore {
             enqueuesCloudPush: !skipRedundantPush
         )
         guard applied else { return false }
-        cloudSync.reconcileUnconfirmed(
-            for: target.id, tasks: tasks, completions: completions, profile: profile, supplyStock: supplyStock
-        )
         let remainingUnsent = await cloudSync.unsentChanges(
             for: target.id, tasks: tasks, supplyStock: supplyStock
         )
         cloudSyncProblem = await cloudSync.hasUnsentSyncWork(
-            for: target.id, unsent: remainingUnsent
+            for: target.id, unsent: remainingUnsent, completions: completions, profile: profile
         ) ? .unsentChanges : nil
         return true
     }

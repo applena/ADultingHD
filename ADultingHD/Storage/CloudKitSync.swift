@@ -373,52 +373,66 @@ final class CloudKitSync {
 
     // MARK: - Push (local → CloudKit)
 
-    /// Saves changed shared tasks. A personal task never goes to the zone:
-    /// making one personal deletes its record instead (`queueDeletion`).
-    @discardableResult
-    func pushTasks(_ tasks: [HouseholdTask], household: Household) async -> Bool {
-        guard isAvailable else { return false }
+    /// Saves changed shared tasks and returns the ids that landed. A personal
+    /// task never goes to the zone: making one personal deletes its record
+    /// instead (`queueDeletion`).
+    func pushTasks(_ tasks: [HouseholdTask], household: Household) async -> Set<UUID> {
+        guard isAvailable else { return [] }
         let zoneID = zoneID(for: household)
         let rootID = rootRecordID(for: household)
         let records = tasks.filter { !$0.isPersonal }.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
-        return await saveRecords(records, in: recordDatabase(for: household))
+        return Self.uuids(await saveRecords(records, in: recordDatabase(for: household)))
     }
 
+    /// Returns whether the profile landed.
     func pushProfile(_ profile: UserProfile, household: Household) async -> Bool {
         guard isAvailable else { return false }
         let record = profile.toCKRecord(zoneID: zoneID(for: household), parentRecordID: rootRecordID(for: household))
-        return await saveRecords([record], in: recordDatabase(for: household))
+        return await !saveRecords([record], in: recordDatabase(for: household)).isEmpty
     }
 
-    /// Delete task, completion, and supply-stock records in one request.
+    /// Delete task, completion, and supply-stock records in one request, and
+    /// return the ones that landed.
     func deleteRecords(
         _ ids: Set<UUID>,
         supplyNames: Set<String> = [],
         household: Household
-    ) async -> Bool {
-        guard isAvailable else { return false }
+    ) async -> (ids: Set<UUID>, supplyNames: Set<String>) {
+        guard isAvailable else { return ([], []) }
         let zoneID = zoneID(for: household)
         let recordIDs = ids.map { CKRecord.ID(recordName: $0.uuidString, zoneID: zoneID) }
             + supplyNames.map { SupplyStockRecord.recordID(for: $0, zoneID: zoneID) }
-        return await saveRecords([], deleting: recordIDs, in: recordDatabase(for: household))
+        let landed = await saveRecords([], deleting: recordIDs, in: recordDatabase(for: household))
+        return (Self.uuids(landed), Self.names(in: supplyNames, landed: landed, zoneID: zoneID))
     }
 
-    /// Changed supply levels in one batched request.
-    func pushSupplyStock(_ stock: [String: SupplyStock], household: Household) async -> Bool {
-        guard isAvailable else { return false }
+    /// Changed supply levels in one batched request. Returns the names that
+    /// landed.
+    func pushSupplyStock(_ stock: [String: SupplyStock], household: Household) async -> Set<String> {
+        guard isAvailable else { return [] }
         let zoneID = zoneID(for: household)
         let rootID = rootRecordID(for: household)
         let records = SupplyStockRecord.records(stock, zoneID: zoneID, parentRecordID: rootID)
-        return await saveRecords(records, in: recordDatabase(for: household))
+        let landed = await saveRecords(records, in: recordDatabase(for: household))
+        return Self.names(in: Set(stock.keys), landed: landed, zoneID: zoneID)
     }
 
-    /// New completions in one batched request.
-    func pushCompletions(_ completions: [TaskCompletion], household: Household) async -> Bool {
-        guard isAvailable else { return false }
+    /// New completions in one batched request. Returns the ids that landed.
+    func pushCompletions(_ completions: [TaskCompletion], household: Household) async -> Set<UUID> {
+        guard isAvailable else { return [] }
         let zoneID = zoneID(for: household)
         let rootID = rootRecordID(for: household)
         let records = completions.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
-        return await saveRecords(records, in: recordDatabase(for: household))
+        return Self.uuids(await saveRecords(records, in: recordDatabase(for: household)))
+    }
+
+    /// The task and completion ids among `recordIDs`, whose record names they are.
+    private static func uuids(_ recordIDs: Set<CKRecord.ID>) -> Set<UUID> {
+        Set(recordIDs.compactMap { UUID(uuidString: $0.recordName) })
+    }
+
+    private static func names(in supplies: Set<String>, landed: Set<CKRecord.ID>, zoneID: CKRecordZone.ID) -> Set<String> {
+        supplies.filter { landed.contains(SupplyStockRecord.recordID(for: $0, zoneID: zoneID)) }
     }
 
     /// Upload every record a newly invited participant needs before the share
@@ -509,14 +523,14 @@ final class CloudKitSync {
     }
 
     /// One `modifyRecords` call. When CloudKit fails the batch atomically,
-    /// retries each record alone so the real rejection surfaces. Returns the
-    /// per-record failures; throws only a request-level error.
+    /// retries each record alone so the real rejection surfaces. Returns what
+    /// failed, by record, with why; throws only a request-level error.
     private func modify(
         saving saves: [CKRecord],
         deleting deletes: [CKRecord.ID],
         savePolicy: CKModifyRecordsOperation.RecordSavePolicy,
         in db: any CloudKitRecordDatabase
-    ) async throws -> [String] {
+    ) async throws -> [CKRecord.ID: String] {
         do {
             let results = try await db.modifyRecords(
                 saving: saves, deleting: deletes, savePolicy: savePolicy, atomically: false
@@ -533,9 +547,15 @@ final class CloudKitSync {
     }
 
     /// Saves and deletes in batches of 200, keeping existing server fields a
-    /// record omits. Records the failure in `syncError` and returns false.
-    private func saveRecords(_ records: [CKRecord], deleting recordIDs: [CKRecord.ID] = [], in db: any CloudKitRecordDatabase) async -> Bool {
-        guard !records.isEmpty || !recordIDs.isEmpty else { return true }
+    /// record omits. Returns the records that landed, and records any failure
+    /// in `syncError`. A rejected record doesn't hold back later batches, but
+    /// a failed request, or a batch where nothing landed, does: more requests
+    /// would likely fail too.
+    private func saveRecords(
+        _ records: [CKRecord], deleting recordIDs: [CKRecord.ID] = [], in db: any CloudKitRecordDatabase
+    ) async -> Set<CKRecord.ID> {
+        var landed: Set<CKRecord.ID> = []
+        var failures: [String] = []
         let batchLimit = 200
         var saveOffset = 0
         var deleteOffset = 0
@@ -545,31 +565,30 @@ final class CloudKitSync {
             let savesInBatch = min(batchLimit - deletesInBatch, records.count - saveOffset)
             let saves = Array(records[saveOffset..<(saveOffset + savesInBatch)])
             let deletes = Array(recordIDs[deleteOffset..<(deleteOffset + deletesInBatch)])
-            let failures: [String]
+            let rejected: [CKRecord.ID: String]
             do {
-                failures = try await modify(saving: saves, deleting: deletes, savePolicy: .changedKeys, in: db)
+                rejected = try await modify(saving: saves, deleting: deletes, savePolicy: .changedKeys, in: db)
             } catch {
                 let details = cloudKitErrorDetails(error)
                 logger.error("☁️ Push failed: \(details)")
                 syncError = details
-                return false
+                return landed
             }
-            guard failures.isEmpty else {
-                let detail = "CloudKit task sync failed: \(failures.joined(separator: " | "))"
-                logger.error("☁️ Push failed: \(detail)")
-                syncError = detail
-                return false
-            }
+            let landedInBatch = Set(saves.map(\.recordID) + deletes).subtracting(rejected.keys)
+            landed.formUnion(landedInBatch)
+            failures += rejected.values
+            if landedInBatch.isEmpty { break }
             saveOffset += savesInBatch
             deleteOffset += deletesInBatch
         }
 
-        if recordIDs.isEmpty {
-            logger.info("☁️ Pushed \(records.count) records")
-        } else {
-            logger.info("☁️ Pushed \(records.count) records and deleted \(recordIDs.count)")
+        if !failures.isEmpty {
+            let detail = "CloudKit task sync failed: \(failures.sorted().joined(separator: " | "))"
+            logger.error("☁️ Push failed: \(detail)")
+            syncError = detail
         }
-        return true
+        logger.info("☁️ Saved or deleted \(landed.count) of \(records.count + recordIDs.count) records")
+        return landed
     }
 
     /// One batch that must land in full (the initial share upload), saved
@@ -580,7 +599,7 @@ final class CloudKitSync {
         in db: any CloudKitRecordDatabase
     ) async throws {
         guard !records.isEmpty || !recordIDs.isEmpty else { return }
-        let failures: [String]
+        let failures: [CKRecord.ID: String]
         do {
             failures = try await modify(saving: records, deleting: recordIDs, savePolicy: .allKeys, in: db)
         } catch {
@@ -589,7 +608,7 @@ final class CloudKitSync {
             throw CloudKitSyncError.shareCreationFailed(detail: "initial household upload failed: \(details)")
         }
         guard failures.isEmpty else {
-            let detail = "initial household upload failed: \(failures.joined(separator: " | "))"
+            let detail = "initial household upload failed: \(failures.values.sorted().joined(separator: " | "))"
             syncError = detail
             throw CloudKitSyncError.shareCreationFailed(detail: detail)
         }
@@ -605,8 +624,8 @@ final class CloudKitSync {
         deleting recordIDs: [CKRecord.ID],
         savePolicy: CKModifyRecordsOperation.RecordSavePolicy,
         in db: any CloudKitRecordDatabase
-    ) async -> [String] {
-        var failures: [String] = []
+    ) async -> [CKRecord.ID: String] {
+        var failures: [CKRecord.ID: String] = [:]
         for record in records {
             do {
                 let results = try await db.modifyRecords(
@@ -615,14 +634,14 @@ final class CloudKitSync {
                     savePolicy: savePolicy,
                     atomically: false
                 )
-                failures.append(contentsOf: recordFailureDetails(
+                failures.merge(recordFailureDetails(
                     saving: [record],
                     deleting: [],
                     saveResults: results.saveResults,
                     deleteResults: results.deleteResults
-                ))
+                )) { first, _ in first }
             } catch {
-                failures.append("save \(record.recordID.recordName): \(cloudKitErrorDetails(error))")
+                failures[record.recordID] = "save \(record.recordID.recordName): \(cloudKitErrorDetails(error))"
             }
         }
         for recordID in recordIDs {
@@ -633,14 +652,14 @@ final class CloudKitSync {
                     savePolicy: savePolicy,
                     atomically: false
                 )
-                failures.append(contentsOf: recordFailureDetails(
+                failures.merge(recordFailureDetails(
                     saving: [],
                     deleting: [recordID],
                     saveResults: results.saveResults,
                     deleteResults: results.deleteResults
-                ))
+                )) { first, _ in first }
             } catch {
-                failures.append("delete \(recordID.recordName): \(cloudKitErrorDetails(error))")
+                failures[recordID] = "delete \(recordID.recordName): \(cloudKitErrorDetails(error))"
             }
         }
         return failures
@@ -651,25 +670,25 @@ final class CloudKitSync {
         deleting recordIDs: [CKRecord.ID],
         saveResults: [CKRecord.ID: Result<CKRecord, Error>],
         deleteResults: [CKRecord.ID: Result<Void, Error>]
-    ) -> [String] {
-        var failures: [String] = []
+    ) -> [CKRecord.ID: String] {
+        var failures: [CKRecord.ID: String] = [:]
         for record in records {
             guard let result = saveResults[record.recordID] else {
-                failures.append("save \(record.recordID.recordName): no result returned")
+                failures[record.recordID] = "save \(record.recordID.recordName): no result returned"
                 continue
             }
             if case .failure(let error) = result {
-                failures.append("save \(record.recordID.recordName): \(cloudKitErrorDetails(error))")
+                failures[record.recordID] = "save \(record.recordID.recordName): \(cloudKitErrorDetails(error))"
             }
         }
         for recordID in recordIDs {
             guard let result = deleteResults[recordID] else {
-                failures.append("delete \(recordID.recordName): no result returned")
+                failures[recordID] = "delete \(recordID.recordName): no result returned"
                 continue
             }
             // A record that's already gone is already deleted.
             if case .failure(let error) = result, !isMissingCloudKitObject(error) {
-                failures.append("delete \(recordID.recordName): \(cloudKitErrorDetails(error))")
+                failures[recordID] = "delete \(recordID.recordName): \(cloudKitErrorDetails(error))"
             }
         }
         return failures

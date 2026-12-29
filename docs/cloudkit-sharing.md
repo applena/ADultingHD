@@ -169,7 +169,7 @@ When the invite sheet closes without sending, or after Stop Sharing,
 `reconcileShareAfterInvite()` pulls once, then checks the share found through
 the zone's root record. If nobody besides the owner is in it (pending
 invitations count) and it has no public link, the app deletes the whole zone,
-resets the household's `CloudSyncState`, mirror and zone cache, and only then
+resets the household's `CloudSyncState` and zone cache, and only then
 clears `shareRecordName`. Local data stays. If CloudKit can't be read or the
 deletion fails, the name stays so a later invite sheet, deletion or reset can
 clean up.
@@ -237,23 +237,27 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
 
 ## Sync model
 
-- **Push only what changed.** `HouseholdSyncCoordinator` keeps an in-flight
-  mirror per household seeded from the persisted `CloudSyncState.baseline`
-  (`households/<id>/cloud_state.json`, local only): a SHA-256 fingerprint per
-  task covering only the fields `HouseholdTask.toCKRecord` writes (excluding
-  local-only fields such as `createdAt`, `scheduledOverrideDate`, `templateID`,
-  and `createdBy`), sent completion ids, supply levels, and a profile
-  fingerprint. The baseline is saved when a push lands, a pull is recorded, or
-  the initial share snapshot is recorded. Until a baseline exists (for example,
-  on the first launch after upgrading from a build without one), saves hold
-  task, completion, profile, and supply-stock pushes until the first pull
-  records a baseline; pending deletions still run, and `forgetMirror(of:)`
-  clears the stored baseline while marking `pendingFullPush` so a restored
-  backup still uploads in full. Each save queues one push with the changed
-  tasks, new completions (one batched request), the profile if it changed,
-  changed supply stock, and any pending deletions. Pushes run in order outside
-  the workspace lock; a failed push reverts only the in-flight entries to the
-  last confirmed baseline so the next save or pull retries them.
+- **Push only what changed.** `CloudSyncState.baseline`
+  (`households/<id>/cloud_state.json`, local only) is the only record of what
+  the zone holds: a SHA-256 fingerprint per task covering only the fields
+  `HouseholdTask.toCKRecord` writes (excluding local-only fields such as
+  `createdAt`, `scheduledOverrideDate`, `templateID`, and `createdBy`), sent
+  completion ids, supply levels, and a profile fingerprint. It changes when a
+  push lands, a pull is recorded, or the initial share snapshot is recorded.
+  Each save gives `HouseholdSyncCoordinator` the household's latest snapshot
+  and queues one push; pushes run in order outside the workspace lock. When a
+  push starts, it compares the latest snapshot with the baseline and sends the
+  difference: changed tasks, new completions (one batched request), the
+  profile, supply stock, and the deletions queued before that snapshot. Only
+  the records that landed are added to the baseline, so a failure changes
+  nothing and the next save or pull sends just what is still missing.
+  Resetting or removing a household drops its queued pushes, and one already
+  running records nothing. Until a baseline exists (for example, on the first
+  launch after upgrading from a build without one), saves hold task,
+  completion, profile, and supply-stock pushes until the first pull records a
+  baseline; pending deletions still run, and `forgetMirror(of:)` clears the
+  stored baseline while marking `pendingFullPush` so a restored backup still
+  uploads in full.
 - **Delta pulls.** A pull fetches only what changed in the zone since the
   last pull (`recordZoneChanges` with a server change token), applies it to
   `CloudKitZoneCache`, and merges the whole cached zone. The cache and token
@@ -283,8 +287,9 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   deletions. Inviting someone else to an already shared home pulls first, then
   uploads only the chores, completions and supplies the zone lacks.
 - **Deletions.** Deleting a task or undoing a completion adds its id to the
-  household's `CloudSyncState.pendingDeletions`; the next push deletes the
-  record. Each pull records the zone's task and completion ids in
+  household's `CloudSyncState.pendingDeletions`, and drops the record from the
+  baseline and the latest snapshot; the push of the save that follows deletes
+  the record. Each pull records the zone's task and completion ids in
   `seenRecordIDs`; an id seen before and missing now was deleted by someone
   and is removed locally. `CloudSyncState` is per device and stored only
   locally (`households/<id>/cloud_state.json`), never in the synced index. Older builds still re-upload what they hold,
