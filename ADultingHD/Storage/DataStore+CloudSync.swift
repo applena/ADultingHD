@@ -63,7 +63,7 @@ extension DataStore {
             .subtracting(shared)
     }
 
-    /// Queue whatever in `householdID` differs from its CloudKit mirror.
+    /// Queue whatever in `householdID` differs from its CloudKit zone.
     /// Call with the workspace lock held; the network work happens later.
     func enqueueCloudPush(for householdID: UUID) {
         guard let target = cloudKitSyncTarget(for: householdID) else { return }
@@ -92,8 +92,8 @@ extension DataStore {
 
     /// Queue what the other shared homes on this device still owe their
     /// zones, from their saved files. Nothing else retries them until they
-    /// are active again. The coordinator queues nothing for a home that
-    /// matches what it last sent.
+    /// are active again. The push sends nothing for a home that matches
+    /// its baseline.
     func retryInactiveHouseholdPushes() async {
         for id in householdIndex.households.map(\.id) {
             // Serialized per home, so it can't be switched to or removed while
@@ -335,14 +335,11 @@ extension DataStore {
             enqueuesCloudPush: !skipRedundantPush
         )
         guard applied else { return false }
-        cloudSync.reconcileUnconfirmed(
-            for: target.id, tasks: tasks, completions: completions, profile: profile, supplyStock: supplyStock
-        )
         let remainingUnsent = await cloudSync.unsentChanges(
             for: target.id, tasks: tasks, supplyStock: supplyStock
         )
         cloudSyncProblems[target.id] = await cloudSync.hasUnsentSyncWork(
-            for: target.id, unsent: remainingUnsent
+            for: target.id, unsent: remainingUnsent, completions: completions, profile: profile
         ) ? .unsentChanges : nil
         return true
     }

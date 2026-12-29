@@ -26,201 +26,16 @@ protocol MetadataQuerying: AnyObject {
     var predicate: NSPredicate? { get set }
     var results: [Any] { get }
     @discardableResult func start() -> Bool
-    func stop()
     func disableUpdates()
     func enableUpdates()
 }
 
 extension NSMetadataQuery: MetadataQuerying {}
 
-/// Owns an `NSMetadataQuery` and its notification observers exclusively on a
-/// dedicated serial `OperationQueue`, as `NSMetadataQuery` requires when
-/// started off the main thread.
-private final class MetadataQuerySession: @unchecked Sendable {
-    private let queue: OperationQueue
-    private let notificationCenter: NotificationCenter
-    private let stopRequested = OSAllocatedUnfairLock(initialState: false)
-    private var query: (any MetadataQuerying)?
-    private var observerTokens: [NSObjectProtocol] = []
-    private var tornDown = false
-
-    private var isStopRequested: Bool {
-        stopRequested.withLock { $0 }
-    }
-
-    init(queue: OperationQueue, notificationCenter: NotificationCenter) {
-        self.queue = queue
-        self.notificationCenter = notificationCenter
-    }
-
-    func start(
-        queryFactory: @escaping @Sendable () -> any MetadataQuerying,
-        onStarted: @escaping @Sendable () -> Void,
-        onGatherComplete: @escaping @Sendable () -> Void,
-        onUpdate: @escaping @Sendable () -> Void,
-        onStartFailed: @escaping @Sendable () -> Void
-    ) {
-        queue.addOperation { [weak self] in
-            guard let self, !self.isStopRequested else { return }
-
-            let query = queryFactory()
-            query.operationQueue = self.queue
-            query.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
-            query.predicate = NSPredicate(format: "%K LIKE '*.json'", NSMetadataItemFSNameKey)
-
-            let gatherToken = self.notificationCenter.addObserver(
-                forName: .NSMetadataQueryDidFinishGathering,
-                object: query,
-                queue: self.queue
-            ) { [weak self] _ in
-                guard let self, !self.isStopRequested, let query = self.query else { return }
-                query.disableUpdates()
-                // Trigger download for any evicted iCloud placeholders — covers
-                // fresh installs where files exist in iCloud but haven't been
-                // downloaded to this device yet.
-                Self.triggerEvictedDownloads(from: query.results)
-                query.enableUpdates()
-                onGatherComplete()
-            }
-
-            let updateToken = self.notificationCenter.addObserver(
-                forName: .NSMetadataQueryDidUpdate,
-                object: query,
-                queue: self.queue
-            ) { [weak self] _ in
-                guard let self, !self.isStopRequested else { return }
-                onUpdate()
-            }
-
-            self.query = query
-            self.observerTokens = [gatherToken, updateToken]
-
-            guard !self.isStopRequested else {
-                self.tearDownOnQueue(stopQuery: false)
-                return
-            }
-
-            if query.start() {
-                logger.info("☁️ iCloud monitor started")
-                onStarted()
-            } else {
-                logger.warning("☁️ iCloud metadata query failed to start")
-                self.tearDownOnQueue(stopQuery: false)
-                onStartFailed()
-            }
-        }
-    }
-
-    deinit {
-        for token in observerTokens {
-            notificationCenter.removeObserver(token)
-        }
-    }
-
-    func stop() {
-        stopRequested.withLock { $0 = true }
-        // Retain self through teardown so observer removal, query.stop(), and
-        // release of the NSMetadataQuery all happen on `queue` even after the
-        // monitor drops its reference.
-        queue.addOperation {
-            self.tearDownOnQueue(stopQuery: true)
-        }
-    }
-
-    private func tearDownOnQueue(stopQuery: Bool) {
-        guard !tornDown else { return }
-        tornDown = true
-        for token in observerTokens {
-            notificationCenter.removeObserver(token)
-        }
-        observerTokens.removeAll()
-        if stopQuery {
-            query?.stop()
-        }
-        query = nil
-    }
-
-    private static func triggerEvictedDownloads(from results: [Any]) {
-        guard let items = results as? [NSMetadataItem] else { return }
-        let fm = FileManager.default
-        for item in items {
-            let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String
-            guard status == NSMetadataUbiquitousItemDownloadingStatusNotDownloaded,
-                  let path = item.value(forAttribute: NSMetadataItemPathKey) as? String else { continue }
-            let url = URL(fileURLWithPath: path)
-            try? fm.startDownloadingUbiquitousItem(at: url)
-            logger.info("☁️ triggered download for evicted iCloud file: \(url.lastPathComponent, privacy: .public)")
-        }
-    }
-}
-
 /// Watches for iCloud file changes and triggers a reload when the remote files update.
 @MainActor @Observable
 final class ICloudMonitor {
     static let shared = ICloudMonitor()
-
-    private final class CleanupToken: @unchecked Sendable {
-        private let lock = NSLock()
-        private let notificationCenter: NotificationCenter
-        private var foregroundObserver: NSObjectProtocol?
-        private var session: MetadataQuerySession?
-
-        init(notificationCenter: NotificationCenter) {
-            self.notificationCenter = notificationCenter
-        }
-
-        func installForegroundObserver(_ observer: NSObjectProtocol) {
-            let previous = lock.withLock { () -> NSObjectProtocol? in
-                let old = foregroundObserver
-                foregroundObserver = observer
-                return old
-            }
-            if let previous {
-                notificationCenter.removeObserver(previous)
-            }
-        }
-
-        func installSession(_ session: MetadataQuerySession) {
-            let previous = lock.withLock { () -> MetadataQuerySession? in
-                let old = self.session
-                self.session = session
-                return old
-            }
-            previous?.stop()
-        }
-
-        func clearSession() {
-            let previous = lock.withLock { () -> MetadataQuerySession? in
-                let old = self.session
-                self.session = nil
-                return old
-            }
-            previous?.stop()
-        }
-
-        func tearDown() {
-            let (observer, session) = lock.withLock {
-                let current = (foregroundObserver, self.session)
-                foregroundObserver = nil
-                self.session = nil
-                return current
-            }
-            if let observer {
-                notificationCenter.removeObserver(observer)
-            }
-            session?.stop()
-        }
-
-        deinit {
-            tearDown()
-        }
-    }
-
-    private enum QueryState {
-        case idle
-        case starting
-        case running
-    }
 
     private let isRunningUnitTests: () -> Bool
     private let queryFactory: @Sendable () -> any MetadataQuerying
@@ -228,20 +43,19 @@ final class ICloudMonitor {
     private let notificationCenter: NotificationCenter
     private let debounceInterval: TimeInterval
     private let writeSuppressionWindow: TimeInterval
+    /// Creates, starts and serves the query: `NSMetadataQuery` needs a serial
+    /// queue when started off the main thread.
     private let queryQueue: OperationQueue
-    private let cleanup: CleanupToken
+
+    /// Touched only on `queryQueue`.
+    @ObservationIgnored private nonisolated(unsafe) var query: (any MetadataQuerying)?
 
     private var isStarted = false
-    private var queryState: QueryState = .idle
-    private var retryQueryOnStartFailure = false
-    private var sessionGeneration: UInt64 = 0
-    private var queryGeneration: UInt64 = 0
-    private var availabilityWorker: Task<Bool?, Never>?
-    private var needsFollowUpAvailabilityRefresh = false
     private var debounceTask: Task<Void, Never>?
     private var lastWriteDate = Date.distantPast
 
-    var isQueryActive: Bool { queryState != .idle }
+    /// True from the moment a query is requested until it fails to start.
+    private(set) var isQueryActive = false
     private(set) var isICloud = false
 
     init(
@@ -265,35 +79,6 @@ final class ICloudMonitor {
         queue.maxConcurrentOperationCount = 1
         queue.qualityOfService = .utility
         self.queryQueue = queue
-        self.cleanup = CleanupToken(notificationCenter: notificationCenter)
-    }
-
-    /// Apple says not to resolve the ubiquity container on the main thread:
-    /// the first call can block while the container is set up.
-    private func refreshICloudAvailability(generation: UInt64) {
-        if availabilityWorker != nil {
-            needsFollowUpAvailabilityRefresh = true
-            return
-        }
-        needsFollowUpAvailabilityRefresh = false
-        let check = checkICloudAvailability
-        let worker = Task.detached { () -> Bool? in
-            guard !Task.isCancelled else { return nil }
-            return check()
-        }
-        availabilityWorker = worker
-        Task { @MainActor [weak self] in
-            let available = await worker.value
-            guard let self else { return }
-            self.availabilityWorker = nil
-            if self.isStarted, self.sessionGeneration == generation, let available {
-                self.isICloud = available
-            }
-            if self.isStarted, self.needsFollowUpAvailabilityRefresh {
-                self.needsFollowUpAvailabilityRefresh = false
-                self.refreshICloudAvailability(generation: self.sessionGeneration)
-            }
-        }
     }
 
     func start() {
@@ -301,122 +86,122 @@ final class ICloudMonitor {
 
         if !isStarted {
             isStarted = true
-            sessionGeneration &+= 1
-            let generation = sessionGeneration
-
-            refreshICloudAvailability(generation: generation)
+            refreshICloudAvailability()
 
             #if os(iOS)
             let foregroundNotification = UIApplication.willEnterForegroundNotification
             #else
             let foregroundNotification = NSApplication.willBecomeActiveNotification
             #endif
-            let foregroundObserver = notificationCenter.addObserver(
+            notificationCenter.addObserver(
                 forName: foregroundNotification,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
-                    self?.appDidEnterForeground(generation: generation)
+                    self?.appDidEnterForeground()
                 }
             }
-            cleanup.installForegroundObserver(foregroundObserver)
         }
 
-        guard queryState == .idle else { return }
-
-        queryState = .starting
-        retryQueryOnStartFailure = false
-        queryGeneration &+= 1
-        let activeQueryGeneration = queryGeneration
-
-        let session = MetadataQuerySession(queue: queryQueue, notificationCenter: notificationCenter)
-        cleanup.installSession(session)
-
-        session.start(
-            queryFactory: queryFactory,
-            onStarted: { [weak self] in
-                Task { @MainActor in
-                    self?.queryDidStart(queryGeneration: activeQueryGeneration)
-                }
-            },
-            onGatherComplete: { [weak self] in
-                Task { @MainActor in
-                    self?.queryDidFinishGathering(queryGeneration: activeQueryGeneration)
-                }
-            },
-            onUpdate: { [weak self] in
-                Task { @MainActor in
-                    self?.queryDidUpdate(queryGeneration: activeQueryGeneration)
-                }
-            },
-            onStartFailed: { [weak self] in
-                Task { @MainActor in
-                    self?.queryDidFailToStart(queryGeneration: activeQueryGeneration)
-                }
-            }
-        )
+        startQueryIfNeeded()
     }
 
-    private func queryDidStart(queryGeneration: UInt64) {
-        guard isStarted, self.queryGeneration == queryGeneration, queryState == .starting else { return }
-        queryState = .running
-        retryQueryOnStartFailure = false
-    }
-
-    private func queryDidFailToStart(queryGeneration: UInt64) {
-        guard isStarted, self.queryGeneration == queryGeneration, queryState != .idle else { return }
-        queryState = .idle
-        cleanup.clearSession()
-        if retryQueryOnStartFailure {
-            retryQueryOnStartFailure = false
-            start()
+    /// Apple says not to resolve the ubiquity container on the main thread:
+    /// the first call can block while the container is set up.
+    private func refreshICloudAvailability() {
+        let check = checkICloudAvailability
+        Task {
+            isICloud = await Task.detached { check() }.value
         }
     }
 
-    func stop() {
-        isStarted = false
-        queryState = .idle
-        retryQueryOnStartFailure = false
-        sessionGeneration &+= 1
-        queryGeneration &+= 1
-        needsFollowUpAvailabilityRefresh = false
-        availabilityWorker?.cancel()
-        debounceTask?.cancel()
-        debounceTask = nil
-        cleanup.tearDown()
+    private func startQueryIfNeeded() {
+        guard !isQueryActive else { return }
+        isQueryActive = true
+
+        queryQueue.addOperation { [self] in
+            let query = queryFactory()
+            query.operationQueue = queryQueue
+            query.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
+            query.predicate = NSPredicate(format: "%K LIKE '*.json'", NSMetadataItemFSNameKey)
+
+            let gatherToken = notificationCenter.addObserver(
+                forName: .NSMetadataQueryDidFinishGathering,
+                object: query,
+                queue: queryQueue
+            ) { [weak self] _ in
+                guard let query = self?.query else { return }
+                query.disableUpdates()
+                // Trigger download for any evicted iCloud placeholders — covers
+                // fresh installs where files exist in iCloud but haven't been
+                // downloaded to this device yet.
+                Self.triggerEvictedDownloads(from: query.results)
+                query.enableUpdates()
+                Task { @MainActor in
+                    self?.queryDidFinishGathering()
+                }
+            }
+
+            let updateToken = notificationCenter.addObserver(
+                forName: .NSMetadataQueryDidUpdate,
+                object: query,
+                queue: queryQueue
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.queryDidUpdate()
+                }
+            }
+
+            // Stored before start() so the gather observer can always reach it.
+            self.query = query
+
+            if query.start() {
+                logger.info("☁️ iCloud monitor started")
+            } else {
+                logger.warning("☁️ iCloud metadata query failed to start")
+                notificationCenter.removeObserver(gatherToken)
+                notificationCenter.removeObserver(updateToken)
+                self.query = nil
+                Task { @MainActor in
+                    isQueryActive = false
+                }
+            }
+        }
+    }
+
+    private nonisolated static func triggerEvictedDownloads(from results: [Any]) {
+        guard let items = results as? [NSMetadataItem] else { return }
+        let fm = FileManager.default
+        for item in items {
+            let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String
+            guard status == NSMetadataUbiquitousItemDownloadingStatusNotDownloaded,
+                  let path = item.value(forAttribute: NSMetadataItemPathKey) as? String else { continue }
+            let url = URL(fileURLWithPath: path)
+            try? fm.startDownloadingUbiquitousItem(at: url)
+            logger.info("☁️ triggered download for evicted iCloud file: \(url.lastPathComponent, privacy: .public)")
+        }
     }
 
     func markLocalWrite() {
         lastWriteDate = Date()
     }
 
-    private func queryDidFinishGathering(queryGeneration: UInt64) {
-        guard isStarted, queryState != .idle, self.queryGeneration == queryGeneration else { return }
+    private func queryDidFinishGathering() {
         logger.info("☁️ initial iCloud gather complete")
         notificationCenter.post(name: .iCloudInitialGatherDidFinish, object: nil)
-        guard isStarted, queryState != .idle, self.queryGeneration == queryGeneration else { return }
         scheduleReload()
     }
 
-    private func queryDidUpdate(queryGeneration: UInt64) {
-        guard isStarted, queryState != .idle, self.queryGeneration == queryGeneration else { return }
+    private func queryDidUpdate() {
         logger.info("☁️ iCloud files changed, scheduling reload")
         scheduleReload()
     }
 
-    private func appDidEnterForeground(generation: UInt64) {
-        guard isStarted, sessionGeneration == generation else { return }
+    private func appDidEnterForeground() {
         logger.info("☁️ app foregrounded — scheduling proactive iCloud sync")
-        switch queryState {
-        case .idle:
-            start()
-        case .starting:
-            retryQueryOnStartFailure = true
-        case .running:
-            break
-        }
-        refreshICloudAvailability(generation: generation)
+        startQueryIfNeeded()
+        refreshICloudAvailability()
         scheduleReload()
     }
 
@@ -428,28 +213,20 @@ final class ICloudMonitor {
 
     private func scheduleReload() {
         debounceTask?.cancel()
-        let debounceInterval = self.debounceInterval
-        let writeSuppressionWindow = self.writeSuppressionWindow
-        let generation = self.sessionGeneration
-        debounceTask = Task { @MainActor [weak self] in
+        debounceTask = Task {
             try? await Task.sleep(for: .seconds(debounceInterval))
             // A change landing just after our own write may be a genuine
             // remote edit, not our echo: defer it past the window, never drop it.
-            while !Task.isCancelled {
-                let wait: TimeInterval? = {
-                    guard let self, self.isStarted, self.sessionGeneration == generation else { return nil }
-                    return Self.reloadDeferral(
-                        sinceLastWrite: Date().timeIntervalSince(self.lastWriteDate),
-                        window: writeSuppressionWindow
-                    )
-                }()
-                guard let wait else { break }
+            while !Task.isCancelled, let wait = Self.reloadDeferral(
+                sinceLastWrite: Date().timeIntervalSince(lastWriteDate),
+                window: writeSuppressionWindow
+            ) {
                 logger.info("☁️ deferring reload \(String(format: "%.1f", wait))s past a local write")
                 try? await Task.sleep(for: .seconds(wait))
             }
-            guard let self, !Task.isCancelled, self.isStarted, self.sessionGeneration == generation else { return }
+            guard !Task.isCancelled else { return }
 
-            self.notificationCenter.post(name: .dataDidSync, object: nil)
+            notificationCenter.post(name: .dataDidSync, object: nil)
             logger.info("☁️ remote sync: triggered data reload")
         }
     }

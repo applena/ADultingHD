@@ -1,10 +1,9 @@
 import CryptoKit
 import Foundation
 
-/// What this device last sent to (or received from) a household's
-/// CloudKit zone. A save uploads only what differs from it, so a tap
-/// costs one small request instead of re-uploading the household.
-struct CloudMirror {
+/// Fingerprints of the records CloudKit holds, saved in
+/// `CloudSyncState.baseline`.
+enum CloudMirror {
     /// Only the fields `HouseholdTask.toCKRecord` writes. Local-only fields
     /// (`createdAt`, `scheduledOverrideDate`, `templateID`, `createdBy`) are
     /// omitted so editing them never makes a task look unsent.
@@ -50,142 +49,6 @@ struct CloudMirror {
         }
     }
 
-    /// SHA-256 hex fingerprints: `HouseholdTask` equality compares ids only.
-    var tasks: [UUID: String] = [:]
-    var completionIDs: Set<UUID> = []
-    var profileFingerprint: String?
-    var supplyStock: [String: SupplyStock] = [:]
-    /// Monotonic ownership revisions for optimistic mirror entries so a failed
-    /// older push never rolls back a newer queued edit that reused the same value.
-    private var nextRevision: UInt64 = 0
-    var taskRevisions: [UUID: UInt64] = [:]
-    var profileRevision: UInt64 = 0
-    var supplyRevisions: [String: UInt64] = [:]
-
-    init() {}
-
-    init(baseline: CloudSyncBaseline) {
-        tasks = Dictionary(
-            uniqueKeysWithValues: baseline.tasks.compactMap { key, fingerprint in
-                UUID(uuidString: key).map { ($0, fingerprint) }
-            }
-        )
-        completionIDs = baseline.completionIDs
-        profileFingerprint = baseline.profileFingerprint
-        supplyStock = baseline.supplyStock
-    }
-
-    var asBaseline: CloudSyncBaseline {
-        CloudSyncBaseline(
-            tasks: Dictionary(uniqueKeysWithValues: tasks.map { ($0.key.uuidString, $0.value) }),
-            completionIDs: completionIDs,
-            supplyStock: supplyStock,
-            profileFingerprint: profileFingerprint
-        )
-    }
-
-    struct Changes {
-        let tasks: [HouseholdTask]
-        let completions: [TaskCompletion]
-        let profileChanged: Bool
-        let supplyStock: [String: SupplyStock]
-        let taskRevisions: [UUID: UInt64]
-        let profileRevision: UInt64?
-        let supplyRevisions: [String: UInt64]
-    }
-
-    private mutating func bumpRevision() -> UInt64 {
-        nextRevision &+= 1
-        return nextRevision
-    }
-
-    /// What differs from the mirror, or nil when nothing does. Marks
-    /// the returned changes as in flight so overlapping saves skip them.
-    mutating func takeChanges(
-        tasks current: [HouseholdTask],
-        shareableCompletions: [TaskCompletion],
-        profileFingerprint currentProfile: String?,
-        supplyStock currentStock: [String: SupplyStock] = [:]
-    ) -> Changes? {
-        let fingerprinted = current.map { (task: $0, fingerprint: Self.fingerprint(of: $0)) }
-        let changed = fingerprinted.filter { $0.fingerprint == nil || tasks[$0.task.id] != $0.fingerprint }
-        let changedTasks = changed.map(\.task)
-        let newCompletions = shareableCompletions.filter { !completionIDs.contains($0.id) }
-        let profileChanged = currentProfile == nil || currentProfile != profileFingerprint
-        let changedStock = currentStock.filter { supplyStock[$0.key] != $0.value }
-        guard !changedTasks.isEmpty || !newCompletions.isEmpty || profileChanged || !changedStock.isEmpty else { return nil }
-        var takenTaskRevisions: [UUID: UInt64] = [:]
-        for (task, fingerprint) in changed {
-            tasks[task.id] = fingerprint
-            let rev = bumpRevision()
-            taskRevisions[task.id] = rev
-            takenTaskRevisions[task.id] = rev
-        }
-        completionIDs.formUnion(newCompletions.map(\.id))
-        var takenProfileRevision: UInt64?
-        if profileChanged {
-            profileFingerprint = currentProfile
-            let rev = bumpRevision()
-            profileRevision = rev
-            takenProfileRevision = rev
-        }
-        var takenSupplyRevisions: [String: UInt64] = [:]
-        for (supply, level) in changedStock {
-            supplyStock[supply] = level
-            let rev = bumpRevision()
-            supplyRevisions[supply] = rev
-            takenSupplyRevisions[supply] = rev
-        }
-        return Changes(
-            tasks: changedTasks, completions: newCompletions,
-            profileChanged: profileChanged, supplyStock: changedStock,
-            taskRevisions: takenTaskRevisions,
-            profileRevision: takenProfileRevision,
-            supplyRevisions: takenSupplyRevisions
-        )
-    }
-
-    /// Deletes sent and not yet confirmed, so saves in between don't
-    /// resend them. Supply deletions track a revision so a newer deletion
-    /// queued while an older one is in flight is neither suppressed nor
-    /// cleared by the older completion.
-    var deletionsInFlight: Set<UUID> = []
-    var supplyDeletionRevisions: [String: UInt64] = [:]
-    var supplyDeletionsInFlight: [String: UInt64] = [:]
-
-    /// The zone no longer holds these records.
-    mutating func forget(_ ids: Set<UUID>) {
-        for id in ids {
-            tasks[id] = nil
-            taskRevisions[id] = bumpRevision()
-        }
-        completionIDs.subtract(ids)
-    }
-
-    /// The zone no longer holds these supply stock records.
-    mutating func forgetSupplies(_ supplies: Set<String>) {
-        for supply in supplies {
-            supplyStock[supply] = nil
-            supplyRevisions[supply] = bumpRevision()
-        }
-    }
-
-    /// Record what the zone is known to hold.
-    mutating func seed(tasks synced: [HouseholdTask], completionIDs ids: [UUID]) {
-        for task in synced {
-            tasks[task.id] = Self.fingerprint(of: task)
-            taskRevisions[task.id] = bumpRevision()
-        }
-        completionIDs.formUnion(ids)
-    }
-
-    mutating func seedSupplies(_ stock: [String: SupplyStock]) {
-        for (supply, level) in stock {
-            supplyStock[supply] = level
-            supplyRevisions[supply] = bumpRevision()
-        }
-    }
-
     static func fingerprint(of data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
@@ -208,11 +71,50 @@ struct CloudMirror {
     }()
 }
 
-/// Sends a shared household's local changes to CloudKit. It keeps an in-flight
-/// mirror initialized from the persisted `CloudSyncState.baseline` so a save
-/// uploads only what changed, runs pushes one at a time off the workspace lock,
-/// and keeps the per-device record bookkeeping (`CloudSyncState`) that
-/// deletions, pulls, and offline retries rely on.
+private extension CloudSyncBaseline {
+    /// The tasks whose synced fields differ from what the zone holds.
+    /// Compares fingerprints: `HouseholdTask` equality compares ids only.
+    func unsent(_ tasks: [HouseholdTask]) -> [HouseholdTask] {
+        tasks.filter { task in
+            guard let fingerprint = CloudMirror.fingerprint(of: task) else { return true }
+            return self.tasks[task.id.uuidString] != fingerprint
+        }
+    }
+
+    /// This user's shareable completions the zone doesn't hold.
+    @MainActor
+    func unsent(_ completions: [TaskCompletion], in householdID: UUID, by profileID: UUID) -> [TaskCompletion] {
+        // Most saves add at most one completion; skip the rest up front.
+        DataStore.completionsForSharing(
+            completions.filter { !completionIDs.contains($0.id) }, householdID: householdID, authoredBy: profileID
+        )
+    }
+
+    func unsent(_ stock: [String: SupplyStock]) -> [String: SupplyStock] {
+        stock.filter { supplyStock[$0.key] != $0.value }
+    }
+
+    func isUnsent(_ profile: UserProfile) -> Bool {
+        CloudMirror.fingerprint(of: profile) != profileFingerprint
+    }
+
+    mutating func record(_ tasks: [HouseholdTask]) {
+        for task in tasks { self.tasks[task.id.uuidString] = CloudMirror.fingerprint(of: task) }
+    }
+
+    /// The zone no longer holds these records, or is about to delete them.
+    mutating func forget(_ ids: Set<UUID>, supplies: Set<String> = []) {
+        for id in ids { tasks[id.uuidString] = nil }
+        completionIDs.subtract(ids)
+        for supply in supplies { supplyStock[supply] = nil }
+    }
+}
+
+/// Sends a shared household's local changes to CloudKit. The persisted
+/// `CloudSyncState.baseline` is the only record of what the zone holds: each
+/// push sends what differs from it and adds only what landed, so whatever
+/// failed is still a difference the next push finds. Pushes run one at a time
+/// off the workspace lock.
 @MainActor
 final class HouseholdSyncCoordinator {
     /// What one save has to offer CloudKit, captured with the workspace lock
@@ -220,10 +122,10 @@ final class HouseholdSyncCoordinator {
     struct Snapshot {
         let target: Household
         /// Shared tasks; personal ones are already left out.
-        let tasks: [HouseholdTask]
-        let completions: [TaskCompletion]
+        var tasks: [HouseholdTask]
+        var completions: [TaskCompletion]
         let profile: UserProfile
-        let supplyStock: [String: SupplyStock]
+        var supplyStock: [String: SupplyStock]
     }
 
     /// Local tasks and supplies whose state differs from the confirmed
@@ -233,471 +135,174 @@ final class HouseholdSyncCoordinator {
         var supplyNames: Set<String> = []
     }
 
-    private struct Unconfirmed {
-        var taskIDs: Set<UUID> = []
-        var completionIDs: Set<UUID> = []
-        var supplyNames: Set<String> = []
-        var profileFailed = false
-
-        var isEmpty: Bool {
-            taskIDs.isEmpty && completionIDs.isEmpty && supplyNames.isEmpty && !profileFailed
-        }
-    }
-
-    /// One save's CloudKit changes, sent after the workspace lock is
-    /// released.
-    private struct Push {
-        let target: Household
-        let tasks: [HouseholdTask]
-        let completions: [TaskCompletion]
-        let profile: UserProfile?
-        let supplyStock: [String: SupplyStock]
+    /// A snapshot with the deletions queued before it. One queued later waits
+    /// for the save that follows it: this snapshot may still hold a chore
+    /// that uses the deleted supply.
+    private struct Pending {
+        var snapshot: Snapshot
         let deletions: Set<UUID>
-        let supplyDeletions: [String: UInt64]
-        let taskRevisions: [UUID: UInt64]
-        let profileRevision: UInt64?
-        let supplyRevisions: [String: UInt64]
-        let generation: UInt64
-        let enqueueRevision: UInt64
-        let clearsFullPushWhenIdle: Bool
+        let supplyDeletions: Set<String>
+        /// Pushes queued or running. The last one releases the snapshot.
+        var pushes: Int
     }
 
     private let ckSync: CloudKitSync
     private let store: TaskStore
 
-    /// In-flight mirror per household, seeded from `CloudSyncState.baseline`.
-    private var mirrors: [UUID: CloudMirror] = [:]
+    /// The latest save of each household with a push queued or running; every
+    /// push sends from it.
+    private var latest: [UUID: Pending] = [:]
     /// Pushes run one at a time, in order, so the next tap never waits on
     /// the network.
     private var pushTail: Task<Void, Never>?
     /// Per-device CloudKit bookkeeping, loaded on first use.
     private var syncStates: [UUID: CloudSyncState] = [:]
-    /// Records whose push failed and has not yet succeeded or reverted to baseline.
-    private var unconfirmed: [UUID: Unconfirmed] = [:]
-    /// Incremented whenever the mirror is reset so stale in-flight pushes
-    /// cannot overwrite a forgotten or freshly snapshotted baseline.
-    private var baselineGenerations: [UUID: UInt64] = [:]
-    /// Incremented on every enqueued push so deletion-only completion only
-    /// clears `pendingFullPush` when no newer push was queued after it.
-    private var enqueueRevisions: [UUID: UInt64] = [:]
-    /// Monotonic revision for supply-deletion intents so rapid
-    /// personal → shared → personal toggles never drop a newer deletion.
-    private var nextSupplyDeletionRevision: UInt64 = 0
+    /// Incremented whenever the baseline is replaced or dropped, so a push
+    /// that was already running records nothing.
+    private var generations: [UUID: UInt64] = [:]
+    /// Households whose last push was reported as leaving something unsent.
+    private var reportedUnsent: Set<UUID> = []
 
     /// After each push: whether any of it (or an earlier record) is still
     /// unsent for that household.
     var onPushFinished: (@MainActor (_ householdID: UUID, _ failed: Bool) -> Void)?
-
-    #if DEBUG
-    var onBeforeIdleStateSave: (@MainActor () async -> Void)?
-    #endif
 
     init(ckSync: CloudKitSync, store: TaskStore) {
         self.ckSync = ckSync
         self.store = store
     }
 
-    /// Queue whatever in `snapshot` differs from its household's mirror.
-    /// Until a baseline exists (or `forgetMirror` enables a full push), only
-    /// deletions are queued so a first save after launch or upgrade cannot
-    /// re-upload unrelated records.
-    /// The in-flight mirror is updated up front so overlapping saves don't
-    /// resend the same records; the persisted baseline updates only when a
-    /// push lands, and a failed push reverts the in-flight entry to baseline
-    /// so the next save or pull retries it.
+    /// Queue a push of whatever in `snapshot` differs from its household's
+    /// baseline when the push starts. Until a baseline exists (or
+    /// `forgetMirror` enables a full push), only deletions are sent, so a
+    /// first save after launch or upgrade cannot re-upload unrelated records.
+    /// Does nothing until the household's sync state is loaded.
     func enqueue(_ snapshot: Snapshot) {
         let householdID = snapshot.target.id
-        let state = syncStates[householdID]
-        let baseline = state?.baseline
-        let hasBaseline = baseline != nil || state?.pendingFullPush == true
-        var mirror = mirrors[householdID] ?? baseline.map(CloudMirror.init(baseline:)) ?? CloudMirror()
-        let profileFingerprint = CloudMirror.fingerprint(of: snapshot.profile)
-
-        let hadUnconfirmed = !(unconfirmed[householdID]?.isEmpty ?? true)
-        var changes: CloudMirror.Changes?
-        if hasBaseline {
-            reconcileUnconfirmed(
-                for: householdID,
-                snapshot: snapshot,
-                profileFingerprint: profileFingerprint,
-                baseline: baseline
-            )
-            // Most saves add at most one completion; skip the rest up front.
-            let unsent = snapshot.completions.filter { !mirror.completionIDs.contains($0.id) }
-            changes = mirror.takeChanges(
-                tasks: snapshot.tasks,
-                shareableCompletions: DataStore.completionsForSharing(
-                    unsent, householdID: householdID, authoredBy: snapshot.profile.id
-                ),
-                profileFingerprint: profileFingerprint,
-                supplyStock: snapshot.supplyStock
-            )
-        }
-        let deletions = (state?.pendingDeletions ?? []).subtracting(mirror.deletionsInFlight)
-        // Reconcile pending supply deletions against currently shared task
-        // references so a supply re-referenced by any shared task is never deleted.
-        let sharedSupplies = DataStore.sharedSupplyNames(in: snapshot.tasks)
-        let pendingSupplyDeletions = (state?.pendingSupplyDeletions ?? [])
-            .subtracting(sharedSupplies)
-        if let stored = state?.pendingSupplyDeletions, stored != pendingSupplyDeletions {
-            let reconciled = stored.subtracting(pendingSupplyDeletions)
-            for supply in reconciled {
-                nextSupplyDeletionRevision &+= 1
-                mirror.supplyDeletionRevisions[supply] = nextSupplyDeletionRevision
-            }
-            syncStates[householdID]?.pendingSupplyDeletions = pendingSupplyDeletions
-        }
-        var supplyDeletions: [String: UInt64] = [:]
-        for supply in pendingSupplyDeletions {
-            let revision = mirror.supplyDeletionRevisions[supply] ?? 0
-            if mirror.supplyDeletionsInFlight[supply] != revision {
-                supplyDeletions[supply] = revision
-                mirror.supplyDeletionsInFlight[supply] = revision
-            }
-        }
-        let snapshotSatisfied = hasBaseline
-            && baseline != nil
-            && changes == nil
-            && (unconfirmed[householdID]?.isEmpty ?? true)
-        guard changes != nil || !deletions.isEmpty || !supplyDeletions.isEmpty else {
-            if snapshotSatisfied,
-               state?.pendingFullPush == true,
-               state?.pendingDeletions.isEmpty ?? true,
-               pendingSupplyDeletions.isEmpty,
-               mirror.deletionsInFlight.isEmpty,
-               mirror.supplyDeletionsInFlight.isEmpty {
-                let generation = baselineGenerations[householdID] ?? 0
-                syncStates[householdID]?.pendingFullPush = false
-                let previous = pushTail
-                pushTail = Task { [weak self] in
-                    await previous?.value
-                    guard let self else { return }
-                    #if DEBUG
-                    if let hook = self.onBeforeIdleStateSave { await hook() }
-                    #endif
-                    guard self.isCurrentGeneration(generation, for: householdID),
-                          let latest = self.syncStates[householdID] else { return }
-                    await self.store.saveCloudSyncState(latest, for: householdID)
-                }
-            }
-            if hadUnconfirmed,
-               unconfirmed[householdID]?.isEmpty ?? true,
-               syncStates[householdID]?.pendingDeletions.isEmpty ?? true,
-               pendingSupplyDeletions.isEmpty,
-               syncStates[householdID]?.pendingFullPush != true,
-               syncStates[householdID]?.pendingEditTaskIDs.isEmpty ?? true,
-               syncStates[householdID]?.pendingEditSupplyNames.isEmpty ?? true,
-               mirror.deletionsInFlight.isEmpty,
-               mirror.supplyDeletionsInFlight.isEmpty {
-                onPushFinished?(householdID, false)
-            }
-            return
-        }
-        mirror.deletionsInFlight.formUnion(deletions)
-        mirrors[householdID] = mirror
-        enqueueRevisions[householdID, default: 0] &+= 1
-        let enqueueRevision = enqueueRevisions[householdID] ?? 0
-
-        let push = Push(
-            target: snapshot.target,
-            tasks: changes?.tasks ?? [],
-            completions: changes?.completions ?? [],
-            profile: changes?.profileChanged == true ? snapshot.profile : nil,
-            supplyStock: changes?.supplyStock ?? [:],
-            deletions: deletions,
-            supplyDeletions: supplyDeletions,
-            taskRevisions: changes?.taskRevisions ?? [:],
-            profileRevision: changes?.profileRevision,
-            supplyRevisions: changes?.supplyRevisions ?? [:],
-            generation: baselineGenerations[householdID] ?? 0,
-            enqueueRevision: enqueueRevision,
-            clearsFullPushWhenIdle: snapshotSatisfied && state?.pendingFullPush == true
+        guard var state = syncStates[householdID] else { return }
+        // A supply a shared task references again is never deleted.
+        state.pendingSupplyDeletions.subtract(DataStore.sharedSupplyNames(in: snapshot.tasks))
+        syncStates[householdID] = state
+        latest[householdID] = Pending(
+            snapshot: snapshot,
+            deletions: state.pendingDeletions,
+            supplyDeletions: state.pendingSupplyDeletions,
+            pushes: (latest[householdID]?.pushes ?? 0) + 1
         )
         let previous = pushTail
         pushTail = Task { [weak self] in
             await previous?.value
-            await self?.perform(push)
+            await self?.pushLatest(of: householdID)
         }
     }
 
-    /// Prune failure entries that are no longer present locally or already
-    /// match the confirmed baseline (for example, after a pull converged).
-    func reconcileUnconfirmed(
-        for householdID: UUID,
-        tasks: [HouseholdTask],
-        completions: [TaskCompletion],
-        profile: UserProfile,
-        supplyStock: [String: SupplyStock]
-    ) {
-        let sharedTasks = tasks.filter { !$0.isPersonal }
-        let shareableStock = DataStore.shareableSupplyStock(supplyStock, for: sharedTasks)
-        reconcileUnconfirmed(
-            for: householdID,
-            snapshot: Snapshot(
-                target: Household.newLocal(id: householdID, name: "", members: []),
-                tasks: sharedTasks,
-                completions: completions,
-                profile: profile,
-                supplyStock: shareableStock
-            ),
-            profileFingerprint: CloudMirror.fingerprint(of: profile),
-            baseline: syncStates[householdID]?.baseline
-        )
-    }
+    private func pushLatest(of householdID: UUID) async {
+        guard let pending = latest[householdID], let state = syncStates[householdID] else { return }
+        let snapshot = pending.snapshot
+        let target = snapshot.target
+        let generation = generations[householdID]
 
-    private func reconcileUnconfirmed(
-        for householdID: UUID,
-        snapshot: Snapshot,
-        profileFingerprint: String?,
-        baseline: CloudSyncBaseline?
-    ) {
-        guard var pending = unconfirmed[householdID] else { return }
-        let tasksByID = Dictionary(snapshot.tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        pending.taskIDs = pending.taskIDs.filter { id in
-            guard let task = tasksByID[id] else { return false }
-            guard let baselineFP = baseline?.tasks[id.uuidString] else { return true }
-            return CloudMirror.fingerprint(of: task) != baselineFP
-        }
-        let completionIDs = Set(snapshot.completions.map(\.id))
-        pending.completionIDs = pending.completionIDs.filter { id in
-            completionIDs.contains(id) && !(baseline?.completionIDs.contains(id) ?? false)
-        }
-        pending.supplyNames = pending.supplyNames.filter { supply in
-            guard let current = snapshot.supplyStock[supply] else { return false }
-            return baseline?.supplyStock[supply] != current
-        }
-        if let baselineProfile = baseline?.profileFingerprint, profileFingerprint == baselineProfile {
-            pending.profileFailed = false
-        }
-        unconfirmed[householdID] = pending.isEmpty ? nil : pending
-    }
+        let baseline = state.baseline ?? (state.pendingFullPush ? CloudSyncBaseline() : nil)
+        let tasks = baseline?.unsent(snapshot.tasks) ?? []
+        let completions = baseline?.unsent(snapshot.completions, in: householdID, by: snapshot.profile.id) ?? []
+        let profile = baseline?.isUnsent(snapshot.profile) == true ? snapshot.profile : nil
+        var supplyStock = baseline?.unsent(snapshot.supplyStock) ?? [:]
+        let deletions = pending.deletions.intersection(state.pendingDeletions)
+        var supplyDeletions = pending.supplyDeletions.intersection(state.pendingSupplyDeletions)
+        let sendsAnything = !tasks.isEmpty || !completions.isEmpty || profile != nil || !supplyStock.isEmpty
+            || !deletions.isEmpty || !supplyDeletions.isEmpty
 
-    private func isCurrentGeneration(_ generation: UInt64, for householdID: UUID) -> Bool {
-        (baselineGenerations[householdID] ?? 0) == generation
-    }
-
-    private func perform(_ push: Push) async {
-        let householdID = push.target.id
-        guard isCurrentGeneration(push.generation, for: householdID) else { return }
         var failed = false
-        var landedTasks: [String: String] = [:]
-        var landedCompletions: Set<UUID> = []
-        var landedProfile: String?
-        var landedSupplies: [String: SupplyStock] = [:]
+        var landed = CloudSyncBaseline()
 
-        let currentPendingSupplies = syncStates[householdID]?.pendingSupplyDeletions ?? []
-        let activeSupplyDeletions = push.supplyDeletions.filter { supply, revision in
-            currentPendingSupplies.contains(supply)
-                && (mirrors[householdID]?.supplyDeletionRevisions[supply] ?? 0) == revision
-        }
-        for (supply, revision) in push.supplyDeletions
-            where activeSupplyDeletions[supply] == nil && mirrors[householdID]?.supplyDeletionsInFlight[supply] == revision {
-            mirrors[householdID]?.supplyDeletionsInFlight[supply] = nil
-        }
-        // When task edits are part of the same push (e.g. removing a supply
-        // from a shared task), save the tasks first so a failed task update
-        // never leaves the zone referencing a supply whose stock was already
-        // erased. When no task saves are pending, batch all deletes together.
-        let batchSupplyDeletesWithRecordDeletes = push.tasks.isEmpty
-        if !push.deletions.isEmpty || (batchSupplyDeletesWithRecordDeletes && !activeSupplyDeletions.isEmpty) {
-            let supplyBatch = batchSupplyDeletesWithRecordDeletes ? activeSupplyDeletions : [:]
-            let deleted = await ckSync.deleteRecords(
-                push.deletions,
-                supplyNames: Set(supplyBatch.keys),
-                household: push.target
-            )
-            guard isCurrentGeneration(push.generation, for: householdID) else { return }
-            mirrors[householdID]?.deletionsInFlight.subtract(push.deletions)
-            clearInFlightSupplyDeletions(supplyBatch, in: householdID)
-            if deleted {
-                await finishSupplyDeletions(supplyBatch, recordDeletions: push.deletions, in: householdID)
-                guard isCurrentGeneration(push.generation, for: householdID) else { return }
+        // When a chore edit is part of the same push (e.g. removing a supply
+        // from it), the chore goes first, so a failed save never leaves the
+        // zone referencing a supply whose stock was already erased. With no
+        // chore to save, all deletions go in one request.
+        let deleted = await delete(deletions, supplies: tasks.isEmpty ? supplyDeletions : [], from: target)
+        guard generations[householdID] == generation else { return }
+        if !deleted { failed = true }
+        if !tasks.isEmpty {
+            let ids = await ckSync.pushTasks(tasks, household: target)
+            guard generations[householdID] == generation else { return }
+            landed.record(tasks.filter { ids.contains($0.id) })
+            if ids.isSuperset(of: tasks.map(\.id)) {
+                // A supply shared again during the save is no longer pending.
+                supplyDeletions.formIntersection(syncStates[householdID]?.pendingSupplyDeletions ?? [])
+                let deleted = await delete([], supplies: supplyDeletions, from: target)
+                guard generations[householdID] == generation else { return }
+                if !deleted { failed = true }
             } else {
                 failed = true
             }
         }
-        var tasksSucceeded = true
-        if !push.tasks.isEmpty {
-            if await ckSync.pushTasks(push.tasks, household: push.target) {
-                guard isCurrentGeneration(push.generation, for: householdID) else { return }
-                for task in push.tasks {
-                    if let fingerprint = CloudMirror.fingerprint(of: task) {
-                        landedTasks[task.id.uuidString] = fingerprint
-                    }
-                    unconfirmed[householdID]?.taskIDs.remove(task.id)
-                }
-            } else {
-                guard isCurrentGeneration(push.generation, for: householdID) else { return }
-                let baseline = syncStates[householdID]?.baseline
-                for task in push.tasks {
-                    if let ownedRevision = push.taskRevisions[task.id],
-                       mirrors[householdID]?.taskRevisions[task.id] == ownedRevision {
-                        mirrors[householdID]?.tasks[task.id] = baseline?.tasks[task.id.uuidString]
-                    }
-                    unconfirmed[householdID, default: .init()].taskIDs.insert(task.id)
-                }
-                tasksSucceeded = false
-                failed = true
-            }
+        if !completions.isEmpty {
+            landed.completionIDs = await ckSync.pushCompletions(completions, household: target)
+            guard generations[householdID] == generation else { return }
+            if !landed.completionIDs.isSuperset(of: completions.map(\.id)) { failed = true }
         }
-        if !batchSupplyDeletesWithRecordDeletes && !activeSupplyDeletions.isEmpty {
-            if tasksSucceeded {
-                // Revalidate intents and revisions after the awaited task save
-                // so a supply re-added while the task save was in flight is
-                // not deleted from CloudKit.
-                let deferredPendingSupplies = syncStates[householdID]?.pendingSupplyDeletions ?? []
-                let deferredSupplyDeletions = activeSupplyDeletions.filter { supply, revision in
-                    deferredPendingSupplies.contains(supply)
-                        && (mirrors[householdID]?.supplyDeletionRevisions[supply] ?? 0) == revision
-                }
-                let cancelledDuringTaskSave = activeSupplyDeletions.filter { deferredSupplyDeletions[$0.key] == nil }
-                clearInFlightSupplyDeletions(cancelledDuringTaskSave, in: householdID)
-                if !deferredSupplyDeletions.isEmpty {
-                    let deleted = await ckSync.deleteRecords(
-                        [],
-                        supplyNames: Set(deferredSupplyDeletions.keys),
-                        household: push.target
-                    )
-                    guard isCurrentGeneration(push.generation, for: householdID) else { return }
-                    clearInFlightSupplyDeletions(deferredSupplyDeletions, in: householdID)
-                    if deleted {
-                        await finishSupplyDeletions(deferredSupplyDeletions, recordDeletions: [], in: householdID)
-                        guard isCurrentGeneration(push.generation, for: householdID) else { return }
-                    } else {
-                        failed = true
-                    }
-                }
-            } else {
-                clearInFlightSupplyDeletions(activeSupplyDeletions, in: householdID)
-            }
+        if let profile {
+            let saved = await ckSync.pushProfile(profile, household: target)
+            guard generations[householdID] == generation else { return }
+            if saved { landed.profileFingerprint = CloudMirror.fingerprint(of: profile) } else { failed = true }
         }
-        if !push.completions.isEmpty {
-            let ids = push.completions.map(\.id)
-            if await ckSync.pushCompletions(push.completions, household: push.target) {
-                guard isCurrentGeneration(push.generation, for: householdID) else { return }
-                landedCompletions.formUnion(ids)
-                unconfirmed[householdID]?.completionIDs.subtract(ids)
-            } else {
-                guard isCurrentGeneration(push.generation, for: householdID) else { return }
-                let baseline = syncStates[householdID]?.baseline
-                for id in ids where !(baseline?.completionIDs.contains(id) ?? false) {
-                    mirrors[householdID]?.completionIDs.remove(id)
-                }
-                unconfirmed[householdID, default: .init()].completionIDs.formUnion(ids)
-                failed = true
-            }
-        }
-        if let profile = push.profile {
-            let sent = CloudMirror.fingerprint(of: profile)
-            if await ckSync.pushProfile(profile, household: push.target) {
-                guard isCurrentGeneration(push.generation, for: householdID) else { return }
-                landedProfile = sent
-                unconfirmed[householdID]?.profileFailed = false
-            } else {
-                guard isCurrentGeneration(push.generation, for: householdID) else { return }
-                if let ownedRevision = push.profileRevision,
-                   mirrors[householdID]?.profileRevision == ownedRevision {
-                    mirrors[householdID]?.profileFingerprint = syncStates[householdID]?.baseline?.profileFingerprint
-                }
-                unconfirmed[householdID, default: .init()].profileFailed = true
-                failed = true
-            }
-        }
-        // Skip any supply that became pending-deletion while this push was queued
-        // so an intervening save cannot republish now-private stock.
+        // Skip any supply that became pending-deletion while this push ran, so
+        // it cannot republish now-private stock.
         let pendingSupplies = syncStates[householdID]?.pendingSupplyDeletions ?? []
-        let supplyStockToPush = push.supplyStock.filter { !pendingSupplies.contains($0.key) }
-        if !supplyStockToPush.isEmpty {
-            if await ckSync.pushSupplyStock(supplyStockToPush, household: push.target) {
-                guard isCurrentGeneration(push.generation, for: householdID) else { return }
-                landedSupplies = supplyStockToPush
-                unconfirmed[householdID]?.supplyNames.subtract(supplyStockToPush.keys)
-            } else {
-                guard isCurrentGeneration(push.generation, for: householdID) else { return }
-                let baseline = syncStates[householdID]?.baseline
-                for supply in supplyStockToPush.keys {
-                    if let ownedRevision = push.supplyRevisions[supply],
-                       mirrors[householdID]?.supplyRevisions[supply] == ownedRevision {
-                        mirrors[householdID]?.supplyStock[supply] = baseline?.supplyStock[supply]
-                    }
-                    unconfirmed[householdID, default: .init()].supplyNames.insert(supply)
-                }
-                failed = true
-            }
-        }
-        if unconfirmed[householdID]?.isEmpty == true {
-            unconfirmed[householdID] = nil
+        supplyStock = supplyStock.filter { !pendingSupplies.contains($0.key) }
+        if !supplyStock.isEmpty {
+            let names = await ckSync.pushSupplyStock(supplyStock, household: target)
+            guard generations[householdID] == generation else { return }
+            landed.supplyStock = supplyStock.filter { names.contains($0.key) }
+            if landed.supplyStock.count < supplyStock.count { failed = true }
         }
 
-        let pushedContent = !push.tasks.isEmpty || !push.completions.isEmpty || push.profile != nil || !supplyStockToPush.isEmpty
-        let hasLandedContent = !landedTasks.isEmpty || !landedCompletions.isEmpty || landedProfile != nil || !landedSupplies.isEmpty
-        let clearFullPushAfterIdleDelete = push.clearsFullPushWhenIdle
-            && !failed
-            && (enqueueRevisions[householdID] ?? 0) == push.enqueueRevision
-        if hasLandedContent || (pushedContent && !failed) || clearFullPushAfterIdleDelete {
-            await updateSyncState(for: householdID) { state in
-                if hasLandedContent || (pushedContent && !failed) {
-                    var baseline = state.baseline ?? CloudSyncBaseline()
-                    let pendingDeletionStrings = Set(state.pendingDeletions.map(\.uuidString))
-                    for (id, fingerprint) in landedTasks where !pendingDeletionStrings.contains(id) {
-                        baseline.tasks[id] = fingerprint
-                    }
-                    let landedTaskIDs = Set(landedTasks.keys.compactMap(UUID.init(uuidString:)))
-                    state.pendingEditTaskIDs.subtract(landedTaskIDs)
-                    baseline.completionIDs.formUnion(landedCompletions.subtracting(state.pendingDeletions))
-                    if let landedProfile {
-                        baseline.profileFingerprint = landedProfile
-                    }
-                    for (supply, level) in landedSupplies where !state.pendingSupplyDeletions.contains(supply) {
-                        baseline.supplyStock[supply] = level
-                    }
-                    state.pendingEditSupplyNames.subtract(landedSupplies.keys)
-                    state.baseline = baseline
-                }
-                let noPendingWork = state.pendingDeletions.isEmpty
-                    && state.pendingSupplyDeletions.isEmpty
-                    && (unconfirmed[householdID]?.isEmpty ?? true)
-                if state.baseline != nil, !failed, noPendingWork, (pushedContent || clearFullPushAfterIdleDelete) {
-                    state.pendingFullPush = false
-                }
-            }
-            guard isCurrentGeneration(push.generation, for: householdID) else { return }
+        await updateSyncState(for: householdID) { state in
+            if landed != CloudSyncBaseline() { Self.record(landed, in: &state) }
+            if !failed, state.baseline != nil, !Self.hasPendingDeletions(state) { state.pendingFullPush = false }
         }
-        let currentState = syncStates[householdID]
-        let hasPendingDeletions = !(currentState?.pendingDeletions.isEmpty ?? true)
-            || !(currentState?.pendingSupplyDeletions.isEmpty ?? true)
-        onPushFinished?(householdID, failed || hasPendingDeletions || !(unconfirmed[householdID]?.isEmpty ?? true))
+        guard generations[householdID] == generation else { return }
+        latest[householdID]?.pushes -= 1
+        if latest[householdID]?.pushes == 0 { latest[householdID] = nil }
+        guard sendsAnything || reportedUnsent.contains(householdID) else { return }
+        let unsent = failed || syncStates[householdID].map(Self.hasPendingDeletions) ?? false
+        if unsent { reportedUnsent.insert(householdID) } else { reportedUnsent.remove(householdID) }
+        onPushFinished?(householdID, unsent)
     }
 
-    private func clearInFlightSupplyDeletions(_ batch: [String: UInt64], in householdID: UUID) {
-        for (supply, revision) in batch
-            where mirrors[householdID]?.supplyDeletionsInFlight[supply] == revision {
-            mirrors[householdID]?.supplyDeletionsInFlight[supply] = nil
-        }
+    /// Adds what a push saved to the baseline, except records queued for
+    /// deletion meanwhile.
+    private static func record(_ landed: CloudSyncBaseline, in state: inout CloudSyncState) {
+        var landed = landed
+        landed.forget(state.pendingDeletions, supplies: state.pendingSupplyDeletions)
+        var baseline = state.baseline ?? CloudSyncBaseline()
+        baseline.tasks.merge(landed.tasks) { _, sent in sent }
+        baseline.completionIDs.formUnion(landed.completionIDs)
+        baseline.profileFingerprint = landed.profileFingerprint ?? baseline.profileFingerprint
+        baseline.supplyStock.merge(landed.supplyStock) { _, sent in sent }
+        state.baseline = baseline
+        state.pendingEditTaskIDs.subtract(landed.tasks.keys.compactMap(UUID.init(uuidString:)))
+        state.pendingEditSupplyNames.subtract(landed.supplyStock.keys)
     }
 
-    private func finishSupplyDeletions(
-        _ batch: [String: UInt64],
-        recordDeletions: Set<UUID>,
-        in householdID: UUID
-    ) async {
-        let completedSupplyDeletions = Set(batch.compactMap { supply, revision in
-            (mirrors[householdID]?.supplyDeletionRevisions[supply] ?? 0) == revision ? supply : nil
-        })
-        // If a supply became shared again while its deletion was in flight,
-        // forget it from the mirror so a subsequent save can restore it.
-        let cancelledWhileInFlight = Set(batch.keys).subtracting(completedSupplyDeletions)
-        if !cancelledWhileInFlight.isEmpty {
-            mirrors[householdID]?.forgetSupplies(cancelledWhileInFlight)
+    private static func hasPendingDeletions(_ state: CloudSyncState) -> Bool {
+        !state.pendingDeletions.isEmpty || !state.pendingSupplyDeletions.isEmpty
+    }
+
+    /// Deletes these records in one request and forgets the ones that landed.
+    /// Returns whether all of them did.
+    private func delete(_ ids: Set<UUID>, supplies: Set<String>, from target: Household) async -> Bool {
+        guard !ids.isEmpty || !supplies.isEmpty else { return true }
+        let generation = generations[target.id]
+        let deleted = await ckSync.deleteRecords(ids, supplyNames: supplies, household: target)
+        guard generations[target.id] == generation else { return false }
+        await updateSyncState(for: target.id) {
+            $0.pendingDeletions.subtract(deleted.ids)
+            $0.seenRecordIDs.subtract(deleted.ids)
+            $0.pendingSupplyDeletions.subtract(deleted.supplyNames)
+            $0.baseline?.forget(deleted.ids, supplies: deleted.supplyNames)
         }
-        await updateSyncState(for: householdID) {
-            $0.pendingDeletions.subtract(recordDeletions)
-            $0.seenRecordIDs.subtract(recordDeletions)
-            $0.pendingSupplyDeletions.subtract(completedSupplyDeletions)
-            for id in recordDeletions { $0.baseline?.tasks[id.uuidString] = nil }
-            $0.baseline?.completionIDs.subtract(recordDeletions)
-            for supply in completedSupplyDeletions { $0.baseline?.supplyStock[supply] = nil }
-        }
+        return deleted.ids == ids && deleted.supplyNames == supplies
     }
 
     /// Whether this household already has a persisted zone baseline.
@@ -746,40 +351,38 @@ final class HouseholdSyncCoordinator {
         guard let baseline = state.baseline else {
             return UnsentChanges(taskIDs: explicitTasks, supplyNames: explicitSupplies)
         }
-        let diffTasks = Set(sharedTasks.compactMap { task -> UUID? in
-            guard let fingerprint = CloudMirror.fingerprint(of: task) else { return task.id }
-            return baseline.tasks[task.id.uuidString] == fingerprint ? nil : task.id
-        })
-        let diffSupplies = Set(shareableStock.compactMap { supply, level in
-            baseline.supplyStock[supply] == level ? nil : supply
-        })
         return UnsentChanges(
-            taskIDs: diffTasks.union(explicitTasks),
-            supplyNames: diffSupplies.union(explicitSupplies)
+            taskIDs: explicitTasks.union(baseline.unsent(sharedTasks).map(\.id)),
+            supplyNames: explicitSupplies.union(baseline.unsent(shareableStock).keys)
         )
     }
 
     /// Whether anything still needs to reach the household's CloudKit zone.
-    func hasUnsentSyncWork(for householdID: UUID, unsent: UnsentChanges) async -> Bool {
+    /// Completions and the profile count only once a push has failed to send
+    /// everything: until then the queued one is about to.
+    func hasUnsentSyncWork(
+        for householdID: UUID,
+        unsent: UnsentChanges,
+        completions: [TaskCompletion],
+        profile: UserProfile
+    ) async -> Bool {
         if !unsent.taskIDs.isEmpty || !unsent.supplyNames.isEmpty { return true }
         let state = await syncState(for: householdID)
-        if let pending = unconfirmed[householdID], !pending.isEmpty {
-            return true
-        }
-        return state.pendingFullPush
-            || !state.pendingDeletions.isEmpty
-            || !state.pendingSupplyDeletions.isEmpty
+        if state.pendingFullPush || Self.hasPendingDeletions(state) { return true }
+        guard reportedUnsent.contains(householdID), let baseline = state.baseline else { return false }
+        return baseline.isUnsent(profile)
+            || !baseline.unsent(completions, in: householdID, by: profile.id).isEmpty
     }
 
     /// A pull read the zone: drop what someone else deleted and record the
-    /// fetched zone values (without overwriting local edits kept by
-    /// `CloudMerge`, or clobbering newer in-flight mirror entries). Recording
-    /// the fetched value ensures that reverting a failed local edit back to an
-    /// older pre-pull value still uploads against the newer zone state.
+    /// fetched zone values, even where `CloudMerge` kept a local edit, so the
+    /// edit still uploads, as does reverting it to an older value.
     /// When `authoritativeStock` is true (a complete fetch), supply entries
     /// absent from both the zone snapshot and `sharedSupplies` are removed
-    /// from the baseline and mirror so later re-sharing re-uploads them
-    /// without recreating deleted stock records during the pull itself.
+    /// from the baseline so later re-sharing re-uploads them without
+    /// recreating deleted stock records during the pull itself.
+    /// Callers hold the workspace lock from waiting for queued pushes until
+    /// this returns, so no older snapshot is compared with the new baseline.
     func recordPull(
         into householdID: UUID,
         remotelyDeleted: Set<UUID>,
@@ -790,57 +393,17 @@ final class HouseholdSyncCoordinator {
         authoritativeStock: Bool = false,
         sharedSupplies: Set<String> = []
     ) async {
-        let state = await syncState(for: householdID)
-        let previousBaselineTasks = state.baseline?.tasks ?? [:]
-        let previousBaselineStock = state.baseline?.supplyStock ?? [:]
-        var baseline = state.baseline ?? CloudSyncBaseline()
-        for id in remotelyDeleted {
-            baseline.tasks[id.uuidString] = nil
-        }
-        baseline.completionIDs.subtract(remotelyDeleted)
-        for task in tasks {
-            baseline.tasks[task.id.uuidString] = CloudMirror.fingerprint(of: task)
-        }
-        baseline.completionIDs.formUnion(completionIDs)
-        var removedSupplies: Set<String> = []
-        if authoritativeStock {
-            removedSupplies = Set(baseline.supplyStock.keys)
-                .subtracting(supplyStock.keys)
-                .subtracting(unsent.supplyNames)
-                .subtracting(sharedSupplies)
-            for supply in removedSupplies {
-                baseline.supplyStock[supply] = nil
-            }
-        }
-        for (supply, level) in supplyStock {
-            baseline.supplyStock[supply] = level
-        }
-
-        var mirror = mirrors[householdID] ?? CloudMirror(baseline: baseline)
-        mirror.forget(remotelyDeleted)
-        let tasksForMirror = tasks.filter { task in
-            !unsent.taskIDs.contains(task.id)
-                || mirror.tasks[task.id] == previousBaselineTasks[task.id.uuidString]
-        }
-        mirror.seed(tasks: tasksForMirror, completionIDs: completionIDs)
-        let removableFromMirror = removedSupplies.filter { supply in
-            mirror.supplyStock[supply] == previousBaselineStock[supply]
-        }
-        if !removableFromMirror.isEmpty {
-            mirror.forgetSupplies(removableFromMirror)
-        }
-        let stockForMirror = supplyStock.filter { supply, _ in
-            !unsent.supplyNames.contains(supply)
-                || mirror.supplyStock[supply] == previousBaselineStock[supply]
-        }
-        mirror.seedSupplies(stockForMirror)
-        mirrors[householdID] = mirror
-
-        unconfirmed[householdID]?.taskIDs.subtract(remotelyDeleted)
-        unconfirmed[householdID]?.completionIDs.subtract(remotelyDeleted.union(completionIDs))
-        if unconfirmed[householdID]?.isEmpty == true { unconfirmed[householdID] = nil }
-
         await updateSyncState(for: householdID) {
+            var baseline = $0.baseline ?? CloudSyncBaseline()
+            baseline.forget(remotelyDeleted)
+            baseline.record(tasks)
+            baseline.completionIDs.formUnion(completionIDs)
+            if authoritativeStock {
+                baseline.supplyStock = baseline.supplyStock.filter { supply, _ in
+                    unsent.supplyNames.contains(supply) || sharedSupplies.contains(supply)
+                }
+            }
+            baseline.supplyStock.merge(supplyStock) { _, fetched in fetched }
             $0.baseline = baseline
             $0.pendingEditTaskIDs.removeAll()
             $0.pendingEditSupplyNames.removeAll()
@@ -856,14 +419,13 @@ final class HouseholdSyncCoordinator {
         profile: UserProfile,
         supplyStock: [String: SupplyStock]
     ) async {
-        baselineGenerations[householdID, default: 0] &+= 1
-        var mirror = CloudMirror()
-        mirror.seed(tasks: tasks, completionIDs: completionIDs)
-        mirror.profileFingerprint = CloudMirror.fingerprint(of: profile)
-        mirror.seedSupplies(supplyStock)
-        mirrors[householdID] = mirror
-        unconfirmed[householdID] = nil
-        let baseline = mirror.asBaseline
+        dropPushes(of: householdID)
+        var baseline = CloudSyncBaseline(
+            completionIDs: Set(completionIDs),
+            supplyStock: supplyStock,
+            profileFingerprint: CloudMirror.fingerprint(of: profile)
+        )
+        baseline.record(tasks)
         await updateSyncState(for: householdID) {
             $0.baseline = baseline
             $0.pendingFullPush = false
@@ -872,48 +434,41 @@ final class HouseholdSyncCoordinator {
         }
     }
 
-    /// Clears the in-memory mirror and stored baseline. Sets `pendingFullPush`
-    /// so a full upload immediately afterwards (such as restoring a backup)
-    /// is not held back by the missing-baseline guard. Callers that stop
-    /// sharing reset the entire `CloudSyncState` afterwards.
+    /// Clears the stored baseline. Sets `pendingFullPush` so a full upload
+    /// immediately afterwards (such as restoring a backup) is not held back by
+    /// the missing-baseline guard. Callers that stop sharing reset the entire
+    /// `CloudSyncState` afterwards.
     func forgetMirror(of householdID: UUID) async {
-        baselineGenerations[householdID, default: 0] &+= 1
-        mirrors[householdID] = nil
-        unconfirmed[householdID] = nil
-        var state = await syncState(for: householdID, seedMirror: false)
-        let before = state
-        state.baseline = nil
-        state.pendingFullPush = true
-        state.pendingEditTaskIDs.removeAll()
-        state.pendingEditSupplyNames.removeAll()
-        syncStates[householdID] = state
-        if state != before { await store.saveCloudSyncState(state, for: householdID) }
+        dropPushes(of: householdID)
+        await updateSyncState(for: householdID) {
+            $0.baseline = nil
+            $0.pendingFullPush = true
+            $0.pendingEditTaskIDs.removeAll()
+            $0.pendingEditSupplyNames.removeAll()
+        }
     }
 
-    /// Drops all cached mirrors, unconfirmed failures, and per-household sync states.
+    /// Queued pushes of this household send nothing, and one already running
+    /// records nothing.
+    private func dropPushes(of householdID: UUID) {
+        generations[householdID, default: 0] &+= 1
+        latest[householdID] = nil
+        reportedUnsent.remove(householdID)
+    }
+
+    /// Drops every household's queued pushes and cached sync state.
     func resetAll() {
-        let knownIDs = Set(mirrors.keys)
-            .union(syncStates.keys)
-            .union(unconfirmed.keys)
-            .union(baselineGenerations.keys)
-        for id in knownIDs {
-            baselineGenerations[id, default: 0] &+= 1
-        }
-        mirrors.removeAll()
+        for id in latest.keys { dropPushes(of: id) }
+        reportedUnsent.removeAll()
         syncStates.removeAll()
-        unconfirmed.removeAll()
-        enqueueRevisions.removeAll()
     }
 
     /// The household was removed from this device: drop everything held for
     /// it. Unlike `forgetMirror`, saves nothing, because its directory is
-    /// gone; a push still in flight or queued stops and records nothing.
+    /// gone.
     func forget(householdID: UUID) {
-        baselineGenerations[householdID, default: 0] &+= 1
-        mirrors[householdID] = nil
+        dropPushes(of: householdID)
         syncStates[householdID] = nil
-        unconfirmed[householdID] = nil
-        enqueueRevisions[householdID] = nil
     }
 
     /// Lets queued pushes land before a pull or cloud cleanup reads the zone.
@@ -922,17 +477,10 @@ final class HouseholdSyncCoordinator {
     }
 
     func syncState(for householdID: UUID) async -> CloudSyncState {
-        await syncState(for: householdID, seedMirror: true)
-    }
-
-    private func syncState(for householdID: UUID, seedMirror: Bool) async -> CloudSyncState {
         if let state = syncStates[householdID] { return state }
         let loaded = await store.loadCloudSyncState(for: householdID)
         if let state = syncStates[householdID] { return state }
         syncStates[householdID] = loaded
-        if seedMirror, mirrors[householdID] == nil, let baseline = loaded.baseline {
-            mirrors[householdID] = CloudMirror(baseline: baseline)
-        }
         return loaded
     }
 
@@ -945,19 +493,17 @@ final class HouseholdSyncCoordinator {
     }
 
     /// Remember to delete these records from the household's zone; the next
-    /// push sends them, and retries until they land. The mirror and baseline
-    /// forget them, so a task made shared again later is sent in full.
+    /// save's push sends them, and later ones retry until they land. The
+    /// baseline forgets them, so a task made shared again later is sent in
+    /// full, and so does the latest snapshot, so a push still queued for an
+    /// older save can't bring them back.
     func queueDeletion(of ids: Set<UUID>, in householdID: UUID) async {
-        _ = await syncState(for: householdID)
-        mirrors[householdID]?.forget(ids)
-        unconfirmed[householdID]?.taskIDs.subtract(ids)
-        unconfirmed[householdID]?.completionIDs.subtract(ids)
-        if unconfirmed[householdID]?.isEmpty == true { unconfirmed[householdID] = nil }
+        latest[householdID]?.snapshot.tasks.removeAll { ids.contains($0.id) }
+        latest[householdID]?.snapshot.completions.removeAll { ids.contains($0.id) }
         await updateSyncState(for: householdID) {
             $0.pendingDeletions.formUnion(ids)
             $0.pendingEditTaskIDs.subtract(ids)
-            for id in ids { $0.baseline?.tasks[id.uuidString] = nil }
-            $0.baseline?.completionIDs.subtract(ids)
+            $0.baseline?.forget(ids)
         }
     }
 
@@ -968,25 +514,14 @@ final class HouseholdSyncCoordinator {
     }
 
     /// Remember to delete these supply stock records from the household's
-    /// zone; the next push sends them, and retries until they land. The
-    /// mirror and baseline forget them, so a supply referenced by a shared
-    /// task again later is sent in full.
+    /// zone, as `queueDeletion` does for tasks and completions.
     func queueSupplyDeletion(of supplies: Set<String>, in householdID: UUID) async {
         guard !supplies.isEmpty else { return }
-        _ = await syncState(for: householdID)
-        var mirror = mirrors[householdID] ?? CloudMirror()
-        mirror.forgetSupplies(supplies)
-        for supply in supplies {
-            nextSupplyDeletionRevision &+= 1
-            mirror.supplyDeletionRevisions[supply] = nextSupplyDeletionRevision
-        }
-        mirrors[householdID] = mirror
-        unconfirmed[householdID]?.supplyNames.subtract(supplies)
-        if unconfirmed[householdID]?.isEmpty == true { unconfirmed[householdID] = nil }
+        for supply in supplies { latest[householdID]?.snapshot.supplyStock[supply] = nil }
         await updateSyncState(for: householdID) {
             $0.pendingSupplyDeletions.formUnion(supplies)
             $0.pendingEditSupplyNames.subtract(supplies)
-            for supply in supplies { $0.baseline?.supplyStock[supply] = nil }
+            $0.baseline?.forget([], supplies: supplies)
         }
     }
 
@@ -994,13 +529,6 @@ final class HouseholdSyncCoordinator {
     /// sent: keep them.
     func cancelSupplyDeletion(of supplies: Set<String>, in householdID: UUID) async {
         guard !supplies.isEmpty else { return }
-        if var mirror = mirrors[householdID] {
-            for supply in supplies {
-                nextSupplyDeletionRevision &+= 1
-                mirror.supplyDeletionRevisions[supply] = nextSupplyDeletionRevision
-            }
-            mirrors[householdID] = mirror
-        }
         await updateSyncState(for: householdID) { $0.pendingSupplyDeletions.subtract(supplies) }
     }
 }
