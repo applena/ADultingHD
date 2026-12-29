@@ -285,20 +285,12 @@ final class CloudKitPushTests: XCTestCase {
         XCTAssertTrue(sync.syncError?.contains(bad.id.uuidString) ?? false)
     }
 
-    func testARejectedRecordDoesNotHoldBackLaterBatches() async {
-        let completions = (0..<201).map { _ in TestFixtures.completion() }
-        owned.rejectedRecordNames = [completions[0].id.uuidString]
-        let landed = await sync.pushCompletions(completions, household: sharedHousehold())
-        XCTAssertEqual(landed, Set(completions.dropFirst().map(\.id)))
-        XCTAssertTrue(sync.syncError?.contains(completions[0].id.uuidString) ?? false)
-    }
-
-    func testABatchWhereNothingLandsStopsThePush() async {
+    func testRejectedRecordsDoNotHoldBackLaterBatches() async {
         let completions = (0..<201).map { _ in TestFixtures.completion() }
         owned.rejectedRecordNames = Set(completions.prefix(200).map(\.id.uuidString))
         let landed = await sync.pushCompletions(completions, household: sharedHousehold())
-        XCTAssertEqual(landed, [])
-        XCTAssertFalse(owned.requests.contains { $0.saved.contains(completions[200].id.uuidString) })
+        XCTAssertEqual(landed, [completions[200].id])
+        XCTAssertTrue(sync.syncError?.contains(completions[0].id.uuidString) ?? false)
     }
 
     func testJoinedHouseholdsWriteToTheSharedDatabase() async {

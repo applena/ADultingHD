@@ -280,6 +280,8 @@ final class HouseholdSyncCoordinator {
         baseline.profileFingerprint = landed.profileFingerprint ?? baseline.profileFingerprint
         baseline.supplyStock.merge(landed.supplyStock) { _, sent in sent }
         state.baseline = baseline
+        state.pendingEditTaskIDs.subtract(landed.tasks.keys.compactMap(UUID.init(uuidString:)))
+        state.pendingEditSupplyNames.subtract(landed.supplyStock.keys)
     }
 
     private static func hasPendingDeletions(_ state: CloudSyncState) -> Bool {
@@ -454,6 +456,7 @@ final class HouseholdSyncCoordinator {
     /// Drops every household's queued pushes and cached sync state.
     func resetAll() {
         for id in latest.keys { dropPushes(of: id) }
+        reportedUnsent.removeAll()
         syncStates.removeAll()
     }
 

@@ -548,9 +548,8 @@ final class CloudKitSync {
 
     /// Saves and deletes in batches of 200, keeping existing server fields a
     /// record omits. Returns the records that landed, and records any failure
-    /// in `syncError`. A rejected record doesn't hold back later batches, but
-    /// a failed request, or a batch where nothing landed, does: more requests
-    /// would likely fail too.
+    /// in `syncError`. Rejected records don't hold back later batches; a
+    /// failed request does.
     private func saveRecords(
         _ records: [CKRecord], deleting recordIDs: [CKRecord.ID] = [], in db: any CloudKitRecordDatabase
     ) async -> Set<CKRecord.ID> {
@@ -574,10 +573,8 @@ final class CloudKitSync {
                 syncError = details
                 return landed
             }
-            let landedInBatch = Set(saves.map(\.recordID) + deletes).subtracting(rejected.keys)
-            landed.formUnion(landedInBatch)
+            landed.formUnion(Set(saves.map(\.recordID) + deletes).subtracting(rejected.keys))
             failures += rejected.values
-            if landedInBatch.isEmpty { break }
             saveOffset += savesInBatch
             deleteOffset += deletesInBatch
         }
