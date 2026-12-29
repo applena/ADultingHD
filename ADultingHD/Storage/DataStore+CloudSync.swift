@@ -599,20 +599,22 @@ extension DataStore {
             .union(completions.filter { $0.isPersonal && $0.householdId == sharedTarget.id }.map(\.id))
         let personalOnlySupplies = Self.personalOnlySupplyNames(in: tasks, supplyStock: supplyStock)
         // Once a pull has recorded what the zone holds, send only what it
-        // lacks, so a change a housemate makes meanwhile isn't replaced.
+        // lacks, so a change made elsewhere meanwhile isn't replaced.
         var confirmedTaskIDs: Set<UUID> = []
+        var completionsToSend = shareableCompletions
         var stockToSend = shareableStock
-        if await cloudSync.hasBaseline(for: sharedTarget.id) {
+        if let baseline = await cloudSync.syncState(for: sharedTarget.id).baseline {
             let unsent = await cloudSync.unsentChanges(
                 for: sharedTarget.id, tasks: sharedTasks, supplyStock: shareableStock
             )
             confirmedTaskIDs = Set(sharedTasks.map(\.id)).subtracting(unsent.taskIDs)
+            completionsToSend.removeAll { baseline.completionIDs.contains($0.id) }
             stockToSend = shareableStock.filter { unsent.supplyNames.contains($0.key) }
         }
         try await ckSync.uploadInitialShareSnapshot(
             tasks: sharedTasks,
             profile: profile,
-            completions: shareableCompletions,
+            completions: completionsToSend,
             supplyStock: stockToSend,
             deleting: personalRecordIDs,
             deletingSupplies: personalOnlySupplies,

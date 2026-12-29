@@ -743,7 +743,9 @@ final class CloudKitPushTests: XCTestCase {
         owned.persistSavesToStored = true
         let data = try await sharedStore()
         await data.addCustomTask(task("Laundry"))
+        await data.completeTask(try XCTUnwrap(data.tasks.first { $0.name == "Dishes" }))
         await data.pullFromCloudKit()
+        XCTAssertEqual(owned.stored[RecordType.completion]?.count, 1)
         let household = data.activeHousehold
         var dishes = try XCTUnwrap(data.tasks.first { $0.name == "Dishes" })
         // A housemate renames one chore and deletes the other.
@@ -759,18 +761,22 @@ final class CloudKitPushTests: XCTestCase {
         try await data.reconcileZoneBeforeSharing(household)
         XCTAssertEqual(Set(data.tasks.map(\.name)), ["Wash dishes", "Vacuum"])
         owned.rejectedRecordNames = []
-        // The housemate renames it again before the snapshot goes up.
+        // Before the snapshot goes up, the housemate renames it again and this
+        // user undoes the completion on another device.
         dishes.name = "Wash and dry dishes"
         owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zoneID(household))]
+        owned.stored[RecordType.completion] = []
         try await data.uploadInitialShareSnapshotWhileSerialized(for: household)
 
         let zoneTasks = owned.stored[RecordType.task]?.compactMap { $0["name"] as? String }
         XCTAssertEqual(Set(zoneTasks ?? []), ["Wash and dry dishes", "Vacuum"])
+        XCTAssertEqual(owned.stored[RecordType.completion], [])
         XCTAssertTrue(owned.deletedZoneNames.isEmpty)
     }
 
     func testInvitingAgainStopsWhenHousematesChangesCannotBeRead() async throws {
         let data = try await sharedStore()
+        await data.completeTask(try XCTUnwrap(data.tasks.first))
         let household = data.activeHousehold
         owned.zoneNames = [household.zoneName]
         owned.zoneError = CKError(.networkFailure)
@@ -785,7 +791,8 @@ final class CloudKitPushTests: XCTestCase {
         try await data.reconcileZoneBeforeSharing(household)
         owned.reset()
         try await data.uploadInitialShareSnapshotWhileSerialized(for: household)
-        XCTAssertEqual(owned.savedRecords.compactMap { $0["name"] as? String }.filter { $0 == "Dishes" }, ["Dishes"])
+        XCTAssertEqual(owned.savedRecords.filter { $0.recordType == RecordType.task }.map { $0["name"] as? String }, ["Dishes"])
+        XCTAssertEqual(owned.savedRecords.filter { $0.recordType == RecordType.completion }.count, 1)
         XCTAssertEqual(data.tasks.map(\.name), ["Dishes"])
     }
 
