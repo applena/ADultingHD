@@ -152,11 +152,12 @@ completions in the global history and in the copies set aside beside it
 (`completions.json.pre-split`, `.bootstrap-*`), and, for the household that
 migration created, the flat files it came from. `households.json` records the
 id in `removedHouseholdIDs`, and a reset records every household. Each of the
-user's devices deletes the folders, flat files and cached zones of those ids
-on its next load, which also covers iCloud files left behind while iCloud Drive was
-stalled. A household that is only missing from the index keeps its files,
-since a replaced index is recovered from them
-([#99](https://github.com/applena/ADultingHD/issues/99)).
+user's devices erases those ids' files on its next load, which also covers
+iCloud files left behind while iCloud Drive was stalled. A household that is
+only missing from the index keeps its files, since a replaced index is
+recovered from them ([#99](https://github.com/applena/ADultingHD/issues/99)).
+The same load drops the cached zone of every unlisted household; CloudKit
+refills that cache if the household comes back.
 
 A reset is cancelled before anything is deleted while iCloud Drive is stalled,
 because its synced files could not be erased. Unreadable files preserved as

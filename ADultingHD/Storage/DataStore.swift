@@ -186,6 +186,9 @@ final class DataStore {
     /// ones. The app wires it to the store; tests default to Pro.
     @ObservationIgnored
     var unlocksAllAchievements: @MainActor () -> Bool = { true }
+    /// Removed households this launch has finished erasing.
+    @ObservationIgnored
+    var erasedHouseholdIDs: Set<UUID> = []
     @ObservationIgnored
     private var syncObserverTokens: [NSObjectProtocol] = []
     /// Runs one `load()` or `pullFromCloudKit()` at a time and collapses

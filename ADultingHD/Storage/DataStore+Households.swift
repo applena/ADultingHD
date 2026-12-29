@@ -14,6 +14,7 @@ extension DataStore {
         _ transition: HouseholdWorkspaceStore.Transition
     ) async {
         let removed = transition.removedID.flatMap { id in householdIndex.households.first { $0.id == id } }
+        let removesFlatFiles = removed.map { flatFilesBelong(toOneOf: [$0.id]) } ?? false
         // Before the index changes: once a household is unlisted, any copy of
         // its history left in the global file would load again after a crash.
         if let removed { await eraseHistory(of: removed.id) }
@@ -36,7 +37,7 @@ extension DataStore {
             notificationManager?.reconcileTaskReminders()
         }
         if let removed {
-            await deleteFlatFilesOfARemovedHousehold(in: snapshot.householdIndex)
+            if removesFlatFiles { await store.deleteMigratedFlatFiles() }
             ckSync.forgetZoneCache(for: removed)
             cloudSync.forget(householdID: removed.id)
             lostAccessHouseholdIDs.remove(removed.id)
@@ -61,10 +62,15 @@ extension DataStore {
 
     /// A household removed on another of the user's devices, or here while
     /// iCloud was stalled, still has files and a cached zone on this device.
+    /// Runs once per launch for each household, or again until iCloud answers.
     func eraseHouseholdsRemovedElsewhere(in index: HouseholdIndex) async {
-        let removed = index.removedHouseholdIDs.subtracting(index.households.map(\.id))
-        guard !removed.isEmpty, await store.deleteLeftoverHouseholds(removed) else { return }
-        await deleteFlatFilesOfARemovedHousehold(in: index)
+        let removed = index.removedHouseholdIDs
+            .subtracting(index.households.map(\.id)).subtracting(erasedHouseholdIDs)
+        guard !removed.isEmpty else { return }
+        if flatFilesBelong(toOneOf: removed) { await store.deleteMigratedFlatFiles() }
+        if await store.eraseRemovedHouseholds(removed) { erasedHouseholdIDs.formUnion(removed) }
+        // A joined household's zone can't be told from its id. Dropping the
+        // cache of one that is merely missing costs only a full fetch.
         ckSync.forgetZoneCaches(except: index.households)
         for id in removed {
             cloudSync.forget(householdID: id)
@@ -73,13 +79,11 @@ extension DataStore {
     }
 
     /// The flat files from before households belong to the one migration
-    /// created. Once it is no longer listed, nothing needs them.
-    private func deleteFlatFilesOfARemovedHousehold(in index: HouseholdIndex) async {
-        let migratedID = defaults.string(forKey: PrefKey.defaultHouseholdId)
-        guard !index.households.contains(where: {
-            $0.zoneName == ZoneName.household || $0.id.uuidString == migratedID
-        }) else { return }
-        await store.deleteMigratedFlatFiles()
+    /// created, known by this device's saved id or its reused zone.
+    private func flatFilesBelong(toOneOf removed: Set<UUID>) -> Bool {
+        if let migrated = defaults.string(forKey: PrefKey.defaultHouseholdId).flatMap(UUID.init(uuidString:)),
+           removed.contains(migrated) { return true }
+        return householdIndex.households.contains { removed.contains($0.id) && $0.zoneName == ZoneName.household }
     }
 
     /// Creates a new household and makes it active. UI gates this on Pro for

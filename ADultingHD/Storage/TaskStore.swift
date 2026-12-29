@@ -935,8 +935,8 @@ actor TaskStore {
     func deleteHouseholdDirectory(_ householdId: UUID) {
         writtenCompletions[householdId] = nil
         try? fileManager.removeItem(at: Self.householdDir(householdId, in: documentsURL))
-        if let iCloudURL {
-            try? fileManager.removeItem(at: Self.householdDir(householdId, in: iCloudURL))
+        if let cloud = iCloudURL.map({ Self.householdDir(householdId, in: $0) }), answering(cloud) {
+            try? fileManager.removeItem(at: cloud)
         }
         eraseFromKeptCompletions(householdId)
         logger.info("Deleted household directory \(householdId.uuidString, privacy: .public)")
@@ -962,16 +962,12 @@ actor TaskStore {
     }
 
     /// Deletes what is left of households removed on another device, or here
-    /// while iCloud was stalled. Returns whether there was anything.
-    func deleteLeftoverHouseholds(_ removedIDs: Set<UUID>) -> Bool {
-        let cloudRoot = iCloudURL
-        let leftovers = removedIDs.filter { id in
-            if fileManager.fileExists(atPath: Self.householdDir(id, in: documentsURL).path) { return true }
-            guard let cloud = cloudRoot.map({ Self.householdDir(id, in: $0) }), answering(cloud) else { return false }
-            return fileManager.fileExists(atPath: cloud.path)
-        }
-        for id in leftovers { deleteHouseholdDirectory(id) }
-        return !leftovers.isEmpty
+    /// while iCloud was stalled. Returns false while iCloud's copies can't be
+    /// reached, so the caller tries again.
+    func eraseRemovedHouseholds(_ removedIDs: Set<UUID>) -> Bool {
+        for id in removedIDs { deleteHouseholdDirectory(id) }
+        guard let cloudRoot = iCloudURL else { return configuredICloudURL == nil }
+        return removedIDs.allSatisfy { answering(Self.householdDir($0, in: cloudRoot)) }
     }
 
     /// Deletes the flat files migration copied into the household it created.
