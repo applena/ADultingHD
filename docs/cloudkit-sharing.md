@@ -260,6 +260,12 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   `cloudSyncProblem = .unsentChanges` until they land. A pull saves only tasks,
   completions, supply stock, and the household index; it never rewrites
   `profile.json` and never re-uploads pulled records.
+- **One merge.** Every read of a zone into local tasks and supplies goes through
+  `CloudMerge.apply`, with its input built by `DataStore.cloudMergeInput`: pulls,
+  accepting an invitation again, and bringing chores into a joined home. Each
+  waits for queued pushes first, and keeps unsent edits and unconfirmed
+  deletions. Inviting someone else to an already shared home pulls first, then
+  uploads only the chores, completions and supplies the zone lacks.
 - **Deletions.** Deleting a task or undoing a completion adds its id to the
   household's `CloudSyncState.pendingDeletions`; the next push deletes the
   record. Each pull records the zone's task and completion ids in

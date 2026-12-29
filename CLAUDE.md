@@ -42,6 +42,7 @@ xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
 
 - A new field on a saved type (`HouseholdTask`, `UserProfile`, `TaskCompletion`, `AvatarState`, `Household`) must be optional or have a default in its `init(from:)`. Only identity fields may be required.
 - Never rename a stored raw value (`TaskFrequency`, `SupplyStock`, …). Change `displayName` instead; `PersistedModelFixtureTests` pins the raw values.
+- `CloudMirror.fingerprint(of:)` hashes are saved in `cloud_state.json`. A field added to `HouseholdTask.toCKRecord` also belongs in `CloudMirror.TaskSyncFields`, and that change must drop stored baselines, or every chore looks edited and overwrites housemates' copies. `CloudKitRecordTests` pins both.
 - When the on-disk shape changes, add a new `ADultingHDTests/Fixtures/vN/` folder with files named `<name>_vN.json` (the test bundle flattens folders). Never edit an existing fixture.
 
 ## iCloud and CloudKit Sync

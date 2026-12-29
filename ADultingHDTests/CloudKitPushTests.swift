@@ -51,6 +51,8 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     }
     /// Record names whose save fails (the batch then fails atomically).
     var rejectedRecordNames: Set<String> = []
+    /// Makes every record deletion fail.
+    var failingDeletions = false
     /// When true, successful saves update `stored` so subsequent pulls see them.
     var persistSavesToStored = false
 
@@ -77,7 +79,9 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
         deleteResults: [CKRecord.ID: Result<Void, any Error>]
     ) {
         if !recordIDsToDelete.isEmpty { await whileDeleting?() }
-        let rejected = recordsToSave.contains { rejectedRecordNames.contains($0.recordID.recordName) }
+        let deletionFails = failingDeletions && !recordIDsToDelete.isEmpty
+        // Custom-zone writes are atomic, so one failure rejects the batch.
+        let rejected = deletionFails || recordsToSave.contains { rejectedRecordNames.contains($0.recordID.recordName) }
         lock.withLock {
             _requests.append(Request(
                 saved: recordsToSave.map(\.recordID.recordName).sorted(),
@@ -94,7 +98,7 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
                     }
                 }
             }
-            if persistSavesToStored, !recordIDsToDelete.isEmpty, !(atomically && rejected) {
+            if persistSavesToStored, !deletionFails, !recordIDsToDelete.isEmpty, !(atomically && rejected) {
                 let deletedIDs = Set(recordIDsToDelete)
                 for key in stored.keys {
                     stored[key]?.removeAll { deletedIDs.contains($0.recordID) }
@@ -111,7 +115,8 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
                 saves[record.recordID] = .failure(CKError(.batchRequestFailed))
             }
         }
-        let deletes = Dictionary(uniqueKeysWithValues: recordIDsToDelete.map { ($0, Result<Void, any Error>.success(())) })
+        let deletion: Result<Void, any Error> = deletionFails ? .failure(CKError(.networkFailure)) : .success(())
+        let deletes = Dictionary(uniqueKeysWithValues: recordIDsToDelete.map { ($0, deletion) })
         return (saves, deletes)
     }
 
@@ -734,6 +739,63 @@ final class CloudKitPushTests: XCTestCase {
         XCTAssertEqual(savedSupplies.map(\.stock), [.low])
     }
 
+    func testInvitingAgainKeepsAHousematesUnpulledChanges() async throws {
+        owned.persistSavesToStored = true
+        let data = try await sharedStore()
+        await data.addCustomTask(task("Laundry"))
+        await data.completeTask(try XCTUnwrap(data.tasks.first { $0.name == "Dishes" }))
+        await data.pullFromCloudKit()
+        XCTAssertEqual(owned.stored[RecordType.completion]?.count, 1)
+        let household = data.activeHousehold
+        var dishes = try XCTUnwrap(data.tasks.first { $0.name == "Dishes" })
+        // A housemate renames one chore and deletes the other.
+        dishes.name = "Wash dishes"
+        owned.zoneNames = [household.zoneName]
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zoneID(household))]
+
+        // A chore added here hasn't reached the zone.
+        let vacuum = task("Vacuum")
+        owned.rejectedRecordNames = [vacuum.id.uuidString]
+        await data.addCustomTask(vacuum)
+
+        try await data.reconcileZoneBeforeSharing(household)
+        XCTAssertEqual(Set(data.tasks.map(\.name)), ["Wash dishes", "Vacuum"])
+        owned.rejectedRecordNames = []
+        // Before the snapshot goes up, the housemate renames it again and this
+        // user undoes the completion on another device.
+        dishes.name = "Wash and dry dishes"
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zoneID(household))]
+        owned.stored[RecordType.completion] = []
+        try await data.uploadInitialShareSnapshotWhileSerialized(for: household)
+
+        let zoneTasks = owned.stored[RecordType.task]?.compactMap { $0["name"] as? String }
+        XCTAssertEqual(Set(zoneTasks ?? []), ["Wash and dry dishes", "Vacuum"])
+        XCTAssertEqual(owned.stored[RecordType.completion], [])
+        XCTAssertTrue(owned.deletedZoneNames.isEmpty)
+    }
+
+    func testInvitingAgainStopsWhenHousematesChangesCannotBeRead() async throws {
+        let data = try await sharedStore()
+        await data.completeTask(try XCTUnwrap(data.tasks.first))
+        let household = data.activeHousehold
+        owned.zoneNames = [household.zoneName]
+        owned.zoneError = CKError(.networkFailure)
+        do {
+            try await data.reconcileZoneBeforeSharing(household)
+            XCTFail("The snapshot must not replace records this device could not read")
+        } catch CloudKitSyncError.shareCreationFailed { }
+
+        // Another device removed the zone: the new one gets everything again.
+        owned.zoneNames = []
+        owned.zoneError = nil
+        try await data.reconcileZoneBeforeSharing(household)
+        owned.reset()
+        try await data.uploadInitialShareSnapshotWhileSerialized(for: household)
+        XCTAssertEqual(owned.savedRecords.filter { $0.recordType == RecordType.task }.map { $0["name"] as? String }, ["Dishes"])
+        XCTAssertEqual(owned.savedRecords.filter { $0.recordType == RecordType.completion }.count, 1)
+        XCTAssertEqual(data.tasks.map(\.name), ["Dishes"])
+    }
+
     func testInitialShareSnapshotExcludesPersonalOnlySuppliesAndDeletesStaleOnes() async throws {
         let data = try await sharedStore()
         let sharedTask = task("Wipe counters", supplies: ["Paper towels", "All-purpose spray"])
@@ -747,6 +809,8 @@ final class CloudKitPushTests: XCTestCase {
         owned.reset()
 
         let household = data.activeHousehold
+        // Sharing a home for the first time, or again, starts with no baseline.
+        await data.cloudSync.updateSyncState(for: household.id) { $0 = CloudSyncState() }
         let zone = zoneID(household)
         // Simulate a stale cloud-only supply record uploaded by an older client
         // that is absent from both local tasks and local supplyStock.

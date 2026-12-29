@@ -8,6 +8,10 @@ struct CloudMirror {
     /// Only the fields `HouseholdTask.toCKRecord` writes. Local-only fields
     /// (`createdAt`, `scheduledOverrideDate`, `templateID`, `createdBy`) are
     /// omitted so editing them never makes a task look unsent.
+    /// The hash is saved in `cloud_state.json`, so changing what is encoded
+    /// makes every task look unsent after an update, and this device's copies
+    /// would replace housemates' edits: drop stored baselines in the same
+    /// change. `CloudKitRecordTests` pins the fields and the hash.
     private struct TaskSyncFields: Encodable {
         let id: UUID
         let name: String
