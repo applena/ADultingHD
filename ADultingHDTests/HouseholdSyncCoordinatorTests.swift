@@ -762,7 +762,9 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         let finalState = await coordinator.syncState(for: household.id)
         XCTAssertFalse(finalState.pendingFullPush)
         let unsent = await coordinator.unsentChanges(for: household.id, tasks: [], supplyStock: [:])
-        let hasWork = await coordinator.hasUnsentSyncWork(for: household.id, unsent: unsent)
+        let hasWork = await coordinator.hasUnsentSyncWork(
+            for: household.id, unsent: unsent, completions: [], profile: profile
+        )
         XCTAssertFalse(hasWork)
     }
 

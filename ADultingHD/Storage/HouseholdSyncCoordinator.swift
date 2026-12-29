@@ -363,13 +363,13 @@ final class HouseholdSyncCoordinator {
     func hasUnsentSyncWork(
         for householdID: UUID,
         unsent: UnsentChanges,
-        completions: [TaskCompletion] = [],
-        profile: UserProfile? = nil
+        completions: [TaskCompletion],
+        profile: UserProfile
     ) async -> Bool {
         if !unsent.taskIDs.isEmpty || !unsent.supplyNames.isEmpty { return true }
         let state = await syncState(for: householdID)
         if state.pendingFullPush || Self.hasPendingDeletions(state) { return true }
-        guard reportedUnsent.contains(householdID), let baseline = state.baseline, let profile else { return false }
+        guard reportedUnsent.contains(householdID), let baseline = state.baseline else { return false }
         return baseline.isUnsent(profile)
             || !baseline.unsent(completions, in: householdID, by: profile.id).isEmpty
     }
