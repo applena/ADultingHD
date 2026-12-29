@@ -120,6 +120,81 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(results, [true, false])
     }
 
+    /// Everything beside the rejected chore landed, so only that chore is
+    /// still unsent.
+    func testARejectedChoreIsTheOnlyRecordSentAgain() async {
+        let profile = UserProfile()
+        await coordinator.forgetMirror(of: household.id)
+        let dishes = task("Dishes", supplies: ["Soap"]), laundry = task("Laundry"), vacuum = task("Vacuum")
+        let done = TestFixtures.completion(taskId: dishes.id, profileId: profile.id, householdId: household.id)
+        let save = snapshot(
+            tasks: [dishes, laundry, vacuum], completions: [done], profile: profile, supplyStock: ["Soap": .low]
+        )
+        database.rejectedRecordNames = [laundry.id.uuidString]
+
+        coordinator.enqueue(save)
+        await coordinator.waitForPushes()
+
+        XCTAssertEqual(results, [true])
+        XCTAssertEqual(database.savedRecords.count, 5, "Two chores, the completion, the profile and the supply")
+        let state = await store.loadCloudSyncState(for: household.id)
+        XCTAssertEqual(state.baseline?.tasks.keys.sorted(), [dishes.id.uuidString, vacuum.id.uuidString].sorted())
+
+        database.reset()
+        coordinator.enqueue(save)
+        await coordinator.waitForPushes()
+        XCTAssertEqual(Set(database.requests.flatMap(\.saved)), [laundry.id.uuidString])
+
+        database.rejectedRecordNames = []
+        database.reset()
+        coordinator.enqueue(save)
+        await coordinator.waitForPushes()
+        XCTAssertEqual(database.requests, [.init(saved: [laundry.id.uuidString], deleted: [])])
+        XCTAssertEqual(results, [true, true, false])
+    }
+
+    /// Made personal, shared and made personal again while the first deletion
+    /// is on its way: the push still queued for the save in between must not
+    /// put the records back once that deletion lands.
+    func testAPushQueuedBeforeADeletionDoesNotRestoreTheRecords() async {
+        let profile = UserProfile()
+        let journal = task("Journal", supplies: ["Pens"])
+        await coordinator.recordShareSnapshot(
+            of: household.id, tasks: [journal], completionIDs: [], profile: profile, supplyStock: ["Pens": .low]
+        )
+        await coordinator.queueDeletion(of: [journal.id], in: household.id)
+        await coordinator.queueSupplyDeletion(of: ["Pens"], in: household.id)
+        let coordinator: HouseholdSyncCoordinator = coordinator, householdID = household.id
+        let between = snapshot(tasks: [journal], profile: profile, supplyStock: ["Pens": .low])
+        let deleting = expectation(description: "first deletion in flight")
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        database.whileDeleting = {
+            deleting.fulfill()
+            for await _ in gate.stream {}
+        }
+
+        coordinator.enqueue(snapshot(profile: profile))
+        await fulfillment(of: [deleting], timeout: 5)
+        database.whileDeleting = nil
+        await coordinator.cancelDeletion(of: journal.id, in: householdID)
+        await coordinator.cancelSupplyDeletion(of: ["Pens"], in: householdID)
+        coordinator.enqueue(between)
+        await coordinator.queueDeletion(of: [journal.id], in: householdID)
+        await coordinator.queueSupplyDeletion(of: ["Pens"], in: householdID)
+        gate.continuation.finish()
+        await coordinator.waitForPushes()
+        coordinator.enqueue(snapshot(profile: profile))
+        await coordinator.waitForPushes()
+
+        XCTAssertTrue(database.savedRecords.isEmpty)
+        let state = await coordinator.syncState(for: householdID)
+        XCTAssertEqual(state.baseline?.tasks, [:])
+        XCTAssertEqual(state.baseline?.supplyStock, [:])
+        XCTAssertTrue(state.pendingDeletions.isEmpty)
+        XCTAssertTrue(state.pendingSupplyDeletions.isEmpty)
+    }
+
     func testQueuedDeletionsAreSentOnceAndForgotten() async {
         let profile = UserProfile()
         let gone = UUID()
@@ -183,7 +258,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         _ = await relaunched.syncState(for: household.id)
         relaunched.enqueue(snapshot(tasks: [pulled], profile: profile))
         await relaunched.waitForPushes()
-        XCTAssertFalse(database.requests.isEmpty, "A forgotten mirror sends everything again")
+        XCTAssertFalse(database.requests.isEmpty, "A forgotten baseline sends everything again")
         let afterPush = await store.loadCloudSyncState(for: household.id)
         XCTAssertNotNil(afterPush.baseline)
         XCTAssertFalse(afterPush.pendingFullPush)
@@ -483,7 +558,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertTrue(state.pendingEditSupplyNames.isEmpty)
     }
 
-    func testFailedOlderPushDoesNotRollBackNewerSameValueMirrorEntry() async throws {
+    func testFailedOlderPushDoesNotHideANewerSaveOfTheSameValue() async throws {
         let scripted = ScriptedRecordDatabase()
         let localCoordinator = HouseholdSyncCoordinator(
             ckSync: CloudKitSync(owned: scripted, joined: FakeRecordDatabase()),
@@ -531,7 +606,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(savedNames, ["A"])
     }
 
-    func testAuthoritativePullPrunesDeletedSupplyFromBaselineAndMirror() async {
+    func testAuthoritativePullPrunesDeletedSupplyFromBaseline() async {
         let profile = UserProfile()
         let dishes = task("Dishes", supplies: ["Soap"])
         await coordinator.recordShareSnapshot(
@@ -630,15 +705,15 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         defer { gate.continuation.finish() }
         let deleteStarted = expectation(description: "deletion push started")
         await scripted.setHandler { _, deletions in
-            if !deletions.isEmpty, await scripted.takeFirstDeleteFailure() {
+            guard !deletions.isEmpty else { return .succeed }
+            if await scripted.takeFirstDeleteFailure() {
                 deleteStarted.fulfill()
                 for await _ in gate.stream {}
-                return .failDeletes
             }
-            return .succeed
+            return .failDeletes
         }
 
-        // First push starts deleting `gone`; second push only saves `dishes` and succeeds.
+        // Both pushes fail to delete `gone`; the second one saves `dishes`.
         let dishes = task("Dishes")
         localCoordinator.enqueue(snapshot(profile: profile))
         await fulfillment(of: [deleteStarted], timeout: 5)
@@ -652,6 +727,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         let stateBeforeRetry = await store.loadCloudSyncState(for: household.id)
         XCTAssertEqual(stateBeforeRetry.pendingDeletions, [gone])
 
+        await scripted.setHandler { _, _ in .succeed }
         localCoordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
         await localCoordinator.waitForPushes()
         XCTAssertEqual(pushResults.last, false)
@@ -817,7 +893,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(unsent.supplyNames, ["Soap"])
     }
 
-    func testIdleFullPushClearDoesNotOverwriteSubsequentPendingDeletion() async {
+    func testAnIdlePushClearsPendingFullPushAndKeepsALaterDeletion() async {
         let profile = UserProfile()
         let confirmed = task("Confirmed", supplies: ["Soap"])
         let soapRecordName = SupplyStockRecord.recordID(
@@ -830,28 +906,25 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         coordinator.enqueue(snapshot(tasks: [confirmed], profile: profile, supplyStock: ["Soap": .out]))
         await coordinator.waitForPushes()
 
-        // Drop the failed supply so the idle path clears pendingFullPush asynchronously.
+        // Drop the failed supply: the next push has nothing to send. A deletion
+        // queued before it runs waits for the save that follows.
         database.rejectedRecordNames = []
-        let idleSaveStarted = expectation(description: "idle state save paused")
-        let gate = AsyncStream<Void>.makeStream()
-        defer { gate.continuation.finish() }
-        coordinator.onBeforeIdleStateSave = {
-            idleSaveStarted.fulfill()
-            for await _ in gate.stream {}
-        }
-        defer { coordinator.onBeforeIdleStateSave = nil }
-
-        coordinator.enqueue(snapshot(tasks: [confirmed], profile: profile, supplyStock: [:]))
-        await fulfillment(of: [idleSaveStarted], timeout: 5)
-        // Persist a deletion intent while the idle save is paused before reading state.
+        database.reset()
+        let withoutSupply = snapshot(tasks: [confirmed], profile: profile)
         let pendingDelete = UUID()
+        coordinator.enqueue(withoutSupply)
         await coordinator.queueDeletion(of: [pendingDelete], in: household.id)
-        gate.continuation.finish()
         await coordinator.waitForPushes()
-
+        XCTAssertTrue(database.requests.isEmpty)
         let persisted = await store.loadCloudSyncState(for: household.id)
-        XCTAssertTrue(persisted.pendingDeletions.contains(pendingDelete))
-        XCTAssertFalse(persisted.pendingFullPush)
+        XCTAssertEqual(persisted.pendingDeletions, [pendingDelete])
+
+        await coordinator.cancelDeletion(of: pendingDelete, in: household.id)
+        coordinator.enqueue(withoutSupply)
+        await coordinator.waitForPushes()
+        XCTAssertTrue(database.requests.isEmpty)
+        let settled = await store.loadCloudSyncState(for: household.id)
+        XCTAssertFalse(settled.pendingFullPush)
     }
 
     func testPullFetchingConvergedValueClearsUnconfirmedWarning() async throws {
@@ -966,7 +1039,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(data.cloudSyncProblems[first], .unsentChanges)
     }
 
-    func testResetAllClearsMirrorsAndSyncStates() async {
+    func testResetAllClearsSyncStates() async {
         let profile = UserProfile()
         let dishes = task("Dishes")
         await coordinator.recordShareSnapshot(
@@ -978,7 +1051,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         await store.resetAllData()
         coordinator.resetAll()
 
-        // Cached sync state and mirror are cleared: syncState reloads empty
+        // Cached sync state is cleared: syncState reloads empty
         // (no stale baseline or pending deletions) and enqueue sends nothing
         // until a new baseline is established.
         let reloadedState = await coordinator.syncState(for: household.id)
@@ -1024,7 +1097,7 @@ final class HouseholdSyncCoordinatorTests: XCTestCase {
         database.reset()
         coordinator.enqueue(snapshot(tasks: [dishes], profile: profile))
         await coordinator.waitForPushes()
-        XCTAssertTrue(database.requests.flatMap(\.saved).contains(dishes.id.uuidString), "The mirror was dropped")
+        XCTAssertTrue(database.requests.flatMap(\.saved).contains(dishes.id.uuidString), "The baseline was dropped")
     }
 }
 
