@@ -153,13 +153,16 @@ final class ICloudMonitor {
                 }
             }
 
+            // Stored before start() so the gather observer can always reach it.
+            self.query = query
+
             if query.start() {
-                self.query = query
                 logger.info("☁️ iCloud monitor started")
             } else {
                 logger.warning("☁️ iCloud metadata query failed to start")
                 notificationCenter.removeObserver(gatherToken)
                 notificationCenter.removeObserver(updateToken)
+                self.query = nil
                 Task { @MainActor in
                     isQueryActive = false
                 }
