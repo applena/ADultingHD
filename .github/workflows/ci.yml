@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    # closed: a merged or closed PR's run supersedes and cancels its CI below.
+    types: [opened, synchronize, reopened, closed]
     paths-ignore:
       - "**/*.md"
       - "docs/**"
@@ -24,8 +26,18 @@ on:
 permissions:
   contents: read
 
+# A PR's newest event cancels its older runs, including when the PR is merged
+# or closed: main's own run tests the merge, so that CI would only hold
+# xcode-27 runners other PRs are queued for. Other events get a group of
+# their own here; main's tests are superseded per job below, and its deploy
+# must never be cancelled.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || format('ci-run-{0}', github.run_id) }}
+  cancel-in-progress: true
+
 jobs:
   test:
+    if: github.event.action != 'closed'
     runs-on: xcode-27
     name: Unit tests (${{ matrix.platform }})
     timeout-minutes: 45
@@ -33,11 +45,13 @@ jobs:
       fail-fast: false
       matrix:
         platform: [ios, macos]
-    # A newer push to the same PR supersedes this run. Pushes to main are
-    # never cancelled so every main commit is tested before it can deploy.
+    # A newer push to the same PR or to main supersedes this run. The deploy
+    # job skips superseded main commits anyway, so finishing their tests only
+    # holds xcode-27 runners that other PRs are queued for. The newest main
+    # commit is still always tested before it deploys.
     concurrency:
       group: ci-${{ github.workflow }}-${{ github.ref }}-${{ matrix.platform }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+      cancel-in-progress: true
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

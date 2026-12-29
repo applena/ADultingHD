@@ -94,7 +94,7 @@ step "Building $SCHEME (development-signed, Debug)"
 mkdir -p "$BUILD_DIR"
 
 xcodegen generate --quiet
-xcodebuild build \
+"$SCRIPT_DIR/xc.sh" run -- xcodebuild build \
     -project ADultingHD.xcodeproj \
     -scheme "$SCHEME" \
     -configuration Debug \

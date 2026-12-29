@@ -32,7 +32,7 @@ print(max(matches, key=key)[1])' "$1"
 for device in "$IPHONE" "$IPAD"; do
     echo "📸 $device"
     bundle="$RESULTS/$device.xcresult"
-    xcodebuild test -quiet -project ADultingHD.xcodeproj -scheme ADultingHD_iOS \
+    scripts/xc.sh run -- xcodebuild test -quiet -project ADultingHD.xcodeproj -scheme ADultingHD_iOS \
         -destination "platform=iOS Simulator,id=$(udid "$device")" \
         -only-testing:ADultingHDUITests/ScreenshotTests \
         -resultBundlePath "$bundle" CODE_SIGNING_ALLOWED=NO
