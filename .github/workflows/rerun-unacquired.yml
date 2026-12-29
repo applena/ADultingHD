@@ -1,0 +1,37 @@
+name: Retry jobs with no runner
+
+# GitHub sometimes assigns no xcode-27 runner and cancels the queued job after
+# about 15 minutes. Retry those runs, at most twice each (#241).
+on:
+  workflow_run:
+    workflows: [CI, UI tests]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  rerun:
+    # Not xcode-27: the retry must not wait on the pool that is short.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # A pull request's CI is retried by its author. Its branch can also be
+    # named main, so check the event rather than the branch filter alone.
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.event != 'pull_request'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Rerun jobs that got no runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: .github/scripts/rerun-unacquired-jobs.sh
