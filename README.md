@@ -49,11 +49,12 @@ scripts/xc.sh test macos     # macOS unit tests
 starving the Mac. Extra arguments go to `xcodebuild`, for example
 `-only-testing:ADultingHDTests_iOS/StorageRecoveryTests`. See
 [docs/parallel-agents.md](docs/parallel-agents.md). The
-[CI workflow](.github/workflows/ci.yml) runs the same unit targets.
+[CI workflow](.github/workflows/ci.yml) runs the iOS unit tests only, so run the
+macOS ones locally.
 
 ## Deploy to TestFlight
 
-Merging to `main` ships both platforms: CI runs the unit tests and then
+Merging to `main` ships both platforms: CI runs the iOS unit tests and then
 `./deploy.sh --all --skip-tests`. Use `deploy.sh` directly only for a manual
 upload from an up-to-date `main` or for an `--export-only` signing check.
 
@@ -88,11 +89,13 @@ TEAM_ID=TYQ32QCF6K
 
 ### GitHub Actions
 
-Pull requests and pushes to `main` run the iOS and macOS unit-test targets as
-two parallel jobs (the iOS job boots its simulator once it has compiled). A newer
-push to a PR or to `main` cancels the older run's tests, and closing or merging a
-PR cancels its CI; pushes that only touch Markdown, `docs/`,
-`LICENSE`, or `.claude/` run nothing. Once both test jobs pass, a current-head
+Pull requests and pushes to `main` run the iOS unit tests (the job boots its
+simulator once it has compiled). CI does not run the macOS unit tests, because
+hosted macOS runners are too scarce: run `scripts/xc.sh test macos` on your Mac
+before opening or updating a PR that changes app code, tests, or `project.yml`.
+A newer push to a PR or to `main` cancels the older run's tests, and closing or
+merging a PR cancels its CI; pushes that only touch Markdown, `docs/`,
+`LICENSE`, or `.claude/` run nothing. Once the iOS tests pass, a current-head
 `main` push is serialized with any other deployment and uploaded to both the
 iOS and macOS TestFlight trains; the two platforms' Apple processing waits run
 concurrently. A superseded push is skipped so an older queued workflow cannot
@@ -103,8 +106,8 @@ GitHub sometimes assigns no runner to a job and cancels it in the queue.
 run of CI on `main`, or of the UI tests, at most twice. It leaves a run alone if
 any job failed for another reason, or if a newer run has started since.
 
-For code changes, CI runs the iOS and macOS unit suites described above as the
-expected checks before merging. Functional UI tests
+For code changes, the CI iOS unit suite and a local macOS run are the expected
+checks before merging. Functional UI tests
 (`ADultingHDUITests`, minus `ScreenshotTests`) run nightly and on demand in
 [`ui-tests.yml`](.github/workflows/ui-tests.yml), which uploads the `.xcresult`
 when they fail. Run those tests locally with the command below. Screenshot

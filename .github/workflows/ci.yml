@@ -39,24 +39,22 @@ jobs:
   test:
     if: github.event.action != 'closed'
     runs-on: xcode-27
-    name: Unit tests (${{ matrix.platform }})
+    # macOS unit tests run on developers' Macs, not here: hosted macOS runners
+    # are too scarce, and a job that never got one held back the deploy (#243).
+    name: Unit tests (ios)
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [ios, macos]
     # A newer push to the same PR or to main supersedes this run. The deploy
     # job skips superseded main commits anyway, so finishing their tests only
     # holds xcode-27 runners that other PRs are queued for. The newest main
     # commit is still always tested before it deploys.
     concurrency:
-      group: ci-${{ github.workflow }}-${{ github.ref }}-${{ matrix.platform }}
+      group: ci-${{ github.workflow }}-${{ github.ref }}-ios
       cancel-in-progress: true
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && matrix.platform == 'ios' && 2 || 1 }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       - name: Setup Xcode
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -73,12 +71,10 @@ jobs:
         run: xcodegen generate
 
       - name: Pick an iPhone simulator
-        if: matrix.platform == 'ios'
         id: sim
         uses: ./.github/actions/pick-iphone-simulator
 
       - name: Build iOS tests and boot the simulator
-        if: matrix.platform == 'ios'
         id: build_ios
         timeout-minutes: 20
         run: |
@@ -122,7 +118,6 @@ jobs:
           xcrun simctl bootstatus "$device_id" -b
 
       - name: Run iOS unit tests
-        if: matrix.platform == 'ios'
         timeout-minutes: 15
         run: |
           set -euo pipefail
@@ -151,7 +146,7 @@ jobs:
             2>&1 | tee ios-ci-diagnostics/ios-tests.log | xcbeautify
 
       - name: Upload iOS CI diagnostics
-        if: always() && matrix.platform == 'ios'
+        if: always()
         # A starved runner has spent 20 minutes here; don't let it eat the job.
         timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -162,28 +157,9 @@ jobs:
           retention-days: 14
 
       - name: Shut down iOS simulator
-        if: always() && matrix.platform == 'ios' && steps.sim.outputs.device_id != ''
+        if: always() && steps.sim.outputs.device_id != ''
         timeout-minutes: 2
         run: xcrun simctl shutdown "${{ steps.sim.outputs.device_id }}" 2>/dev/null || true
-
-      - name: Run macOS unit tests
-        if: matrix.platform == 'macos'
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-
-          xcodebuild test \
-            -project ADultingHD.xcodeproj \
-            -scheme ADultingHD_macOS \
-            -only-testing:ADultingHDTests_macOS \
-            -destination "platform=macOS" \
-            -configuration Debug \
-            -derivedDataPath build-macos \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
-            | xcbeautify
 
   testflight:
     runs-on: xcode-27

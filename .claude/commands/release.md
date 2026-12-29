@@ -3,7 +3,7 @@ Release a new build to TestFlight.
 ## How releases happen
 
 Merging to `main` is the release: CI (`.github/workflows/ci.yml`) runs the iOS
-and macOS unit tests, then `./deploy.sh --all --skip-tests` uploads both
+unit tests (macOS tests run locally before the PR), then `./deploy.sh --all --skip-tests` uploads both
 platforms to TestFlight. A superseded `main` push is skipped.
 
 The build number comes only from App Store Connect (highest uploaded build + 1,
