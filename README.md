@@ -39,35 +39,17 @@ in Git, so there is nothing for Xcode to open until you run `xcodegen generate`
 `.github/actions/setup-xcodegen`).
 
 ```bash
-# Regenerate Xcode project from project.yml
-xcodegen generate
-
-# Build & verify (iOS simulator, unsigned)
-xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  -configuration Debug CODE_SIGNING_ALLOWED=NO -quiet
-
-# Build & verify (macOS, unsigned)
-xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
-  -destination 'platform=macOS' \
-  -configuration Debug CODE_SIGNING_ALLOWED=NO -quiet
-
-# Run the isolated unit-test suites (unsigned; separate derived data)
-xcodebuild test -project ADultingHD.xcodeproj -scheme ADultingHD_iOS \
-  -only-testing:ADultingHDTests_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  -configuration Debug -derivedDataPath build/ios-tests \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -quiet
-xcodebuild test -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
-  -only-testing:ADultingHDTests_macOS -destination 'platform=macOS' \
-  -configuration Debug -derivedDataPath build/macos-tests \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -quiet
+scripts/xc.sh build ios      # or macos; generates the project when needed
+scripts/xc.sh test ios       # iOS unit tests on this checkout's own simulator
+scripts/xc.sh test macos     # macOS unit tests
 ```
 
-If the named simulator is unavailable, list installed devices with
-`xcrun simctl list devices available` and substitute an available iPhone name
-or replace `name=iPhone 17 Pro` with `id=<UDID>`. The [CI workflow](.github/workflows/ci.yml) runs these unit
-targets independently with separate derived-data directories.
+`scripts/xc.sh` creates a simulator for each checkout, keeps DerivedData in
+`build/`, and queues builds so several worktrees can build at once without
+starving the Mac. Extra arguments go to `xcodebuild`, for example
+`-only-testing:ADultingHDTests_iOS/StorageRecoveryTests`. See
+[docs/parallel-agents.md](docs/parallel-agents.md). The
+[CI workflow](.github/workflows/ci.yml) runs the same unit targets.
 
 ## Deploy to TestFlight
 
@@ -107,8 +89,9 @@ TEAM_ID=TYQ32QCF6K
 ### GitHub Actions
 
 Pull requests and pushes to `main` run the iOS and macOS unit-test targets as
-two parallel jobs (the iOS job boots its simulator while it compiles). A newer
-push to a PR cancels the older run; pushes that only touch Markdown, `docs/`,
+two parallel jobs (the iOS job boots its simulator once it has compiled). A newer
+push to a PR or to `main` cancels the older run's tests, and closing or merging a
+PR cancels its CI; pushes that only touch Markdown, `docs/`,
 `LICENSE`, or `.claude/` run nothing. Once both test jobs pass, a current-head
 `main` push is serialized with any other deployment and uploaded to both the
 iOS and macOS TestFlight trains; the two platforms' Apple processing waits run
@@ -130,9 +113,7 @@ excluded from functional UI runs and CI; use [Screenshots](#screenshots) to
 regenerate them. There is no macOS UI test target.
 
 ```bash
-xcodebuild test -project ADultingHD.xcodeproj -scheme ADultingHD_iOS \
-  -only-testing:ADultingHDUITests -skip-testing:ADultingHDUITests/ScreenshotTests \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+scripts/xc.sh uitest -skip-testing:ADultingHDUITests/ScreenshotTests
 ```
 
 The deployment job requires these GitHub Actions secrets:

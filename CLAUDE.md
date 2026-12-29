@@ -12,15 +12,18 @@ Gamified household task management app for iOS and macOS. Turns adulting chores 
 
 ## Build Commands
 
+Several agents may build on this Mac at once. Work in your own worktree and
+build through `scripts/xc.sh`, which gives each checkout its own simulator and
+DerivedData and shares a few build slots Mac-wide. Don't call `xcodebuild`
+with `name=iPhone 17 Pro` directly. See [docs/parallel-agents.md](docs/parallel-agents.md).
+
 ```bash
-xcodegen generate
-xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
-  -configuration Debug CODE_SIGNING_ALLOWED=NO -quiet
-xcodebuild build -project ADultingHD.xcodeproj -scheme ADultingHD_macOS \
-  -destination 'platform=macOS' -configuration Debug CODE_SIGNING_ALLOWED=NO -quiet
-./deploy.sh          # TestFlight deployment
-./deploy.sh --skip-tests
+scripts/xc.sh build ios        # or macos
+scripts/xc.sh test ios         # unit tests; or macos; extra args go to xcodebuild
+scripts/xc.sh uitest
+scripts/xc.sh status           # who holds the build slots
+scripts/xc.sh clean            # before removing a worktree
+./deploy.sh --export-only      # signing check; merging to main uploads to TestFlight
 ```
 
 ## Architecture
