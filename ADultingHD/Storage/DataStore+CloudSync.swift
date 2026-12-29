@@ -121,7 +121,7 @@ extension DataStore {
                 if try await ckSync.hasCloudZone(for: target) {
                     guard await pullSerializedWorkspaceFromCloudKit(for: target) else { return }
                 }
-                guard try await discardUnsharedZone(of: target) else { return }
+                guard try await discardUnsharedZone(of: target) == nil else { return }
             } catch {
                 logger.warning("☁️ Kept the unshared household's zone: \(error.localizedDescription, privacy: .private)")
                 return
@@ -134,23 +134,28 @@ extension DataStore {
     }
 
     /// Deletes an owned household's zone, with everything uploaded to it,
-    /// unless someone is in its share, and returns whether it did. Also
-    /// forgets what this device knew about the zone, so nothing missing from
-    /// a later one counts as deleted. Local tasks, completions and supplies
-    /// are untouched.
+    /// unless its share has, or may have, someone in it: then the zone stays
+    /// and that share is returned. Also forgets what this device knew about a
+    /// deleted zone, so nothing missing from a later one counts as deleted.
+    /// Local tasks, completions and supplies are untouched.
     ///
     /// Run before an unshared home is shared too: a zone left by an older
     /// build may hold records deleted here since, and the invite must not
     /// bring them back.
     @discardableResult
-    func discardUnsharedZone(of target: Household) async throws -> Bool {
+    func discardUnsharedZone(of target: Household) async throws -> CKShare? {
         await waitForCloudPushes()
         // Checked right before deleting: another of the owner's devices can
-        // send an invite at any time.
-        guard try await !ckSync.ownedShareHasParticipants(for: target) else { return false }
+        // send an invite at any time. Participants are invited by name, so
+        // the app never makes a public link; one made elsewhere may already
+        // have been sent.
+        if let share = try await ckSync.ownedShare(for: target),
+           share.publicPermission != .none || share.participants.contains(where: { $0.role != .owner }) {
+            return share
+        }
         try await ckSync.removeHouseholdCloudData(for: target)
         await forgetZone(of: target.id)
-        return true
+        return nil
     }
 
     /// The household's zone is gone: forget what this device knew about it.
@@ -565,14 +570,18 @@ extension DataStore {
     /// The snapshot an invite uploads replaces the records it covers. For a
     /// home that isn't shared, drop any leftover zone first. For one that is,
     /// pull first, so inviting someone else can't undo housemates' changes
-    /// this device hasn't seen. If that zone is gone, creating the share makes
-    /// a new one that needs everything again.
+    /// this device hasn't seen. The household index can lag behind iCloud,
+    /// so a zone whose share has people in it counts as shared too. If a
+    /// shared home's zone is gone, creating the share makes a new one that
+    /// needs everything again.
     func reconcileZoneBeforeSharing(_ target: Household) async throws {
-        guard target.shareRecordName != nil else {
-            try await discardUnsharedZone(of: target)
-            return
-        }
-        guard try await ckSync.hasCloudZone(for: target) else {
+        var target = target
+        if target.shareRecordName == nil {
+            guard let share = try await discardUnsharedZone(of: target) else { return }
+            // Record the share, so the pull below treats the home as shared.
+            await recordShareWhileSerialized(share, for: target.id)
+            target.shareRecordName = share.recordID.recordName
+        } else if try await !ckSync.hasCloudZone(for: target) {
             await forgetZone(of: target.id)
             return
         }

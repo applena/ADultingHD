@@ -796,6 +796,29 @@ final class CloudKitPushTests: XCTestCase {
         XCTAssertEqual(data.tasks.map(\.name), ["Dishes"])
     }
 
+    func testInvitingFromADeviceThatDoesNotKnowTheHomeIsSharedPullsFirst() async throws {
+        owned.persistSavesToStored = true
+        let data = await unsharedStore()
+        await data.addCustomTask(task("Dishes"))
+        let household = data.activeHousehold
+        XCTAssertNil(household.shareRecordName)
+        // Another of the owner's devices shared the home, and a housemate
+        // renamed the chore; neither has reached this device's index.
+        let share = storeShare(of: household, publicLink: true)
+        var dishes = try XCTUnwrap(data.tasks.first { $0.name == "Dishes" })
+        dishes.name = "Wash dishes"
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zoneID(household))]
+
+        try await data.reconcileZoneBeforeSharing(household)
+        try await data.uploadInitialShareSnapshotWhileSerialized(for: data.activeHousehold)
+
+        XCTAssertEqual(data.activeHousehold.shareRecordName, share.recordID.recordName)
+        XCTAssertEqual(data.tasks.filter { $0.id == dishes.id }.map(\.name), ["Wash dishes"])
+        let zoneDishes = owned.stored[RecordType.task]?.filter { $0.recordID.recordName == dishes.id.uuidString }
+        XCTAssertEqual(zoneDishes?.compactMap { $0["name"] as? String }, ["Wash dishes"])
+        XCTAssertTrue(owned.deletedZoneNames.isEmpty)
+    }
+
     func testInitialShareSnapshotExcludesPersonalOnlySuppliesAndDeletesStaleOnes() async throws {
         let data = try await sharedStore()
         let sharedTask = task("Wipe counters", supplies: ["Paper towels", "All-purpose spray"])
