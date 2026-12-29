@@ -72,5 +72,6 @@ Quick map:
 
 After completing a significant feature or enhancement:
 1. Run `/simplify` (again if code has changed since the pre-build run) and fix any remaining issues
-2. Open a PR. Merging to `main` is the release: CI runs the unit tests, then ships both platforms to TestFlight
-3. If the change ships something a tracker issue or GOALS.md milestone describes as planned/unimplemented, close or update that issue and reconcile GOALS.md in the same PR — don't let shipped work linger as open backlog. Run `/do:replan --issues` periodically to catch anything missed.
+2. Run `scripts/xc.sh test macos` if app code, tests, or `project.yml` changed: CI does not run the macOS tests
+3. Open a PR. Merging to `main` is the release: CI runs the iOS unit tests, then ships both platforms to TestFlight
+4. If the change ships something a tracker issue or GOALS.md milestone describes as planned/unimplemented, close or update that issue and reconcile GOALS.md in the same PR — don't let shipped work linger as open backlog. Run `/do:replan --issues` periodically to catch anything missed.
