@@ -568,10 +568,8 @@ final class CloudKitSync {
             do {
                 rejected = try await modify(saving: saves, deleting: deletes, savePolicy: .changedKeys, in: db)
             } catch {
-                let details = cloudKitErrorDetails(error)
-                logger.error("☁️ Push failed: \(details)")
-                syncError = details
-                return landed
+                failures.append(cloudKitErrorDetails(error))
+                break
             }
             landed.formUnion(Set(saves.map(\.recordID) + deletes).subtracting(rejected.keys))
             failures += rejected.values

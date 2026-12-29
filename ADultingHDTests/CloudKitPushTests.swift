@@ -51,6 +51,8 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     }
     /// Record names whose save fails (the batch then fails atomically).
     var rejectedRecordNames: Set<String> = []
+    /// Requests after this many throw, as when the network drops.
+    var requestLimit = Int.max
     /// Makes every record deletion fail.
     var failingDeletions = false
     /// When true, successful saves update `stored` so subsequent pulls see them.
@@ -78,6 +80,7 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
         saveResults: [CKRecord.ID: Result<CKRecord, any Error>],
         deleteResults: [CKRecord.ID: Result<Void, any Error>]
     ) {
+        if requests.count >= requestLimit { throw CKError(.networkFailure) }
         if !recordIDsToDelete.isEmpty { await whileDeleting?() }
         let deletionFails = failingDeletions && !recordIDsToDelete.isEmpty
         // Custom-zone writes are atomic, so one failure rejects the batch.
@@ -291,6 +294,16 @@ final class CloudKitPushTests: XCTestCase {
         let landed = await sync.pushCompletions(completions, household: sharedHousehold())
         XCTAssertEqual(landed, [completions[200].id])
         XCTAssertTrue(sync.syncError?.contains(completions[0].id.uuidString) ?? false)
+    }
+
+    func testAFailedRequestKeepsWhatAlreadyLandedAndReportsEveryFailure() async {
+        let completions = (0..<201).map { _ in TestFixtures.completion() }
+        owned.rejectedRecordNames = [completions[0].id.uuidString]
+        owned.requestLimit = 201 // the first batch, then one retry per record
+        let landed = await sync.pushCompletions(completions, household: sharedHousehold())
+        XCTAssertEqual(landed, Set(completions[1..<200].map(\.id)))
+        XCTAssertTrue(sync.syncError?.contains(completions[0].id.uuidString) ?? false)
+        XCTAssertTrue(sync.syncError?.contains(CKError(.networkFailure).localizedDescription) ?? false)
     }
 
     func testJoinedHouseholdsWriteToTheSharedDatabase() async {

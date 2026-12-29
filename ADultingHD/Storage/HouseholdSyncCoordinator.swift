@@ -380,6 +380,8 @@ final class HouseholdSyncCoordinator {
     /// absent from both the zone snapshot and `sharedSupplies` are removed
     /// from the baseline so later re-sharing re-uploads them without
     /// recreating deleted stock records during the pull itself.
+    /// Callers hold the workspace lock from waiting for queued pushes until
+    /// this returns, so no older snapshot is compared with the new baseline.
     func recordPull(
         into householdID: UUID,
         remotelyDeleted: Set<UUID>,
