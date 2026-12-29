@@ -186,6 +186,9 @@ final class DataStore {
     /// ones. The app wires it to the store; tests default to Pro.
     @ObservationIgnored
     var unlocksAllAchievements: @MainActor () -> Bool = { true }
+    /// Removed households this launch has finished erasing.
+    @ObservationIgnored
+    var erasedHouseholdIDs: Set<UUID> = []
     @ObservationIgnored
     private var syncObserverTokens: [NSObjectProtocol] = []
     /// Runs one `load()` or `pullFromCloudKit()` at a time and collapses
@@ -435,6 +438,7 @@ final class DataStore {
         } else {
             loadedIndex = householdIndex
         }
+        await eraseHouseholdsRemovedElsewhere(in: loadedIndex)
 
         let activeId = loadedIndex.activeHouseholdId
         let mirrors = loadedIndex.taskMirrors
@@ -443,7 +447,15 @@ final class DataStore {
         async let loadedProfile = store.loadProfile()
         async let loadedCompletions = store.loadCompletions(mirrors: mirrors)
 
-        let (resolvedTasks, resolvedProfile, resolvedCompletions) = await (loadedTasks, loadedProfile, loadedCompletions)
+        var (resolvedTasks, resolvedProfile, resolvedCompletions) = await (loadedTasks, loadedProfile, loadedCompletions)
+        // A device on an older build can write a removed household's history
+        // back into the global file.
+        let erasedIDs = loadedIndex.householdIDsToErase
+        if resolvedCompletions.contains(where: { $0.householdId.map(erasedIDs.contains) ?? false }) {
+            Self.eraseHistory(of: erasedIDs, from: &resolvedCompletions, keepingActiveDaysIn: &resolvedProfile)
+            await store.saveProfile(resolvedProfile)
+            await store.saveCompletions(resolvedCompletions, mirrors: mirrors)
+        }
         let resolvedStock = await store.loadSupplyStock(
             for: activeId,
             mirror: activeMirror,
@@ -950,6 +962,14 @@ final class DataStore {
         enqueueCloudPush(for: destination.id)
     }
 
+    enum ResetError: LocalizedError {
+        case iCloudNotAnswering
+
+        var errorDescription: String? {
+            "iCloud Drive isn’t responding, so the copies of your data there can’t be erased yet. Nothing was deleted. Try again in a few minutes."
+        }
+    }
+
     func resetAll() async throws {
         try await householdWorkspaceStore.withSerializedAccess {
             try await resetAllWhileSerialized()
@@ -957,6 +977,7 @@ final class DataStore {
     }
 
     private func resetAllWhileSerialized() async throws {
+        guard await !store.isICloudStalled else { throw ResetError.iCloudNotAnswering }
         // Reset clears every local household, so revoke/leave every known
         // CloudKit share first. If that cannot complete, keep local state so
         // the user is not left with an inaccessible shared household.
@@ -987,7 +1008,10 @@ final class DataStore {
         celebrationQueue = []
         lostAccessHouseholdIDs = []
         cloudSyncProblem = nil
-        householdIndex = makeFreshDefaultIndex(members: [profile])
+        var freshIndex = makeFreshDefaultIndex(members: [profile])
+        // The user's other devices still hold the erased households' files.
+        freshIndex.recordRemoval(ofAllIn: householdIndex)
+        householdIndex = freshIndex
         await saveCurrentWorkspaceWhileSerialized()
     }
 }

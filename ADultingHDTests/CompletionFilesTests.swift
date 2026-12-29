@@ -325,4 +325,230 @@ final class CompletionFilesTests: XCTestCase {
         let reloaded = await store.loadCompletions(mirrors: mirrors.filter { $0.key != removed })
         XCTAssertTrue(reloaded.isEmpty)
     }
+
+    // MARK: - Every copy of a removed household
+
+    private func exists(_ path: String, in root: URL) -> Bool {
+        FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path)
+    }
+
+    /// The history kept when the global file was split, and a set-aside
+    /// bootstrap's, are never loaded or saved again.
+    @MainActor
+    func testRemovingAHouseholdErasesItFromTheKeptCopiesOfTheGlobalFile() async throws {
+        let fixture = try await fixture()
+        let removed = fixture.app.activeHouseholdId
+        await fixture.app.createHousehold(name: "Cabin")
+        let gone = completion("Theirs", household: removed)
+        let kept = completion("Elsewhere", household: fixture.app.activeHouseholdId)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let copies = ["completions.json.pre-split", "completions.json.bootstrap-1"]
+            .map { fixture.local.appendingPathComponent($0) }
+        for copy in copies { try encoder.encode([gone, kept]).write(to: copy) }
+
+        try await fixture.app.deleteHousehold(removed)
+
+        for copy in copies { XCTAssertEqual(try decoded(copy).map(\.id), [kept.id], copy.lastPathComponent) }
+    }
+
+    /// Migration leaves the flat files in place, housemates' names included.
+    @MainActor
+    func testRemovingTheMigratedHouseholdDeletesTheFlatFilesItCameFrom() async throws {
+        let (local, cloud) = try roots()
+        let flatFiles = ["tasks.json", "supply_stock.json", "household.json"]
+        for root in [local, cloud] {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data("[]".utf8).write(to: root.appendingPathComponent("tasks.json"))
+            try Data(#"{"Soap":"Low"}"#.utf8).write(to: root.appendingPathComponent("supply_stock.json"))
+            try Data(#"[{"id":"\#(UUID().uuidString)","name":"Housemate"}]"#.utf8)
+                .write(to: root.appendingPathComponent("household.json"))
+        }
+        let sync = CloudKitSync(owned: FakeRecordDatabase(), joined: FakeRecordDatabase(), zoneCacheDirectory: nil)
+        sync.isAvailable = false
+        let macLocal = try temporaryDirectory()
+        for file in flatFiles {
+            try FileManager.default.copyItem(at: local.appendingPathComponent(file), to: macLocal.appendingPathComponent(file))
+        }
+        let app = DataStore(store: TaskStore(directory: local, cloudDirectory: cloud), defaults: try freshPreferences(),
+                            widgetDefaults: nil, ckSync: sync)
+        await app.load()
+        // The user's other device adopts the migrated household, which is
+        // mirrored once the first iCloud scan finds no other index.
+        await app.store.finishCloudReconciliationIfRemoteEmpty()
+        let mac = DataStore(store: TaskStore(directory: macLocal, cloudDirectory: cloud), defaults: try freshPreferences(),
+                            widgetDefaults: nil, ckSync: sync)
+        await mac.load()
+        XCTAssertEqual(mac.activeHouseholdId, app.activeHouseholdId)
+        XCTAssertEqual(app.supplyStock, ["Soap": .low], "Migrated")
+        let migrated = app.activeHouseholdId
+
+        await app.createHousehold(name: "Cabin")
+        let cabin = app.activeHouseholdId
+        try await app.deleteHousehold(cabin)
+        for file in flatFiles { XCTAssertTrue(exists(file, in: local), "Another household's removal keeps \(file)") }
+
+        try await app.deleteHousehold(migrated)
+        await mac.load()
+        for root in [local, cloud, macLocal] {
+            for file in flatFiles { XCTAssertFalse(exists(file, in: root), "\(root.lastPathComponent)/\(file)") }
+        }
+    }
+
+    /// The same person's second device, sharing `first`'s iCloud folder.
+    @MainActor
+    private func secondDevice(of first: Fixture) async throws -> Fixture {
+        let local = try temporaryDirectory()
+        let zones = try temporaryDirectory()
+        let sync = CloudKitSync(owned: FakeRecordDatabase(), joined: FakeRecordDatabase(), zoneCacheDirectory: zones)
+        sync.isAvailable = false
+        let app = DataStore.isolated(store: TaskStore(directory: local, cloudDirectory: first.cloud), ckSync: sync)
+        await app.load()
+        return Fixture(app: app, local: local, cloud: first.cloud, zones: zones, sync: sync)
+    }
+
+    /// Opens every household once, so each has files on this device.
+    @MainActor
+    private func openEveryHousehold(on device: Fixture) async {
+        for household in device.app.listHouseholds() {
+            await device.app.switchHousehold(to: household.id)
+            await device.app.addCustomTask(HouseholdTask(
+                id: UUID(), name: "Dishes", description: "", frequency: .daily,
+                estimatedMinutes: 5, difficulty: .easy, supplies: [], isActive: true
+            ))
+        }
+    }
+
+    @MainActor
+    func testAHouseholdRemovedOnOneDeviceIsErasedFromTheOthers() async throws {
+        let phone = try await fixture()
+        let kept = phone.app.activeHouseholdId
+        let joined = try await join(phone)
+        await phone.app.renameActiveProfile(to: "Me")
+        let mac = try await secondDevice(of: phone)
+        await openEveryHousehold(on: mac)
+        mac.sync.isAvailable = true
+        for household in mac.app.listHouseholds() { _ = try await mac.sync.pullAllRequired(for: household) }
+        mac.sync.isAvailable = false
+        XCTAssertTrue(exists("households/\(joined.id.uuidString)", in: mac.local))
+        XCTAssertEqual(try cachedZones(mac), 2)
+
+        await phone.app.load()
+        await phone.app.switchHousehold(to: joined.id)
+        await phone.app.leaveJoinedHouseholdForOnboarding()
+        // A cold launch: nothing in memory names the household any more.
+        let relaunched = DataStore.isolated(
+            store: TaskStore(directory: mac.local, cloudDirectory: mac.cloud), ckSync: mac.sync
+        )
+        await relaunched.load()
+
+        XCTAssertFalse(relaunched.listHouseholds().contains { $0.id == joined.id })
+        XCTAssertFalse(exists("households/\(joined.id.uuidString)", in: mac.local))
+        XCTAssertEqual(try cachedZones(mac), 1, "The other household keeps its cached zone")
+        XCTAssertTrue(exists("households/\(kept.uuidString)", in: mac.local))
+    }
+
+    @MainActor
+    func testResettingOneDeviceErasesTheHouseholdsFromTheOthers() async throws {
+        let phone = try await fixture()
+        let home = phone.app.activeHouseholdId
+        await phone.app.renameActiveProfile(to: "Me")
+        let mac = try await secondDevice(of: phone)
+        await openEveryHousehold(on: mac)
+
+        await phone.app.load()
+        try await phone.app.resetAll()
+        await mac.app.load()
+
+        XCTAssertFalse(exists("households/\(home.uuidString)", in: mac.local))
+    }
+
+    /// A device can hold a removed household's history in a kept copy without
+    /// ever having written a folder for it.
+    @MainActor
+    func testAKeptCopyIsErasedEvenWhenTheHouseholdHasNoFolder() async throws {
+        let (local, cloud) = try roots()
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        var index = TestFixtures.householdIndex(named: "Home")
+        index.removeHousehold(home)
+        await store.saveHouseholdIndex(index)
+        let kept = completion("Elsewhere", household: index.activeHouseholdId)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let copy = local.appendingPathComponent("completions.json.pre-split")
+        try encoder.encode([completion("Theirs", household: home), kept]).write(to: copy)
+
+        await DataStore.isolated(store: store).load()
+
+        XCTAssertEqual(try decoded(copy).map(\.id), [kept.id])
+    }
+
+    @MainActor
+    func testAFailedErasureIsRetriedOnTheNextLoad() async throws {
+        let (local, cloud) = try roots()
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        var index = TestFixtures.householdIndex(named: "Home")
+        index.removeHousehold(home)
+        await store.saveHouseholdIndex(index)
+        let parent = local.appendingPathComponent("households")
+        try FileManager.default.createDirectory(at: householdFile("", in: local), withIntermediateDirectories: true)
+        func setPermissions(_ mode: Int) throws {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: parent.path)
+        }
+        try setPermissions(0o500)
+        let app = DataStore.isolated(store: store)
+        await app.load()
+        XCTAssertTrue(exists("households/\(home.uuidString)", in: local))
+
+        try setPermissions(0o700)
+        await app.load()
+
+        XCTAssertFalse(exists("households/\(home.uuidString)", in: local))
+    }
+
+    /// An older build on another device can write a removed household's
+    /// history back into the global file, which every load reads.
+    @MainActor
+    func testARemovedHouseholdsHistoryWrittenBackByAnotherDeviceIsErased() async throws {
+        let fixture = try await fixture()
+        let removed = fixture.app.activeHouseholdId
+        let me = fixture.app.profile.id
+        try await fixture.app.deleteHousehold(removed)
+        let mine = TestFixtures.completion(profileId: me, householdId: removed)
+        let theirs = completion("Theirs", household: removed)
+        let orphan = completion("Legacy", household: UUID())
+        let store = TaskStore(directory: fixture.local, cloudDirectory: fixture.cloud)
+        await store.saveCompletions([mine, theirs, orphan], mirrors: [:])
+
+        let app = DataStore.isolated(store: store, ckSync: fixture.sync)
+        await app.load()
+
+        XCTAssertEqual(app.completions.map(\.id), [orphan.id])
+        XCTAssertEqual(app.profile.currentStreak, 1, "The user's own days still count")
+        for root in [fixture.local, fixture.cloud] {
+            XCTAssertEqual(try decoded(root.appendingPathComponent("completions.json")).map(\.id), [orphan.id])
+        }
+    }
+
+    /// An index can also lose a household by being replaced (#99); its files
+    /// are then the only way to recover it.
+    @MainActor
+    func testAHouseholdMissingFromAReplacedIndexKeepsItsFiles() async throws {
+        let phone = try await fixture()
+        let home = phone.app.activeHouseholdId
+        await openEveryHousehold(on: phone)
+
+        await TaskStore(directory: phone.local, cloudDirectory: phone.cloud)
+            .saveHouseholdIndex(TestFixtures.householdIndex(named: "Replacement"))
+        await phone.app.load()
+
+        XCTAssertFalse(phone.app.listHouseholds().contains { $0.id == home })
+        // Removing another household doesn't take the missing one's files.
+        try Data("[]".utf8).write(to: phone.local.appendingPathComponent("household.json"))
+        await phone.app.createHousehold(name: "Cabin")
+        try await phone.app.deleteHousehold(phone.app.activeHouseholdId)
+        await phone.app.load()
+        XCTAssertTrue(exists("households/\(home.uuidString)", in: phone.local))
+        XCTAssertTrue(exists("household.json", in: phone.local))
+    }
 }

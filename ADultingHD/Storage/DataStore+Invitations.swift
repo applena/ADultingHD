@@ -372,7 +372,7 @@ extension DataStore {
            let bootstrap = index.households.first(where: { $0.id == expectedID }),
            isLocallyPristineOnboardingBootstrap(bootstrap) {
             removedBootstrap = bootstrap
-            index.households.removeAll { $0.id == expectedID }
+            index.removeHousehold(expectedID)
         }
         joined.upsertMember(profile)
         if let position = index.households.firstIndex(where: { $0.id == joined.id }) {

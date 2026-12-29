@@ -14,6 +14,7 @@ extension DataStore {
         _ transition: HouseholdWorkspaceStore.Transition
     ) async {
         let removed = transition.removedID.flatMap { id in householdIndex.households.first { $0.id == id } }
+        let removesFlatFiles = removed.map { flatFilesBelong(toOneOf: [$0.id]) } ?? false
         // Before the index changes: once a household is unlisted, any copy of
         // its history left in the global file would load again after a crash.
         if let removed { await eraseHistory(of: removed.id) }
@@ -36,6 +37,7 @@ extension DataStore {
             notificationManager?.reconcileTaskReminders()
         }
         if let removed {
+            if removesFlatFiles { await store.deleteMigratedFlatFiles() }
             ckSync.forgetZoneCache(for: removed)
             cloudSync.forget(householdID: removed.id)
             lostAccessHouseholdIDs.remove(removed.id)
@@ -45,17 +47,49 @@ extension DataStore {
     /// Drops every member's completions in a household being removed, in
     /// memory and on disk, including the global, iCloud-mirrored file.
     private func eraseHistory(of removedID: UUID) async {
-        // Removing a household promises to leave the streak alone, and streaks
-        // are recomputed from history. The profile is saved before the
-        // completions, so a crash loses no days.
-        let ownDays = personalCompletions.filter { $0.householdId == removedID }.map(\.completedAt)
-        if !ownDays.isEmpty {
-            profile.retainedActiveDays = Recurrence.onePerDay(profile.retainedActiveDays + ownDays)
-        }
-        completions.removeAll { $0.householdId == removedID }
+        Self.eraseHistory(of: [removedID], from: &completions, keepingActiveDaysIn: &profile)
         // Even with nothing loaded for it: a stale global copy, ignored while
         // the household had its own file, would otherwise load again.
         await saveCurrentWorkspaceWhileSerialized(enqueuesCloudPush: false)
+    }
+
+    /// Removing a household promises to leave the streak alone, and streaks
+    /// are recomputed from history, so the user's own active days are kept.
+    /// Save the profile before the completions, so a crash loses no days.
+    static func eraseHistory(
+        of removedIDs: Set<UUID>, from completions: inout [TaskCompletion], keepingActiveDaysIn profile: inout UserProfile
+    ) {
+        let removed = completions.filter { $0.householdId.map(removedIDs.contains) ?? false }
+        let ownDays = removed.filter { $0.isBy(profile.id) }.map(\.completedAt)
+        if !ownDays.isEmpty {
+            profile.retainedActiveDays = Recurrence.onePerDay(profile.retainedActiveDays + ownDays)
+        }
+        completions.removeAll { $0.householdId.map(removedIDs.contains) ?? false }
+    }
+
+    /// A household removed on another of the user's devices, or here while
+    /// iCloud was stalled, still has files and a cached zone on this device.
+    /// Runs once per launch for each household, or again until it succeeds.
+    func eraseHouseholdsRemovedElsewhere(in index: HouseholdIndex) async {
+        let removed = index.householdIDsToErase.subtracting(erasedHouseholdIDs)
+        guard !removed.isEmpty else { return }
+        if flatFilesBelong(toOneOf: removed) { await store.deleteMigratedFlatFiles() }
+        for id in removed where await store.deleteHouseholdDirectory(id) { erasedHouseholdIDs.insert(id) }
+        // A joined household's zone can't be told from its id. Dropping the
+        // cache of one that is merely missing costs only a full fetch.
+        ckSync.forgetZoneCaches(except: index.households)
+        for id in removed {
+            cloudSync.forget(householdID: id)
+            lostAccessHouseholdIDs.remove(id)
+        }
+    }
+
+    /// The flat files from before households belong to the one migration
+    /// created, known by this device's saved id or its reused zone.
+    private func flatFilesBelong(toOneOf removed: Set<UUID>) -> Bool {
+        if let migrated = defaults.string(forKey: PrefKey.defaultHouseholdId).flatMap(UUID.init(uuidString:)),
+           removed.contains(migrated) { return true }
+        return householdIndex.households.contains { removed.contains($0.id) && $0.zoneName == ZoneName.household }
     }
 
     /// Creates a new household and makes it active. UI gates this on Pro for
