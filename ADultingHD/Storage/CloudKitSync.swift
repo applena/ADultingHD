@@ -139,8 +139,8 @@ final class CloudKitSync {
 
     /// A sync client whose record and zone I/O goes to `owned` (households
     /// this user owns) and `joined` (households shared with them), marked
-    /// available. Creating shares and subscriptions still uses the real
-    /// container.
+    /// available. Creating shares still uses the real container;
+    /// subscriptions are skipped.
     /// The zone cache stays in memory unless `zoneCacheDirectory` is given.
     init(
         owned: any CloudKitRecordDatabase,
@@ -240,7 +240,8 @@ final class CloudKitSync {
     }
 
     func setupSubscriptions(for household: Household) async {
-        guard isAvailable else { return }
+        // Test substitutes cover record and zone I/O only.
+        guard isAvailable, recordDatabases == nil else { return }
         let subscriptionID = Self.subscriptionID(for: household)
         guard !configuredSubscriptionZones.contains(subscriptionID) else { return }
         do {

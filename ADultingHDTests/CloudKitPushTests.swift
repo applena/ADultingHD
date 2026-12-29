@@ -51,6 +51,8 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
     }
     /// Record names whose save fails (the batch then fails atomically).
     var rejectedRecordNames: Set<String> = []
+    /// Makes every record deletion fail.
+    var failingDeletions = false
     /// When true, successful saves update `stored` so subsequent pulls see them.
     var persistSavesToStored = false
 
@@ -94,7 +96,7 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
                     }
                 }
             }
-            if persistSavesToStored, !recordIDsToDelete.isEmpty, !(atomically && rejected) {
+            if persistSavesToStored, !failingDeletions, !recordIDsToDelete.isEmpty, !(atomically && rejected) {
                 let deletedIDs = Set(recordIDsToDelete)
                 for key in stored.keys {
                     stored[key]?.removeAll { deletedIDs.contains($0.recordID) }
@@ -111,7 +113,8 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
                 saves[record.recordID] = .failure(CKError(.batchRequestFailed))
             }
         }
-        let deletes = Dictionary(uniqueKeysWithValues: recordIDsToDelete.map { ($0, Result<Void, any Error>.success(())) })
+        let deletion: Result<Void, any Error> = failingDeletions ? .failure(CKError(.networkFailure)) : .success(())
+        let deletes = Dictionary(uniqueKeysWithValues: recordIDsToDelete.map { ($0, deletion) })
         return (saves, deletes)
     }
 
@@ -732,6 +735,43 @@ final class CloudKitPushTests: XCTestCase {
         let savedSupplies = owned.savedRecords.compactMap(SupplyStockRecord.decode)
         XCTAssertEqual(savedSupplies.map(\.supply), ["Paper towels"])
         XCTAssertEqual(savedSupplies.map(\.stock), [.low])
+    }
+
+    func testInvitingAgainKeepsAHousematesUnpulledChanges() async throws {
+        owned.persistSavesToStored = true
+        let data = try await sharedStore()
+        await data.addCustomTask(task("Laundry"))
+        await data.pullFromCloudKit()
+        let household = data.activeHousehold
+        var dishes = try XCTUnwrap(data.tasks.first { $0.name == "Dishes" })
+        // A housemate renames one chore and deletes the other.
+        dishes.name = "Wash dishes"
+        owned.zoneNames = [household.zoneName]
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zoneID(household))]
+
+        try await data.reconcileZoneBeforeSharing(household)
+        try await data.uploadInitialShareSnapshotWhileSerialized(for: household)
+
+        let zoneTasks = owned.stored[RecordType.task]?.compactMap { $0["name"] as? String }
+        XCTAssertEqual(zoneTasks, ["Wash dishes"])
+        XCTAssertEqual(data.tasks.map(\.name), ["Wash dishes"])
+        XCTAssertTrue(owned.deletedZoneNames.isEmpty)
+    }
+
+    func testInvitingAgainStopsWhenHousematesChangesCannotBeRead() async throws {
+        let data = try await sharedStore()
+        let household = data.activeHousehold
+        owned.zoneNames = [household.zoneName]
+        owned.zoneError = CKError(.networkFailure)
+        do {
+            try await data.reconcileZoneBeforeSharing(household)
+            XCTFail("The snapshot must not replace records this device could not read")
+        } catch CloudKitSyncError.shareCreationFailed { }
+
+        // Nothing to read: another device removed the zone.
+        owned.zoneNames = []
+        try await data.reconcileZoneBeforeSharing(household)
+        XCTAssertEqual(data.tasks.map(\.name), ["Dishes"])
     }
 
     func testInitialShareSnapshotExcludesPersonalOnlySuppliesAndDeletesStaleOnes() async throws {

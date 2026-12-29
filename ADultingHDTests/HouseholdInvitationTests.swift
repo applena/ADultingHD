@@ -1,3 +1,4 @@
+import CloudKit
 import XCTest
 @testable import ADultingHD
 
@@ -299,6 +300,58 @@ final class HouseholdInvitationTests: XCTestCase {
         await f.data.load()
         XCTAssertEqual(f.data.activeHouseholdId, destinationID)
         XCTAssertEqual(Set(f.data.tasks.map(\.id)), [destinationTask.id, bathroom.id])
+    }
+
+    /// A joined home whose pushes and pulls go through `zone`, active and synced.
+    private func joinedStore(zone: FakeRecordDatabase, tasks: [HouseholdTask]) async throws -> (data: DataStore, sourceID: UUID) {
+        let sync = CloudKitSync(owned: FakeRecordDatabase(), joined: zone)
+        let data = DataStore.isolated(
+            store: TaskStore(directory: try temporaryDirectory()),
+            invitationClient: .cloudKit(sync), ckSync: sync
+        )
+        await data.load()
+        let sourceID = data.activeHouseholdId
+        await data.addCustomTask(task("Clean bathroom"))
+        let invitation = info()
+        let zoneID = CKRecordZone.ID(zoneName: invitation.zoneName, ownerName: invitation.ownerUserRecordName)
+        zone.persistSavesToStored = true
+        zone.stored[RecordType.task] = tasks.map { $0.toCKRecord(zoneID: zoneID) }
+        data.stageHouseholdInvitation(info: invitation) { invitation }
+        try await data.acceptPendingHouseholdInvitation(id: invitation.invitationID)
+        await data.waitForCloudPushes()
+        return (data, sourceID)
+    }
+
+    func testBringingChoresKeepsAnEditThatHasNotReachedTheZone() async throws {
+        let zone = FakeRecordDatabase()
+        var dishes = task("Dishes")
+        let (data, sourceID) = try await joinedStore(zone: zone, tasks: [dishes])
+        zone.rejectedRecordNames = [dishes.id.uuidString]
+        dishes.name = "Wash dishes"
+        await data.updateTask(dishes)
+        await data.waitForCloudPushes()
+        XCTAssertEqual(data.cloudSyncProblem, .unsentChanges)
+
+        try await data.mergeChores(from: sourceID, into: data.activeHouseholdId)
+        await data.waitForCloudPushes()
+
+        XCTAssertEqual(Set(data.tasks.map(\.name)), ["Wash dishes", "Clean bathroom"])
+    }
+
+    func testBringingChoresDoesNotRestoreADeletedChore() async throws {
+        let zone = FakeRecordDatabase()
+        let dishes = task("Dishes")
+        let laundry = task("Laundry")
+        let (data, sourceID) = try await joinedStore(zone: zone, tasks: [dishes, laundry])
+        // Deleted here, but the zone hasn't confirmed it yet.
+        zone.failingDeletions = true
+        await data.deleteTask(laundry)
+        await data.waitForCloudPushes()
+
+        try await data.mergeChores(from: sourceID, into: data.activeHouseholdId)
+        await data.waitForCloudPushes()
+
+        XCTAssertEqual(Set(data.tasks.map(\.name)), ["Dishes", "Clean bathroom"])
     }
 
     func testLaterMergeFailureKeepsBothHomesAndCanBeRetried() async throws {

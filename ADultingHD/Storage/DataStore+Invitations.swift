@@ -297,6 +297,9 @@ extension DataStore {
                 ownerUserRecordName: accepted.ownerUserRecordName, inviterName: accepted.inviterName
             )
             joined.shareRecordName = accepted.shareRecordName
+            // Rejoining, or bringing chores into, a home already on this device:
+            // its own changes land before the zone is read, as in any pull.
+            await waitForCloudPushes()
             // A failed fetch leaves every local home and the invitation intact.
             let payload = try await invitationClient.fetch(joined)
             let savedTasks = await store.loadTasks(for: joined.id, mirror: joined.taskMirror)
@@ -305,16 +308,13 @@ extension DataStore {
                 mirror: joined.taskMirror,
                 sharedSupplies: Self.sharedSupplyNames(in: savedTasks)
             )
-            let savedPersonalIDs = Set(savedTasks.filter(\.isPersonal).map(\.id))
-            let cloudTasks = payload.tasks.filter { !$0.isPersonal && !savedPersonalIDs.contains($0.id) }
-            let cloudIDs = Set(cloudTasks.map(\.id))
-            let savedCompletions = completions.filter { $0.householdId == joined.id }
-            let destinationTasks = CloudMerge.mergeCloudTasks(
-                cloudTasks, preserving: savedTasks, completions: savedCompletions + payload.completions
+            let destination = CloudMerge.apply(
+                payload,
+                to: await cloudMergeInput(for: joined.id, tasks: savedTasks, supplyStock: savedStock),
+                householdID: joined.id, currentProfileID: profile.id
             )
-                + savedTasks.filter { !cloudIDs.contains($0.id) }
-            var mergedTasks = destinationTasks
-            var mergedStock = savedStock
+            var mergedTasks = destination.tasks
+            var mergedStock = destination.supplyStock ?? savedStock
             if let source {
                 let sourceTasks = source.id == activeHouseholdId ? tasks : await store.loadTasks(for: source.id, mirror: source.taskMirror)
                 let sourceStock = source.id == activeHouseholdId
@@ -326,7 +326,7 @@ extension DataStore {
                     )
                 let merge = HouseholdMerge(
                     sourceTasks: sourceTasks, sourceStock: sourceStock,
-                    destinationTasks: destinationTasks, destinationStock: savedStock,
+                    destinationTasks: mergedTasks, destinationStock: mergedStock,
                     destinationMemberIDs: Set(payload.profiles.map(\.id)).union([profile.id])
                 )
                 mergedTasks = merge.tasks

@@ -326,6 +326,25 @@ extension DataStore {
         return await pullFromCloudKit()
     }
 
+    /// What this device holds for a household, as `CloudMerge` input. Every
+    /// merge with the zone builds it here, so none can miss an unsent edit or
+    /// a deletion the zone hasn't confirmed.
+    func cloudMergeInput(
+        for householdID: UUID, tasks: [HouseholdTask], supplyStock: [String: SupplyStock]
+    ) async -> CloudMerge.Local {
+        let state = await cloudSync.syncState(for: householdID)
+        let unsent = await cloudSync.unsentChanges(for: householdID, tasks: tasks, supplyStock: supplyStock)
+        return CloudMerge.Local(
+            tasks: tasks,
+            completions: completions,
+            supplyStock: supplyStock,
+            pendingDeletions: state.pendingDeletions,
+            seenRecordIDs: state.seenRecordIDs,
+            unsentTaskIDs: unsent.taskIDs,
+            unsentSupplyNames: unsent.supplyNames
+        )
+    }
+
     @discardableResult
     func applyCloudKitPayloadWhileSerialized(
         _ payload: CloudKitPayload,
@@ -335,18 +354,9 @@ extension DataStore {
         // Snapshot before merge for change detection
         let activityBefore = activitySnapshot
 
-        let syncState = await cloudSync.syncState(for: target.id)
-        let pendingDeletions = syncState.pendingDeletions
-        let unsent = await cloudSync.unsentChanges(for: target.id, tasks: tasks, supplyStock: supplyStock)
-        let merge = CloudMerge.apply(payload, to: CloudMerge.Local(
-            tasks: tasks,
-            completions: completions,
-            supplyStock: supplyStock,
-            pendingDeletions: pendingDeletions,
-            seenRecordIDs: syncState.seenRecordIDs,
-            unsentTaskIDs: unsent.taskIDs,
-            unsentSupplyNames: unsent.supplyNames
-        ), householdID: target.id, currentProfileID: profile.id)
+        let local = await cloudMergeInput(for: target.id, tasks: tasks, supplyStock: supplyStock)
+        let pendingDeletions = local.pendingDeletions
+        let merge = CloudMerge.apply(payload, to: local, householdID: target.id, currentProfileID: profile.id)
         let preTasks = tasks
         let preCompletions = completions
         let preSupplyStock = supplyStock
@@ -456,7 +466,7 @@ extension DataStore {
             tasks: Array(fetchedTasksByID.values),
             completionIDs: payload.completions.map(\.id),
             supplyStock: Self.shareableSupplyStock(payload.supplyStock, for: tasks),
-            unsent: unsent,
+            unsent: .init(taskIDs: local.unsentTaskIDs, supplyNames: local.unsentSupplyNames),
             authoritativeStock: payload.recordIDs != nil,
             sharedSupplies: sharedSupplies
         )
@@ -528,9 +538,7 @@ extension DataStore {
             throw CloudKitSyncError.iCloudUnavailable(status: ckSync.syncError ?? "unknown")
         }
         let target = try await isolateLegacyOnboardingHouseholdWhileSerialized()
-        if target.shareRecordName == nil {
-            try await discardUnsharedZone(of: target)
-        }
+        try await reconcileZoneBeforeSharing(target)
         let share = try await ckSync.createOrFetchShare(for: target)
         #if DEBUG
         // scripts/test-sharing.sh reads this line to hand the URL to a second simulator.
@@ -547,6 +555,23 @@ extension DataStore {
             householdID: sharedTarget.id,
             householdName: sharedTarget.name
         )
+    }
+
+    /// The snapshot an invite uploads replaces every record it covers. For a
+    /// home that isn't shared, drop any leftover zone first. For one that is,
+    /// pull first, so inviting someone else can't undo housemates' changes
+    /// this device hasn't seen. A missing zone has nothing to pull; creating
+    /// the share recreates it.
+    func reconcileZoneBeforeSharing(_ target: Household) async throws {
+        if target.shareRecordName == nil {
+            try await discardUnsharedZone(of: target)
+        } else if try await ckSync.hasCloudZone(for: target) {
+            guard await pullSerializedWorkspaceFromCloudKit(for: target) else {
+                throw CloudKitSyncError.shareCreationFailed(
+                    detail: "the household's latest changes could not be read; try again"
+                )
+            }
+        }
     }
 
     func uploadInitialShareSnapshotWhileSerialized(for sharedTarget: Household) async throws {

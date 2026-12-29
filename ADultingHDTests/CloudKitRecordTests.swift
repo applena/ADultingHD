@@ -265,6 +265,64 @@ final class CloudKitRecordTests: XCTestCase {
         XCTAssertEqual(decoded?.scheduledMonth, 4)
     }
 
+    // MARK: - Sync fingerprint
+
+    /// `CloudMirror` lists the synced task fields a second time. A field it
+    /// misses would never upload; one it adds would make tasks look unsent.
+    func testSyncFingerprintChangesExactlyWhenTheRecordDoes() throws {
+        let id = try XCTUnwrap(UUID(uuidString: "6B1B2C5E-0F5D-4C0B-9A54-2E6B5A3F7C11"))
+        let base = HouseholdTask(
+            id: id, name: "Dishes", description: "After dinner", room: "Kitchen",
+            frequency: .daily, estimatedMinutes: 10, difficulty: .easy, supplies: ["Soap"], isActive: true
+        )
+        let edits: [(field: String, isSynced: Bool, edit: (inout HouseholdTask) -> Void)] = [
+            ("name", true, { $0.name = "Wash dishes" }),
+            ("description", true, { $0.description = "" }),
+            ("room", true, { $0.room = "Bathroom" }),
+            ("frequency", true, { $0.frequency = .weekly }),
+            ("estimatedMinutes", true, { $0.estimatedMinutes = 20 }),
+            ("difficulty", true, { $0.difficulty = .hard }),
+            ("supplies", true, { $0.supplies = [] }),
+            ("isActive", true, { $0.isActive = false }),
+            ("lastCompleted", true, { $0.lastCompleted = Date(timeIntervalSince1970: 1_700_000_000) }),
+            ("defaultAssigneeId", true, { $0.defaultAssigneeId = id }),
+            ("isPersonal", true, { $0.isPersonal = true }),
+            ("scheduledWeekdays", true, { $0.scheduledWeekdays = [2] }),
+            ("scheduledDayOfMonth", true, { $0.scheduledDayOfMonth = 4 }),
+            ("scheduledMonth", true, { $0.scheduledMonth = 5 }),
+            ("checklist", true, { $0.checklist = [ChecklistItem(id: id, text: "Rinse")] }),
+            ("createdAt", false, { $0.createdAt = .distantPast }),
+            ("scheduledOverrideDate", false, { $0.scheduledOverrideDate = .distantFuture }),
+            ("templateID", false, { $0.templateID = "dishes" }),
+            ("createdBy", false, { $0.createdBy = id }),
+        ]
+        let baseRecord = base.toCKRecord(zoneID: zone.zoneID)
+        var coveredKeys: Set<String> = ["planningSchemaVersion"]
+        for (field, isSynced, edit) in edits {
+            var edited = base
+            edit(&edited)
+            let record = edited.toCKRecord(zoneID: zone.zoneID)
+            let changedKeys = Set(record.allKeys()).union(baseRecord.allKeys()).filter {
+                record[$0] as? NSObject != baseRecord[$0] as? NSObject
+            }
+            coveredKeys.formUnion(changedKeys)
+            XCTAssertEqual(!changedKeys.isEmpty, isSynced, "\(field) in the record")
+            XCTAssertEqual(
+                CloudMirror.fingerprint(of: edited) != CloudMirror.fingerprint(of: base), isSynced, "\(field) in the fingerprint"
+            )
+        }
+        var full = base
+        edits.forEach { $0.edit(&full) }
+        XCTAssertEqual(
+            Set(full.toCKRecord(zoneID: zone.zoneID).allKeys()).union(baseRecord.allKeys()).subtracting(coveredKeys), [],
+            "Add new record fields to `edits`"
+        )
+        // Saved on every device: see `CloudMirror.TaskSyncFields` before changing this.
+        XCTAssertEqual(
+            CloudMirror.fingerprint(of: base), "5d39faa5e16a271aa815aeef05efa2e3f68749fc3504d583bafeb8f97dbdddcb"
+        )
+    }
+
     func testTaskDecode_missingRequiredField_returnsNil() {
         let record = CKRecord(
             recordType: RecordType.task,
