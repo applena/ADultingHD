@@ -137,8 +137,10 @@ final class HouseholdWorkspaceStore {
             shouldLoadWorkspace = true
 
         case .replaceAndActivate(let removedID, let household):
-            index.households.removeAll { $0.id == removedID && $0.id != household.id }
-            if removedID != household.id { removedIDs.append(removedID) }
+            if removedID != household.id {
+                index.removeHousehold(removedID)
+                removedIDs.append(removedID)
+            }
             let isNew = upsert(household, profile: profile, in: &index)
             if isNew {
                 await seedEmptyWorkspace(for: household.id, mirror: household.taskMirror)
@@ -159,7 +161,7 @@ final class HouseholdWorkspaceStore {
                   index.households.contains(where: { $0.id == activeID }) else {
                 return Snapshot(householdIndex: currentIndex, workspaceUpdate: .unchanged)
             }
-            index.households.removeAll { $0.id == removedID }
+            index.removeHousehold(removedID)
             removedIDs.append(removedID)
             index.activeHouseholdId = activeID
             upsert(profile: profile, in: &index, householdID: activeID)
@@ -169,7 +171,7 @@ final class HouseholdWorkspaceStore {
             guard householdID != index.activeHouseholdId else {
                 return Snapshot(householdIndex: currentIndex, workspaceUpdate: .unchanged)
             }
-            index.households.removeAll { $0.id == householdID }
+            index.removeHousehold(householdID)
             removedIDs.append(householdID)
         }
 

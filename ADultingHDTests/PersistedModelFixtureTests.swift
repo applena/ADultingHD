@@ -4,7 +4,8 @@ import XCTest
 /// Saved data must keep decoding as the models change. `Fixtures/v1` is the
 /// on-disk shape as of December 2026; `v2` adds `TaskCompletion.isPersonal`
 /// and drops the index's personal-task id sets (#110); `v3` adds
-/// `UserProfile.retainedActiveDays` (#205). Fixtures are
+/// `UserProfile.retainedActiveDays` (#205); `v4` adds
+/// `HouseholdIndex.removedHouseholdIDs`. Fixtures are
 /// append-only: a model change adds a new folder, it never edits an old file.
 final class PersistedModelFixtureTests: XCTestCase {
     private let decoder: JSONDecoder = {
@@ -55,6 +56,19 @@ final class PersistedModelFixtureTests: XCTestCase {
         let index = try decoder.decode(HouseholdIndex.self, from: fixture("households", version: "v2"))
         XCTAssertEqual(index.households.first?.name, "Taylor's Home")
         XCTAssertTrue(index.legacyPrivateTaskIDs.isEmpty)
+        XCTAssertTrue(index.removedHouseholdIDs.isEmpty)
+    }
+
+    func testV4HouseholdIndexDecodes() throws {
+        let index = try decoder.decode(HouseholdIndex.self, from: fixture("households", version: "v4"))
+        XCTAssertEqual(index.households.count, 1)
+        XCTAssertEqual(index.removedHouseholdIDs.map(\.uuidString), ["77777777-7777-7777-7777-777777777777"])
+        let saved = try decoder.decode(HouseholdIndex.self, from: {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            return try encoder.encode(index)
+        }())
+        XCTAssertEqual(saved.removedHouseholdIDs, index.removedHouseholdIDs)
     }
 
     func testV1TasksDecode() throws {

@@ -103,6 +103,9 @@ actor TaskStore {
         return root
     }
 
+    /// iCloud is set up but not answering, so its copies can't be erased now.
+    var isICloudStalled: Bool { configuredICloudURL != nil && iCloudURL == nil }
+
     /// False while `url`'s iCloud folder is stalled (see `CloudPathProbe`).
     private func answering(_ url: URL) -> Bool {
         cloudProbe?.isReady(url) ?? true
@@ -935,7 +938,49 @@ actor TaskStore {
         if let iCloudURL {
             try? fileManager.removeItem(at: Self.householdDir(householdId, in: iCloudURL))
         }
+        eraseFromKeptCompletions(householdId)
         logger.info("Deleted household directory \(householdId.uuidString, privacy: .public)")
+    }
+
+    /// The copies kept beside the global history (`.pre-split`, `.bootstrap-`)
+    /// are never loaded or saved again, so a removed household is taken out of
+    /// them here. An unreadable `.recovery-` copy stays until a reset.
+    private func eraseFromKeptCompletions(_ householdId: UUID) {
+        let names = (try? fileManager.contentsOfDirectory(atPath: documentsURL.path)) ?? []
+        for name in names where name.hasPrefix(Self.completionsFilename + ".") {
+            let url = documentsURL.appendingPathComponent(name)
+            guard let data = try? Data(contentsOf: url),
+                  let saved = try? decoder.decode([TaskCompletion].self, from: data) else { continue }
+            let remaining = saved.filter { $0.householdId != householdId }
+            guard remaining.count < saved.count else { continue }
+            do {
+                try compactEncoder.encode(remaining).write(to: url, options: .atomic)
+            } catch {
+                logger.error("Could not erase a removed household from \(name, privacy: .public): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Deletes what is left of households removed on another device, or here
+    /// while iCloud was stalled. Returns whether there was anything.
+    func deleteLeftoverHouseholds(_ removedIDs: Set<UUID>) -> Bool {
+        let cloudRoot = iCloudURL
+        let leftovers = removedIDs.filter { id in
+            if fileManager.fileExists(atPath: Self.householdDir(id, in: documentsURL).path) { return true }
+            guard let cloud = cloudRoot.map({ Self.householdDir(id, in: $0) }), answering(cloud) else { return false }
+            return fileManager.fileExists(atPath: cloud.path)
+        }
+        for id in leftovers { deleteHouseholdDirectory(id) }
+        return !leftovers.isEmpty
+    }
+
+    /// Deletes the flat files migration copied into the household it created.
+    /// Only migration reads them.
+    func deleteMigratedFlatFiles() {
+        for file in [tasksURL, supplyStockURL, householdURL] {
+            try? fileManager.removeItem(at: file)
+            if let cloud = cloudURL(for: file.lastPathComponent) { try? fileManager.removeItem(at: cloud) }
+        }
     }
 
     // MARK: - Legacy household profiles file (migration only)
@@ -1130,7 +1175,7 @@ actor TaskStore {
     @discardableResult
     func resetAllData() -> Bool {
         let localCleared = removeAllItems(in: documentsURL)
-        let cloudCleared = iCloudURL.map { removeAllItems(in: $0) } ?? true
+        let cloudCleared = iCloudURL.map { removeAllItems(in: $0) } ?? (configuredICloudURL == nil)
         unreadableFiles.removeAll()
         writtenCompletions = [:]
         lastSavedActiveHouseholdId = nil

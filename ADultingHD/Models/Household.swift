@@ -231,11 +231,15 @@ struct HouseholdIndex: Codable {
     /// households since removed. Decoded but never written, like
     /// `Household.legacyPrivateTaskIDs`.
     private var legacyOrphanedTaskIDs: Set<UUID> = []
+    /// Households the user removed. The index is how their other devices
+    /// learn to erase a household's files; one merely missing from it may
+    /// have been lost to a replaced index and keeps them (#99).
+    private(set) var removedHouseholdIDs: Set<UUID> = []
 
     static let currentSchemaVersion = 5
 
     private enum CodingKeys: String, CodingKey {
-        case households, activeHouseholdId, schemaVersion, orphanedPersonalTaskIDs
+        case households, activeHouseholdId, schemaVersion, orphanedPersonalTaskIDs, removedHouseholdIDs
     }
 
     init(households: [Household], activeHouseholdId: UUID, schemaVersion: Int) {
@@ -250,6 +254,7 @@ struct HouseholdIndex: Codable {
         activeHouseholdId = try container.decode(UUID.self, forKey: .activeHouseholdId)
         schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
         legacyOrphanedTaskIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .orphanedPersonalTaskIDs) ?? []
+        removedHouseholdIDs = try container.decodeIfPresent(Set<UUID>.self, forKey: .removedHouseholdIDs) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -257,6 +262,23 @@ struct HouseholdIndex: Codable {
         try container.encode(households, forKey: .households)
         try container.encode(activeHouseholdId, forKey: .activeHouseholdId)
         try container.encode(schemaVersion, forKey: .schemaVersion)
+        // Sorted, so an unchanged index keeps the same bytes.
+        if !removedHouseholdIDs.isEmpty {
+            try container.encode(removedHouseholdIDs.map(\.uuidString).sorted(), forKey: .removedHouseholdIDs)
+        }
+    }
+
+    /// Unlists a household and records that the user removed it.
+    mutating func removeHousehold(_ id: UUID) {
+        households.removeAll { $0.id == id }
+        removedHouseholdIDs.insert(id)
+    }
+
+    /// Records every household of `previous` as removed, for the index that
+    /// starts over after a reset.
+    mutating func recordRemoval(ofAllIn previous: HouseholdIndex) {
+        removedHouseholdIDs.formUnion(previous.removedHouseholdIDs)
+        removedHouseholdIDs.formUnion(previous.households.map(\.id))
     }
 
     /// Every task id an older build's index kept private, in any household

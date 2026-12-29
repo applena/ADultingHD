@@ -147,6 +147,21 @@ splits households into two groups instead of guessing from either signal:
 A confirmed share still guarantees revocation before local deletion, exactly
 as before; only the ambiguous, likely-never-shared case is best-effort.
 
+Removing a household also erases the copies kept outside its folder: its
+completions in the global history and in the copies set aside beside it
+(`completions.json.pre-split`, `.bootstrap-*`), and, for the household that
+migration created, the flat files it came from. `households.json` records the
+id in `removedHouseholdIDs`, and a reset records every household. Each of the
+user's devices deletes the folders, flat files and cached zones of those ids
+on its next load, which also covers iCloud files left behind while iCloud Drive was
+stalled. A household that is only missing from the index keeps its files,
+since a replaced index is recovered from them
+([#99](https://github.com/applena/ADultingHD/issues/99)).
+
+A reset is cancelled before anything is deleted while iCloud Drive is stalled,
+because its synced files could not be erased. Unreadable files preserved as
+`*.recovery-*` stay on the device until a reset there.
+
 ### Unsent invites and Stop Sharing
 
 When the invite sheet closes without sending, or after Stop Sharing,

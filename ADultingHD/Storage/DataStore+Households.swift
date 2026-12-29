@@ -36,6 +36,7 @@ extension DataStore {
             notificationManager?.reconcileTaskReminders()
         }
         if let removed {
+            await deleteFlatFilesOfARemovedHousehold(in: snapshot.householdIndex)
             ckSync.forgetZoneCache(for: removed)
             cloudSync.forget(householdID: removed.id)
             lostAccessHouseholdIDs.remove(removed.id)
@@ -56,6 +57,29 @@ extension DataStore {
         // Even with nothing loaded for it: a stale global copy, ignored while
         // the household had its own file, would otherwise load again.
         await saveCurrentWorkspaceWhileSerialized(enqueuesCloudPush: false)
+    }
+
+    /// A household removed on another of the user's devices, or here while
+    /// iCloud was stalled, still has files and a cached zone on this device.
+    func eraseHouseholdsRemovedElsewhere(in index: HouseholdIndex) async {
+        let removed = index.removedHouseholdIDs.subtracting(index.households.map(\.id))
+        guard !removed.isEmpty, await store.deleteLeftoverHouseholds(removed) else { return }
+        await deleteFlatFilesOfARemovedHousehold(in: index)
+        ckSync.forgetZoneCaches(except: index.households)
+        for id in removed {
+            cloudSync.forget(householdID: id)
+            lostAccessHouseholdIDs.remove(id)
+        }
+    }
+
+    /// The flat files from before households belong to the one migration
+    /// created. Once it is no longer listed, nothing needs them.
+    private func deleteFlatFilesOfARemovedHousehold(in index: HouseholdIndex) async {
+        let migratedID = defaults.string(forKey: PrefKey.defaultHouseholdId)
+        guard !index.households.contains(where: {
+            $0.zoneName == ZoneName.household || $0.id.uuidString == migratedID
+        }) else { return }
+        await store.deleteMigratedFlatFiles()
     }
 
     /// Creates a new household and makes it active. UI gates this on Pro for

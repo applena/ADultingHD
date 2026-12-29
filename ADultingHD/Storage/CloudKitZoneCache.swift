@@ -110,6 +110,18 @@ final class CloudKitZoneCache {
         try? FileManager.default.removeItem(at: fileURL(key, in: directory))
     }
 
+    /// Drops every cached zone not in `keys`.
+    func removeAll(except keys: Set<String>) {
+        for key in Set(zones.keys).subtracting(keys) { remove(key) }
+        guard let directory,
+              let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        else { return }
+        let kept = Set(keys.map { fileURL($0, in: directory).lastPathComponent })
+        for file in files where !kept.contains(file.lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     func removeAll() {
         for key in Set(zones.keys).union(removals.keys) {
             removals[key, default: 0] += 1

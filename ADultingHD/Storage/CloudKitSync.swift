@@ -1065,6 +1065,11 @@ final class CloudKitSync {
         zoneCache.remove(zoneKey(for: household))
     }
 
+    /// Drops the cached zones of every household not in `households`.
+    func forgetZoneCaches(except households: [Household]) {
+        zoneCache.removeAll(except: Set(households.map(zoneKey)))
+    }
+
     /// Drops every cached zone copy (in memory and on disk).
     func forgetAllZoneCaches() {
         zoneCache.removeAll()

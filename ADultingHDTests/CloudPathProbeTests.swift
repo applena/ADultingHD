@@ -4,11 +4,15 @@ import XCTest
 /// A stalled iCloud Drive must not hold launch: storage falls back to the
 /// local copies and reloads once iCloud answers.
 final class CloudPathProbeTests: XCTestCase {
-    /// A touch that blocks until `release()`, like iCloud Drive indexing.
+    /// Touches block until `release()`, like iCloud Drive indexing; from then
+    /// on every folder answers.
     private final class Stall: Sendable {
         private let gate = DispatchSemaphore(value: 0)
         let recovered = XCTestExpectation(description: "iCloud answered")
-        func touch(_: URL) { gate.wait() }
+        func touch(_: URL) {
+            gate.wait()
+            gate.signal()
+        }
         func release() { gate.signal() }
     }
 
@@ -68,5 +72,74 @@ final class CloudPathProbeTests: XCTestCase {
         let waiting = await store.isAwaitingCloudReconciliation
         XCTAssertTrue(waiting, "iCloud may hold the user's index; the bootstrap must not replace it later")
         XCTAssertFalse(FileManager.default.fileExists(atPath: cloud.appendingPathComponent("households.json").path))
+    }
+
+    /// Reset must not report success with the synced copies still in iCloud.
+    @MainActor
+    func testResetWaitsForAStalledICloudInsteadOfLeavingItsCopies() async throws {
+        let root = try temporaryDirectory()
+        let local = root.appendingPathComponent("local")
+        let cloud = root.appendingPathComponent("cloud")
+        let index = TestFixtures.householdIndex(named: "Home")
+        await TaskStore(directory: local, cloudDirectory: cloud).saveHouseholdIndex(index)
+        let files = [local, cloud].map { $0.appendingPathComponent("households.json").path }
+
+        let stall = Stall()
+        let sync = CloudKitSync(owned: FakeRecordDatabase(), joined: FakeRecordDatabase(), zoneCacheDirectory: nil)
+        sync.isAvailable = false
+        let app = DataStore.isolated(
+            store: TaskStore(directory: local, cloudDirectory: cloud, cloudProbe: stalledProbe(stall)), ckSync: sync
+        )
+        await app.load()
+        do {
+            try await app.resetAll()
+            XCTFail("Reset reported success while iCloud was not answering")
+        } catch {}
+        for file in files { XCTAssertTrue(FileManager.default.fileExists(atPath: file), "Nothing is deleted yet") }
+        XCTAssertEqual(app.activeHouseholdId, index.activeHouseholdId)
+
+        stall.release()
+        await fulfillment(of: [stall.recovered], timeout: 2)
+        try await app.resetAll()
+        let left = try Data(contentsOf: cloud.appendingPathComponent("households.json"))
+        XCTAssertFalse(String(decoding: left, as: UTF8.self).contains("\"Home\""))
+    }
+
+    /// Leaving a household can't wait for iCloud, so its synced files are
+    /// erased by the reload that follows once iCloud answers.
+    @MainActor
+    func testAHouseholdRemovedWhileICloudIsStalledIsErasedOnceItAnswers() async throws {
+        let root = try temporaryDirectory()
+        let local = root.appendingPathComponent("local")
+        let cloud = root.appendingPathComponent("cloud")
+        let index = TestFixtures.householdIndex(named: "Home")
+        let home = index.activeHouseholdId
+        let before = TaskStore(directory: local, cloudDirectory: cloud)
+        await before.saveHouseholdIndex(index)
+        await before.saveTasks([], for: home, mirror: .all)
+        let synced = cloud.appendingPathComponent("households/\(home.uuidString)").path
+        XCTAssertTrue(FileManager.default.fileExists(atPath: synced))
+
+        let stall = Stall()
+        let sync = CloudKitSync(owned: FakeRecordDatabase(), joined: FakeRecordDatabase(), zoneCacheDirectory: nil)
+        sync.isAvailable = false
+        let app = DataStore.isolated(
+            store: TaskStore(directory: local, cloudDirectory: cloud, cloudProbe: stalledProbe(stall)), ckSync: sync
+        )
+        await app.load()
+        try await app.deleteHousehold(home)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: synced), "iCloud is still stalled")
+
+        stall.release()
+        await fulfillment(of: [stall.recovered], timeout: 2)
+        // Each folder is probed on its own, and the app reloads whenever one
+        // that was late answers.
+        for _ in 0..<50 where FileManager.default.fileExists(atPath: synced) {
+            await app.load()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: synced))
+        XCTAssertFalse(app.listHouseholds().contains { $0.id == home })
     }
 }
