@@ -274,6 +274,9 @@ struct HouseholdIndex: Codable {
         removedHouseholdIDs.insert(id)
     }
 
+    /// Removed and not listed again: what every device erases.
+    var householdIDsToErase: Set<UUID> { removedHouseholdIDs.subtracting(households.map(\.id)) }
+
     /// Records every household of `previous` as removed, for the index that
     /// starts over after a reset.
     mutating func recordRemoval(ofAllIn previous: HouseholdIndex) {

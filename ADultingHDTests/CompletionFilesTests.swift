@@ -483,6 +483,53 @@ final class CompletionFilesTests: XCTestCase {
         XCTAssertEqual(try decoded(copy).map(\.id), [kept.id])
     }
 
+    @MainActor
+    func testAFailedErasureIsRetriedOnTheNextLoad() async throws {
+        let (local, cloud) = try roots()
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        var index = TestFixtures.householdIndex(named: "Home")
+        index.removeHousehold(home)
+        await store.saveHouseholdIndex(index)
+        let parent = local.appendingPathComponent("households")
+        try FileManager.default.createDirectory(at: householdFile("", in: local), withIntermediateDirectories: true)
+        func setPermissions(_ mode: Int) throws {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: parent.path)
+        }
+        try setPermissions(0o500)
+        let app = DataStore.isolated(store: store)
+        await app.load()
+        XCTAssertTrue(exists("households/\(home.uuidString)", in: local))
+
+        try setPermissions(0o700)
+        await app.load()
+
+        XCTAssertFalse(exists("households/\(home.uuidString)", in: local))
+    }
+
+    /// An older build on another device can write a removed household's
+    /// history back into the global file, which every load reads.
+    @MainActor
+    func testARemovedHouseholdsHistoryWrittenBackByAnotherDeviceIsErased() async throws {
+        let fixture = try await fixture()
+        let removed = fixture.app.activeHouseholdId
+        let me = fixture.app.profile.id
+        try await fixture.app.deleteHousehold(removed)
+        let mine = TestFixtures.completion(profileId: me, householdId: removed)
+        let theirs = completion("Theirs", household: removed)
+        let orphan = completion("Legacy", household: UUID())
+        let store = TaskStore(directory: fixture.local, cloudDirectory: fixture.cloud)
+        await store.saveCompletions([mine, theirs, orphan], mirrors: [:])
+
+        let app = DataStore.isolated(store: store, ckSync: fixture.sync)
+        await app.load()
+
+        XCTAssertEqual(app.completions.map(\.id), [orphan.id])
+        XCTAssertEqual(app.profile.currentStreak, 1, "The user's own days still count")
+        for root in [fixture.local, fixture.cloud] {
+            XCTAssertEqual(try decoded(root.appendingPathComponent("completions.json")).map(\.id), [orphan.id])
+        }
+    }
+
     /// An index can also lose a household by being replaced (#99); its files
     /// are then the only way to recover it.
     @MainActor

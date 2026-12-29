@@ -932,20 +932,34 @@ actor TaskStore {
         mirrorToCloud(data, at: cloudURL(for: Self.indexFilename), after: householdIndexURL, changed: changed)
     }
 
-    func deleteHouseholdDirectory(_ householdId: UUID) {
+    /// Erases a removed household's folders, here and in iCloud, and its
+    /// history in the kept copies. Returns false if something is left, such
+    /// as iCloud's folder while iCloud is stalled.
+    @discardableResult
+    func deleteHouseholdDirectory(_ householdId: UUID) -> Bool {
         writtenCompletions[householdId] = nil
-        try? fileManager.removeItem(at: Self.householdDir(householdId, in: documentsURL))
-        if let cloud = iCloudURL.map({ Self.householdDir(householdId, in: $0) }), answering(cloud) {
-            try? fileManager.removeItem(at: cloud)
+        var folders = [Self.householdDir(householdId, in: documentsURL)]
+        var reachesICloud = !isICloudStalled
+        if let cloud = iCloudURL.map({ Self.householdDir(householdId, in: $0) }) {
+            if answering(cloud) { folders.append(cloud) } else { reachesICloud = false }
         }
-        eraseFromKeptCompletions(householdId)
-        logger.info("Deleted household directory \(householdId.uuidString, privacy: .public)")
+        for folder in folders { try? fileManager.removeItem(at: folder) }
+        let foldersErased = !folders.contains { fileManager.fileExists(atPath: $0.path) }
+        let copiesErased = eraseFromKeptCompletions(householdId)
+        let erased = reachesICloud && foldersErased && copiesErased
+        if erased {
+            logger.info("Deleted household directory \(householdId.uuidString, privacy: .public)")
+        } else {
+            logger.error("Could not fully delete household \(householdId.uuidString, privacy: .public)")
+        }
+        return erased
     }
 
     /// The copies kept beside the global history (`.pre-split`, `.bootstrap-`)
     /// are never loaded or saved again, so a removed household is taken out of
     /// them here. An unreadable `.recovery-` copy stays until a reset.
-    private func eraseFromKeptCompletions(_ householdId: UUID) {
+    private func eraseFromKeptCompletions(_ householdId: UUID) -> Bool {
+        var erased = true
         let names = (try? fileManager.contentsOfDirectory(atPath: documentsURL.path)) ?? []
         for name in names where name.hasPrefix(Self.completionsFilename + ".") {
             let url = documentsURL.appendingPathComponent(name)
@@ -957,17 +971,10 @@ actor TaskStore {
                 try compactEncoder.encode(remaining).write(to: url, options: .atomic)
             } catch {
                 logger.error("Could not erase a removed household from \(name, privacy: .public): \(error.localizedDescription)")
+                erased = false
             }
         }
-    }
-
-    /// Deletes what is left of households removed on another device, or here
-    /// while iCloud was stalled. Returns false while iCloud's copies can't be
-    /// reached, so the caller tries again.
-    func eraseRemovedHouseholds(_ removedIDs: Set<UUID>) -> Bool {
-        for id in removedIDs { deleteHouseholdDirectory(id) }
-        guard let cloudRoot = iCloudURL else { return configuredICloudURL == nil }
-        return removedIDs.allSatisfy { answering(Self.householdDir($0, in: cloudRoot)) }
+        return erased
     }
 
     /// Deletes the flat files migration copied into the household it created.

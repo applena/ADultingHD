@@ -47,28 +47,34 @@ extension DataStore {
     /// Drops every member's completions in a household being removed, in
     /// memory and on disk, including the global, iCloud-mirrored file.
     private func eraseHistory(of removedID: UUID) async {
-        // Removing a household promises to leave the streak alone, and streaks
-        // are recomputed from history. The profile is saved before the
-        // completions, so a crash loses no days.
-        let ownDays = personalCompletions.filter { $0.householdId == removedID }.map(\.completedAt)
-        if !ownDays.isEmpty {
-            profile.retainedActiveDays = Recurrence.onePerDay(profile.retainedActiveDays + ownDays)
-        }
-        completions.removeAll { $0.householdId == removedID }
+        Self.eraseHistory(of: [removedID], from: &completions, keepingActiveDaysIn: &profile)
         // Even with nothing loaded for it: a stale global copy, ignored while
         // the household had its own file, would otherwise load again.
         await saveCurrentWorkspaceWhileSerialized(enqueuesCloudPush: false)
     }
 
+    /// Removing a household promises to leave the streak alone, and streaks
+    /// are recomputed from history, so the user's own active days are kept.
+    /// Save the profile before the completions, so a crash loses no days.
+    static func eraseHistory(
+        of removedIDs: Set<UUID>, from completions: inout [TaskCompletion], keepingActiveDaysIn profile: inout UserProfile
+    ) {
+        let removed = completions.filter { $0.householdId.map(removedIDs.contains) ?? false }
+        let ownDays = removed.filter { $0.isBy(profile.id) }.map(\.completedAt)
+        if !ownDays.isEmpty {
+            profile.retainedActiveDays = Recurrence.onePerDay(profile.retainedActiveDays + ownDays)
+        }
+        completions.removeAll { $0.householdId.map(removedIDs.contains) ?? false }
+    }
+
     /// A household removed on another of the user's devices, or here while
     /// iCloud was stalled, still has files and a cached zone on this device.
-    /// Runs once per launch for each household, or again until iCloud answers.
+    /// Runs once per launch for each household, or again until it succeeds.
     func eraseHouseholdsRemovedElsewhere(in index: HouseholdIndex) async {
-        let removed = index.removedHouseholdIDs
-            .subtracting(index.households.map(\.id)).subtracting(erasedHouseholdIDs)
+        let removed = index.householdIDsToErase.subtracting(erasedHouseholdIDs)
         guard !removed.isEmpty else { return }
         if flatFilesBelong(toOneOf: removed) { await store.deleteMigratedFlatFiles() }
-        if await store.eraseRemovedHouseholds(removed) { erasedHouseholdIDs.formUnion(removed) }
+        for id in removed where await store.deleteHouseholdDirectory(id) { erasedHouseholdIDs.insert(id) }
         // A joined household's zone can't be told from its id. Dropping the
         // cache of one that is merely missing costs only a full fetch.
         ckSync.forgetZoneCaches(except: index.households)

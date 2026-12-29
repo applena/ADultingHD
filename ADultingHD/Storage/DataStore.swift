@@ -447,7 +447,15 @@ final class DataStore {
         async let loadedProfile = store.loadProfile()
         async let loadedCompletions = store.loadCompletions(mirrors: mirrors)
 
-        let (resolvedTasks, resolvedProfile, resolvedCompletions) = await (loadedTasks, loadedProfile, loadedCompletions)
+        var (resolvedTasks, resolvedProfile, resolvedCompletions) = await (loadedTasks, loadedProfile, loadedCompletions)
+        // A device on an older build can write a removed household's history
+        // back into the global file.
+        let erasedIDs = loadedIndex.householdIDsToErase
+        if resolvedCompletions.contains(where: { $0.householdId.map(erasedIDs.contains) ?? false }) {
+            Self.eraseHistory(of: erasedIDs, from: &resolvedCompletions, keepingActiveDaysIn: &resolvedProfile)
+            await store.saveProfile(resolvedProfile)
+            await store.saveCompletions(resolvedCompletions, mirrors: mirrors)
+        }
         let resolvedStock = await store.loadSupplyStock(
             for: activeId,
             mirror: activeMirror,
