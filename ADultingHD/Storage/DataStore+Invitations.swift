@@ -14,7 +14,7 @@ extension DataStore {
               householdIndex.households.contains(where: \.isCloudBacked) else { return }
         await ckSync.setup()
         guard ckSync.isAvailable else {
-            cloudSyncProblem = .iCloudUnavailable
+            cloudSyncProblems[activeHouseholdId] = .iCloudUnavailable
             return
         }
         defaults.set(true, forKey: PrefKey.householdSharingEnabled)
@@ -23,6 +23,7 @@ extension DataStore {
             await ckSync.setupSubscriptions(for: household)
         }
         await pullFromCloudKit()
+        await retryInactiveHouseholdPushes()
     }
 
     func stageIncomingHouseholdShare(url: URL) async {

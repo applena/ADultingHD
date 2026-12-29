@@ -24,7 +24,7 @@ extension DataStore {
         queuedRemoteChangePull = nil
         guard activeHousehold.isCloudBacked else { return .noData }
         guard ckSync.isAvailable else {
-            cloudSyncProblem = .iCloudUnavailable
+            cloudSyncProblems[activeHouseholdId] = .iCloudUnavailable
             return .failed
         }
         return await pullFromCloudKit() ? .newData : .failed

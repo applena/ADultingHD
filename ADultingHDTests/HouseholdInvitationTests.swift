@@ -330,7 +330,7 @@ final class HouseholdInvitationTests: XCTestCase {
         dishes.name = "Wash dishes"
         await data.updateTask(dishes)
         await data.waitForCloudPushes()
-        XCTAssertEqual(data.cloudSyncProblem, .unsentChanges)
+        XCTAssertEqual(data.cloudSyncProblems[data.activeHouseholdId], .unsentChanges)
 
         try await data.mergeChores(from: sourceID, into: data.activeHouseholdId)
         await data.waitForCloudPushes()

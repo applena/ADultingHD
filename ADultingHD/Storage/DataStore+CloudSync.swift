@@ -67,6 +67,10 @@ extension DataStore {
     /// Call with the workspace lock held; the network work happens later.
     func enqueueCloudPush(for householdID: UUID) {
         guard let target = cloudKitSyncTarget(for: householdID) else { return }
+        enqueueCloudPush(to: target, tasks: tasks, supplyStock: supplyStock)
+    }
+
+    private func enqueueCloudPush(to target: Household, tasks: [HouseholdTask], supplyStock: [String: SupplyStock]) {
         let sharedTasks = tasks.filter { !$0.isPersonal }
         cloudSync.enqueue(.init(
             target: target,
@@ -78,11 +82,35 @@ extension DataStore {
         ))
     }
 
-    func cloudPushFinished(failed: Bool) {
+    func cloudPushFinished(for householdID: UUID, failed: Bool) {
         if failed {
-            cloudSyncProblem = .unsentChanges
-        } else if cloudSyncProblem == .unsentChanges {
-            cloudSyncProblem = nil
+            cloudSyncProblems[householdID] = .unsentChanges
+        } else if cloudSyncProblems[householdID] == .unsentChanges {
+            cloudSyncProblems[householdID] = nil
+        }
+    }
+
+    /// Queue what the other shared homes on this device still owe their
+    /// zones, from their saved files. Nothing else retries them until they
+    /// are active again. The coordinator queues nothing for a home that
+    /// matches what it last sent.
+    func retryInactiveHouseholdPushes() async {
+        for id in householdIndex.households.map(\.id) {
+            // Serialized per home, so it can't be switched to or removed while
+            // its files are read, and a tap waits for one home at most.
+            await householdWorkspaceStore.withSerializedAccess {
+                guard id != activeHouseholdId, !lostAccessHouseholdIDs.contains(id),
+                      let target = cloudKitSyncTarget(for: id) else { return }
+                let savedTasks = await store.loadTasks(for: id, mirror: target.taskMirror)
+                let savedStock = await store.loadSupplyStock(
+                    for: id,
+                    mirror: target.taskMirror,
+                    sharedSupplies: Self.sharedSupplyNames(in: savedTasks)
+                )
+                // Loads what the last session left unsent.
+                _ = await cloudSync.syncState(for: id)
+                enqueueCloudPush(to: target, tasks: savedTasks, supplyStock: savedStock)
+            }
         }
     }
 
@@ -128,7 +156,7 @@ extension DataStore {
             }
             guard let position = householdIndex.households.firstIndex(where: { $0.id == target.id }) else { return }
             editHouseholdIndex { $0.households[position].shareRecordName = nil }
-            cloudSyncProblem = nil
+            cloudSyncProblems[target.id] = nil
             await store.saveHouseholdIndex(householdIndex)
         }
     }
@@ -290,12 +318,12 @@ extension DataStore {
             if !target.ownerIsCurrentUser, CloudKitSync.meansAccessLost(error) {
                 lostAccessHouseholdIDs.insert(target.id)
             } else {
-                cloudSyncProblem = .unreachable
+                cloudSyncProblems[target.id] = .unreachable
             }
             return false
         }
         lostAccessHouseholdIDs.remove(target.id)
-        let skipRedundantPush = hadBaseline && cloudSyncProblem == .unsentChanges
+        let skipRedundantPush = hadBaseline && cloudSyncProblems[target.id] == .unsentChanges
         let applied = await applyCloudKitPayloadWhileSerialized(
             payload,
             for: target,
@@ -308,7 +336,7 @@ extension DataStore {
         let remainingUnsent = await cloudSync.unsentChanges(
             for: target.id, tasks: tasks, supplyStock: supplyStock
         )
-        cloudSyncProblem = await cloudSync.hasUnsentSyncWork(
+        cloudSyncProblems[target.id] = await cloudSync.hasUnsentSyncWork(
             for: target.id, unsent: remainingUnsent
         ) ? .unsentChanges : nil
         return true
@@ -325,7 +353,7 @@ extension DataStore {
         guard isHouseholdSharingEnabled, activeHousehold.isCloudBacked else { return true }
         await ckSync.setup()
         guard ckSync.isAvailable else {
-            cloudSyncProblem = .iCloudUnavailable
+            cloudSyncProblems[activeHouseholdId] = .iCloudUnavailable
             return false
         }
         return await pullFromCloudKit()
