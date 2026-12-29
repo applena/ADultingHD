@@ -79,7 +79,9 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
         deleteResults: [CKRecord.ID: Result<Void, any Error>]
     ) {
         if !recordIDsToDelete.isEmpty { await whileDeleting?() }
-        let rejected = recordsToSave.contains { rejectedRecordNames.contains($0.recordID.recordName) }
+        let deletionFails = failingDeletions && !recordIDsToDelete.isEmpty
+        // Custom-zone writes are atomic, so one failure rejects the batch.
+        let rejected = deletionFails || recordsToSave.contains { rejectedRecordNames.contains($0.recordID.recordName) }
         lock.withLock {
             _requests.append(Request(
                 saved: recordsToSave.map(\.recordID.recordName).sorted(),
@@ -96,7 +98,7 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
                     }
                 }
             }
-            if persistSavesToStored, !failingDeletions, !recordIDsToDelete.isEmpty, !(atomically && rejected) {
+            if persistSavesToStored, !deletionFails, !recordIDsToDelete.isEmpty, !(atomically && rejected) {
                 let deletedIDs = Set(recordIDsToDelete)
                 for key in stored.keys {
                     stored[key]?.removeAll { deletedIDs.contains($0.recordID) }
@@ -113,7 +115,7 @@ final class FakeRecordDatabase: CloudKitRecordDatabase, @unchecked Sendable {
                 saves[record.recordID] = .failure(CKError(.batchRequestFailed))
             }
         }
-        let deletion: Result<Void, any Error> = failingDeletions ? .failure(CKError(.networkFailure)) : .success(())
+        let deletion: Result<Void, any Error> = deletionFails ? .failure(CKError(.networkFailure)) : .success(())
         let deletes = Dictionary(uniqueKeysWithValues: recordIDsToDelete.map { ($0, deletion) })
         return (saves, deletes)
     }
@@ -749,12 +751,21 @@ final class CloudKitPushTests: XCTestCase {
         owned.zoneNames = [household.zoneName]
         owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zoneID(household))]
 
+        // A chore added here hasn't reached the zone.
+        let vacuum = task("Vacuum")
+        owned.rejectedRecordNames = [vacuum.id.uuidString]
+        await data.addCustomTask(vacuum)
+
         try await data.reconcileZoneBeforeSharing(household)
+        XCTAssertEqual(Set(data.tasks.map(\.name)), ["Wash dishes", "Vacuum"])
+        owned.rejectedRecordNames = []
+        // The housemate renames it again before the snapshot goes up.
+        dishes.name = "Wash and dry dishes"
+        owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zoneID(household))]
         try await data.uploadInitialShareSnapshotWhileSerialized(for: household)
 
         let zoneTasks = owned.stored[RecordType.task]?.compactMap { $0["name"] as? String }
-        XCTAssertEqual(zoneTasks, ["Wash dishes"])
-        XCTAssertEqual(data.tasks.map(\.name), ["Wash dishes"])
+        XCTAssertEqual(Set(zoneTasks ?? []), ["Wash and dry dishes", "Vacuum"])
         XCTAssertTrue(owned.deletedZoneNames.isEmpty)
     }
 
@@ -768,9 +779,13 @@ final class CloudKitPushTests: XCTestCase {
             XCTFail("The snapshot must not replace records this device could not read")
         } catch CloudKitSyncError.shareCreationFailed { }
 
-        // Nothing to read: another device removed the zone.
+        // Another device removed the zone: the new one gets everything again.
         owned.zoneNames = []
+        owned.zoneError = nil
         try await data.reconcileZoneBeforeSharing(household)
+        owned.reset()
+        try await data.uploadInitialShareSnapshotWhileSerialized(for: household)
+        XCTAssertEqual(owned.savedRecords.compactMap { $0["name"] as? String }.filter { $0 == "Dishes" }, ["Dishes"])
         XCTAssertEqual(data.tasks.map(\.name), ["Dishes"])
     }
 
@@ -787,6 +802,8 @@ final class CloudKitPushTests: XCTestCase {
         owned.reset()
 
         let household = data.activeHousehold
+        // Sharing a home for the first time, or again, starts with no baseline.
+        await data.cloudSync.updateSyncState(for: household.id) { $0 = CloudSyncState() }
         let zone = zoneID(household)
         // Simulate a stale cloud-only supply record uploaded by an older client
         // that is absent from both local tasks and local supplyStock.

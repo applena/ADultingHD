@@ -264,8 +264,8 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   `CloudMerge.apply`, with its input built by `DataStore.cloudMergeInput`: pulls,
   accepting an invitation again, and bringing chores into a joined home. Each
   waits for queued pushes first, and keeps unsent edits and unconfirmed
-  deletions. Inviting someone else to an already shared home pulls before it
-  uploads the snapshot, because the snapshot replaces every record it covers.
+  deletions. Inviting someone else to an already shared home pulls first, then
+  uploads only the chores and supplies the zone lacks.
 - **Deletions.** Deleting a task or undoing a completion adds its id to the
   household's `CloudSyncState.pendingDeletions`; the next push deletes the
   record. Each pull records the zone's task and completion ids in

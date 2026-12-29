@@ -436,6 +436,7 @@ final class CloudKitSync {
         supplyStock: [String: SupplyStock] = [:],
         deleting deletedIDs: Set<UUID> = [],
         deletingSupplies deletedSupplyNames: Set<String> = [],
+        skipping confirmedTaskIDs: Set<UUID> = [],
         household: Household
     ) async throws {
         guard isAvailable else {
@@ -473,7 +474,8 @@ final class CloudKitSync {
             .filter { $0.recordType == RecordType.supplyStock && !sharedSupplyRecordIDs.contains($0.recordID) }
             .map(\.recordID)
         let shareableSupplyStock = DataStore.shareableSupplyStock(supplyStock, for: sharedTasks)
-        let records = sharedTasks.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
+        let records = sharedTasks.filter { !confirmedTaskIDs.contains($0.id) }
+            .map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
             + completions.filter { !$0.isPersonal }.map { $0.toCKRecord(zoneID: zoneID, parentRecordID: rootID) }
             + SupplyStockRecord.records(shareableSupplyStock, zoneID: zoneID, parentRecordID: rootID)
             // Other members' cached profiles may be stale. Only their own

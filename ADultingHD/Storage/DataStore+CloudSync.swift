@@ -149,9 +149,14 @@ extension DataStore {
         // send an invite at any time.
         guard try await !ckSync.ownedShareHasParticipants(for: target) else { return false }
         try await ckSync.removeHouseholdCloudData(for: target)
-        await cloudSync.forgetMirror(of: target.id)
-        await cloudSync.updateSyncState(for: target.id) { $0 = CloudSyncState() }
+        await forgetZone(of: target.id)
         return true
+    }
+
+    /// The household's zone is gone: forget what this device knew about it.
+    private func forgetZone(of householdID: UUID) async {
+        await cloudSync.forgetMirror(of: householdID)
+        await cloudSync.updateSyncState(for: householdID) { $0 = CloudSyncState() }
     }
 
     /// Lets queued pushes land before a pull or cloud cleanup reads the zone.
@@ -557,21 +562,26 @@ extension DataStore {
         )
     }
 
-    /// The snapshot an invite uploads replaces every record it covers. For a
+    /// The snapshot an invite uploads replaces the records it covers. For a
     /// home that isn't shared, drop any leftover zone first. For one that is,
     /// pull first, so inviting someone else can't undo housemates' changes
-    /// this device hasn't seen. A missing zone has nothing to pull; creating
-    /// the share recreates it.
+    /// this device hasn't seen. If that zone is gone, creating the share makes
+    /// a new one that needs everything again.
     func reconcileZoneBeforeSharing(_ target: Household) async throws {
-        if target.shareRecordName == nil {
+        guard target.shareRecordName != nil else {
             try await discardUnsharedZone(of: target)
-        } else if try await ckSync.hasCloudZone(for: target) {
-            guard await pullSerializedWorkspaceFromCloudKit(for: target) else {
-                throw CloudKitSyncError.shareCreationFailed(
-                    detail: "the household's latest changes could not be read; try again"
-                )
-            }
+            return
         }
+        guard try await ckSync.hasCloudZone(for: target) else {
+            await forgetZone(of: target.id)
+            return
+        }
+        guard await pullSerializedWorkspaceFromCloudKit(for: target) else {
+            throw CloudKitSyncError.shareCreationFailed(
+                detail: "the household's latest changes could not be read; try again"
+            )
+        }
+        await waitForCloudPushes()
     }
 
     func uploadInitialShareSnapshotWhileSerialized(for sharedTarget: Household) async throws {
@@ -588,13 +598,25 @@ extension DataStore {
         let personalRecordIDs = Set(tasks.filter(\.isPersonal).map(\.id))
             .union(completions.filter { $0.isPersonal && $0.householdId == sharedTarget.id }.map(\.id))
         let personalOnlySupplies = Self.personalOnlySupplyNames(in: tasks, supplyStock: supplyStock)
+        // Once a pull has recorded what the zone holds, send only what it
+        // lacks, so a change a housemate makes meanwhile isn't replaced.
+        var confirmedTaskIDs: Set<UUID> = []
+        var stockToSend = shareableStock
+        if await cloudSync.hasBaseline(for: sharedTarget.id) {
+            let unsent = await cloudSync.unsentChanges(
+                for: sharedTarget.id, tasks: sharedTasks, supplyStock: shareableStock
+            )
+            confirmedTaskIDs = Set(sharedTasks.map(\.id)).subtracting(unsent.taskIDs)
+            stockToSend = shareableStock.filter { unsent.supplyNames.contains($0.key) }
+        }
         try await ckSync.uploadInitialShareSnapshot(
             tasks: sharedTasks,
             profile: profile,
             completions: shareableCompletions,
-            supplyStock: shareableStock,
+            supplyStock: stockToSend,
             deleting: personalRecordIDs,
             deletingSupplies: personalOnlySupplies,
+            skipping: confirmedTaskIDs,
             household: sharedTarget
         )
         await cloudSync.recordShareSnapshot(
