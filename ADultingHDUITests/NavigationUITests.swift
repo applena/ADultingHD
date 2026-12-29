@@ -131,7 +131,13 @@ final class NavigationUITests: XCTestCase {
     private func taskRow(_ name: String) -> XCUIElement {
         XCTAssertTrue(app.open(tab: "Tasks", header: "tasks-root-header"))
         let row = app.cells.containing(.staticText, identifier: name).firstMatch
-        XCTAssertTrue(app.reveal(row), "Missing \(name) row")
+        // The List is lazy, so a row below the fold doesn't exist until scrolled
+        // to. `reveal` can't do that: it waits for the element first.
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<12 where !row.isHittable {
+            list.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(row.isHittable, "Missing \(name) row")
         return row
     }
 
