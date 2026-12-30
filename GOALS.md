@@ -41,7 +41,7 @@ The app delivers a full gamification cycle: discover tasks, complete them with n
 - **Task clarity** — Every task starts with a user-defined name. Optional descriptions, supplies, rooms, schedules, and ordered step-by-step instructions (`ChecklistItem.instructions`) add context when "what" is not enough and a chore needs a "how"
 - **Household play** — Shipped via CloudKit `CKShare`: a household owner invites others (even across Apple IDs) through native participant management. Recipients review the invitation before joining, add the home separately or merge shared chores from a home they own, and switch between multiple homes. Merge retains the original home and personal chores; household completion history stays scoped to its source. Accepted invites sync the shared task list, completions, and leaderboard. Tasks can carry a `defaultAssigneeId` so a household can divide chores by member, and the activity feed/leaderboard shows who did what and when. The household leaderboard ranks shared contributions by completed tasks or task XP for this week or all time. Last week’s top XP contributors share a Weekly Champion crown displayed throughout the following week
 - **Passive engagement** — Notifications keep the game present without requiring the app to be open. An iOS home-screen widget shows chores due, the streak, and the level
-- **Supply awareness** — Task-linked inventory tracking bridges the gap between "what needs doing" and "what do I need to buy"
+- **Supply awareness** — Task-linked inventory tracking bridges the gap between "what needs doing" and "what do I need to buy". Stock can be checked and changed from the chore itself or from Supplies
 
 ### v2.0 — Smarter Scheduling *(shipped)*
 

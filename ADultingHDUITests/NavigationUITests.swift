@@ -107,17 +107,39 @@ final class NavigationUITests: XCTestCase {
 
     func testSuppliesNavigationAndShoppingList() throws {
         XCTAssertTrue(app.open(tab: "Tasks", header: "tasks-root-header"))
-        let suppliesLink = app.buttons["tasks-supplies-link"]
-        XCTAssertTrue(suppliesLink.waitForExistence(timeout: 5))
-        suppliesLink.tap()
-        XCTAssertTrue(app.element("supplies-root-header").waitForExistence(timeout: 5), "Supplies should be reachable from iOS navigation")
-
-        let shoppingListButton = app.buttons["supplies-shopping-list-button"]
-        XCTAssertTrue(shoppingListButton.waitForExistence(timeout: 3), "Shopping list should expose low and out-of-stock supplies")
-        shoppingListButton.tap()
-        XCTAssertTrue(app.navigationBars["Shopping List"].waitForExistence(timeout: 3), "Shopping list should open from Supplies")
+        openSupplies()
+        openShoppingList()
         // Demo data: Toilet cleaner is out of stock.
         XCTAssertTrue(app.staticTexts["Toilet cleaner"].exists, "Out-of-stock demo supplies should appear in the shopping list")
+    }
+
+    func testSupplyStockStaysInSyncBetweenTaskDetailsAndSupplies() throws {
+        // Demo data: Do dishes uses Dish soap, which is in stock.
+        let supply = "Dish soap"
+
+        openTaskDetails("Do dishes")
+        setStock(of: supply, from: "In Stock", to: "Low")
+        goBack()
+        openSupplies()
+        assertStock(of: supply, is: "Low")
+        assertShoppingListContainsOnce(supply)
+        goBack()
+
+        openTaskDetails("Do dishes")
+        setStock(of: supply, from: "Low", to: "Out")
+        goBack()
+        openSupplies()
+        assertStock(of: supply, is: "Out")
+        assertShoppingListContainsOnce(supply)
+
+        // Restock from Supplies: the shopping list and task details follow.
+        setStock(of: supply, from: "Out", to: "In Stock")
+        openShoppingList()
+        XCTAssertFalse(app.staticTexts[supply].exists, "Restocked supplies should leave the shopping list")
+        goBack()
+        goBack()
+        openTaskDetails("Do dishes")
+        assertStock(of: supply, is: "In Stock")
     }
 
     func testDetailedStatsRemainReachableFromProfile() throws {
@@ -128,16 +150,69 @@ final class NavigationUITests: XCTestCase {
         XCTAssertTrue(app.element("stats-root-header").waitForExistence(timeout: 3), "Profile should navigate to Detailed Stats")
     }
 
+    private func openTaskDetails(_ name: String) {
+        taskRow(name).staticTexts[name].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 5), "Missing \(name) details")
+    }
+
+    private func openSupplies() {
+        let link = app.buttons["tasks-supplies-link"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        XCTAssertTrue(app.element("supplies-root-header").waitForExistence(timeout: 5), "Supplies should be reachable from iOS navigation")
+    }
+
+    private func openShoppingList() {
+        let button = app.buttons["supplies-shopping-list-button"]
+        // It sits at the top, so it may not exist while the List is scrolled down.
+        for _ in 0..<6 where !button.isHittable {
+            app.collectionViews.firstMatch.swipeDown()
+        }
+        XCTAssertTrue(button.isHittable, "Shopping list should expose low and out-of-stock supplies")
+        button.tap()
+        XCTAssertTrue(app.navigationBars["Shopping List"].waitForExistence(timeout: 5), "Shopping list should open from Supplies")
+    }
+
+    private func assertShoppingListContainsOnce(_ supply: String) {
+        openShoppingList()
+        XCTAssertEqual(app.staticTexts.matching(identifier: supply).count, 1, "\(supply) should be listed once")
+        goBack()
+    }
+
+    private func goBack() {
+        app.navigationBars.buttons.firstMatch.tap()
+    }
+
+    private func stockMenu(_ supply: String) -> XCUIElement {
+        // A Supplies row merges its children, menu identifier included, so the
+        // label tells the menu from the row.
+        let menu = app.buttons.matching(
+            NSPredicate(format: "identifier == %@ AND label == %@", "supply-stock-\(supply)", "\(supply) stock")
+        ).firstMatch
+        // Supplies is a lazy List; task details is a plain scroll view.
+        let list = app.collectionViews.firstMatch
+        XCTAssertTrue(app.reveal(menu, inLazy: list.exists ? list : nil), "Missing \(supply) stock menu")
+        return menu
+    }
+
+    private func assertStock(of supply: String, is value: String) {
+        let menu = stockMenu(supply)
+        if menu.value as? String == value { return }
+        let matches = expectation(for: NSPredicate(format: "value == %@", value), evaluatedWith: menu)
+        wait(for: [matches], timeout: 5)
+    }
+
+    private func setStock(of supply: String, from oldValue: String, to newValue: String) {
+        assertStock(of: supply, is: oldValue)
+        stockMenu(supply).tap()
+        tapButton(newValue)
+        assertStock(of: supply, is: newValue)
+    }
+
     private func taskRow(_ name: String) -> XCUIElement {
         XCTAssertTrue(app.open(tab: "Tasks", header: "tasks-root-header"))
         let row = app.cells.containing(.staticText, identifier: name).firstMatch
-        // The List is lazy, so a row below the fold doesn't exist until scrolled
-        // to. `reveal` can't do that: it waits for the element first.
-        let list = app.collectionViews.firstMatch
-        for _ in 0..<12 where !row.isHittable {
-            list.swipeUp(velocity: .slow)
-        }
-        XCTAssertTrue(row.isHittable, "Missing \(name) row")
+        XCTAssertTrue(app.reveal(row, inLazy: app.collectionViews.firstMatch), "Missing \(name) row")
         return row
     }
 
