@@ -223,7 +223,7 @@ struct SupplyRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                stockMenu
+                SupplyStockMenu(supply: supply, stock: stock, onChange: setStock)
             }
         }
         .swipeActions(edge: .trailing) {
@@ -235,36 +235,6 @@ struct SupplyRow: View {
             }
             .tint(Theme.supplyStockColor(target))
         }
-    }
-
-    /// Visible status capsule that is also the control for changing stock.
-    private var stockMenu: some View {
-        Menu {
-            Picker("Stock", selection: Binding(get: { stock }, set: { setStock($0) })) {
-                ForEach(SupplyStock.allCases, id: \.self) { option in
-                    Label(option.displayName, systemImage: option.icon).tag(option)
-                }
-            }
-            .pickerStyle(.inline)
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: stock.icon)
-                Text(stock.displayName)
-                Image(systemName: "chevron.up.chevron.down")
-                    .imageScale(.small)
-            }
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Theme.supplyStockColor(stock).opacity(0.15), in: Capsule())
-            .foregroundStyle(Theme.supplyStockColor(stock))
-        }
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("\(supply) stock")
-        .accessibilityValue(stock.displayName)
-        .accessibilityHint("Changes whether this supply is in stock, low, or out")
     }
 
     private func setStock(_ newValue: SupplyStock) {

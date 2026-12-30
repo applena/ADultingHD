@@ -300,13 +300,31 @@ struct TaskDetailView: View {
                 .font(.headline)
 
             ForEach(task.supplies, id: \.self) { supply in
-                Label(supply, systemImage: "circle.fill")
-                    .font(.subheadline)
-                    .labelStyle(SupplyLabelStyle())
+                // Side by side when the name fits on one line; otherwise the
+                // name wraps with the menu below it.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text(supply)
+                        Spacer()
+                        supplyStockMenu(supply)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(supply)
+                            .fixedSize(horizontal: false, vertical: true)
+                        supplyStockMenu(supply)
+                    }
+                }
+                .font(.subheadline)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
+    }
+
+    private func supplyStockMenu(_ supply: String) -> some View {
+        SupplyStockMenu(supply: supply, stock: dataStore.supplyStock[supply] ?? .inStock) { stock in
+            Task { await dataStore.setSupplyStock(supply, stock: stock) }
+        }
     }
 
     // MARK: - Complete Button

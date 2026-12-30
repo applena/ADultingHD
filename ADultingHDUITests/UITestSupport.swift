@@ -21,15 +21,19 @@ extension XCUIApplication {
 
     /// Scrolls the first scroll view, in whichever direction `element` lies,
     /// until it can be tapped. Returns whether it can.
+    ///
+    /// Pass `list` for a row of a lazy `List`: rows below the fold don't exist
+    /// until scrolled to, so it swipes slowly towards them instead of waiting.
     @discardableResult
-    func reveal(_ element: XCUIElement, maxSwipes: Int = 12) -> Bool {
-        guard element.waitForExistence(timeout: 3) else { return false }
-        let scroll = scrollViews.firstMatch
+    func reveal(_ element: XCUIElement, inLazy list: XCUIElement? = nil, maxSwipes: Int = 12) -> Bool {
+        guard list != nil || element.waitForExistence(timeout: 3) else { return false }
+        let scroll = list ?? scrollViews.firstMatch
+        let velocity: XCUIGestureVelocity = list == nil ? .default : .slow
         for _ in 0..<maxSwipes where !element.isHittable {
-            if element.frame.minY < windows.firstMatch.frame.minY + 80 {
-                scroll.swipeDown()
+            if element.exists, element.frame.minY < windows.firstMatch.frame.minY + 80 {
+                scroll.swipeDown(velocity: velocity)
             } else {
-                scroll.swipeUp()
+                scroll.swipeUp(velocity: velocity)
             }
         }
         return element.isHittable
