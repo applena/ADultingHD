@@ -96,6 +96,16 @@ extension XCTestCase {
         return url
     }
 
+    /// An active daily chore with no room.
+    func chore(_ name: String, personal: Bool = false, supplies: [String] = []) -> HouseholdTask {
+        var task = HouseholdTask(
+            id: UUID(), name: name, description: "", room: nil, frequency: .daily,
+            estimatedMinutes: 10, difficulty: .easy, supplies: supplies, isActive: true
+        )
+        task.isPersonal = personal
+        return task
+    }
+
     /// Empty preferences for one test.
     func freshPreferences() throws -> UserDefaults {
         TestFixtures.scratchPreferences().values

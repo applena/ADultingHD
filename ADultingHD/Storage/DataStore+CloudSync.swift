@@ -147,11 +147,13 @@ extension DataStore {
         await mutateActiveWorkspace(expectedHouseholdID: activeHouseholdId) {
             let target = activeHousehold
             guard target.ownerIsCurrentUser, target.shareRecordName != nil else { return }
+            let hadSharedRecords: Bool
             do {
                 // Former members' last changes exist only in the zone.
                 if try await ckSync.hasCloudZone(for: target) {
                     guard await pullSerializedWorkspaceFromCloudKit(for: target) else { return }
                 }
+                hadSharedRecords = await cloudSync.hasReceivedZone(of: target.id)
                 guard try await discardUnsharedZone(of: target) == nil else { return }
             } catch {
                 logger.warning("☁️ Kept the unshared household's zone: \(error.localizedDescription, privacy: .private)")
@@ -161,7 +163,7 @@ extension DataStore {
             guard let position = householdIndex.households.firstIndex(where: { $0.id == target.id }) else { return }
             editHouseholdIndex { $0.households[position].shareRecordName = nil }
             cloudSyncProblems[target.id] = nil
-            await saveSharingChangeWhileSerialized(of: target.id)
+            await saveSharingChangeWhileSerialized(of: target.id, hadSharedRecords: hadSharedRecords)
         }
     }
 

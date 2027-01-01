@@ -313,6 +313,13 @@ final class HouseholdSyncCoordinator {
         await syncState(for: householdID).baseline != nil
     }
 
+    /// Whether this device ever received the household's shared records, so
+    /// that what it holds is the whole home. Older builds kept no baseline.
+    func hasReceivedZone(of householdID: UUID) async -> Bool {
+        let state = await syncState(for: householdID)
+        return state.baseline != nil || !state.seenRecordIDs.isEmpty
+    }
+
     /// Record a shared task edit made while no baseline exists yet so the
     /// first pull protects the local copy instead of reverting it.
     func recordPendingTaskEdit(_ taskID: UUID, in householdID: UUID) async {

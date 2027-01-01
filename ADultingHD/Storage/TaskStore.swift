@@ -1043,15 +1043,47 @@ actor TaskStore {
         tasks: [HouseholdTask],
         supplyStock: [String: SupplyStock],
         for householdId: UUID,
-        mirror: TaskMirror
+        mirror: TaskMirror,
+        replacing: Bool = false
     ) throws {
-        try writeTaskFiles(tasks, for: householdId, mirror: mirror)
+        try writeTaskFiles(tasks, for: householdId, mirror: mirror, replacing: replacing)
         try writeSupplyStock(
             supplyStock,
             for: householdId,
             mirror: mirror,
-            sharedSupplies: DataStore.sharedSupplyNames(in: tasks)
+            sharedSupplies: DataStore.sharedSupplyNames(in: tasks),
+            replacing: replacing
         )
+    }
+
+    /// Writes all of a household's records to iCloud once CloudKit no longer
+    /// carries its shared ones. `open` is what the app has in memory for the
+    /// open household; any other one is read from its files. Replaces the
+    /// full copies left from before it was shared, read or not: they are older.
+    ///
+    /// Writes nothing if the home's personal records never reached this device
+    /// or its own copy is damaged, so a partial list can't replace another
+    /// device's full one.
+    func saveFullCopy(
+        of householdId: UUID,
+        open: (tasks: [HouseholdTask], supplyStock: [String: SupplyStock])?,
+        completions: [TaskCompletion]
+    ) {
+        guard !missingCloudData(for: householdId, mirror: .privateOnly).household,
+              !defersCompletions(householdId, mirror: .privateOnly),
+              let records = open ?? backupRecords(of: householdId, mirror: .privateOnly) else {
+            logger.warning("☁️ No full copy of household \(householdId.uuidString, privacy: .public) on this device to save to iCloud")
+            return
+        }
+        do {
+            try saveWorkspaceReliably(
+                tasks: records.tasks, supplyStock: records.supplyStock, for: householdId, mirror: .all, replacing: true
+            )
+            let own = completions.filter { $0.householdId == householdId }
+            try writeCompletions(own, encoded: compactEncoder.encode(own), for: householdId, mirror: .all, replacing: true)
+        } catch {
+            logger.error("Could not save all of household \(householdId.uuidString, privacy: .public) to iCloud: \(error.localizedDescription)")
+        }
     }
 
     static func restoringPlanningMetadata(
@@ -1181,9 +1213,14 @@ actor TaskStore {
     private static let completionsFilename = "completions.json"
     private static func uniqueIDs<Value: Identifiable>(_ values: [Value]) -> Bool { Set(values.map(\.id)).count == values.count }
 
-    /// Bytes last written per household history file, so an unchanged
-    /// household costs no disk read on save.
-    private var writtenCompletions: [UUID: Data] = [:]
+    /// Bytes last written per household history file, and the iCloud copy they
+    /// went with, so an unchanged household costs no disk read on save.
+    private var writtenCompletions: [UUID: WrittenCompletions] = [:]
+
+    private struct WrittenCompletions: Equatable {
+        let data: Data
+        let mirror: TaskMirror
+    }
 
     /// The ids in the global history as last loaded, which may be an old copy.
     /// Anything else a deferred household holds was added here.
@@ -1228,6 +1265,14 @@ actor TaskStore {
         return isUndownloaded(cloud)
     }
 
+    /// A downloading history with no local file stays in the global one, so
+    /// a save can't replace it with a partial list. With a local file, the
+    /// save is held like any other unread copy (`cloudAccess`).
+    private func defersCompletions(_ householdId: UUID, mirror: TaskMirror) -> Bool {
+        isDownloadingCompletions(householdId, mirror: mirror)
+            && !fileManager.fileExists(atPath: scopedLocal(Self.completionsFilename, householdId: householdId).path)
+    }
+
     /// Every completion: each listed household's own file, plus the global
     /// file's history for households without one yet and for none, plus
     /// those still waiting for a download (`keepDeferredCompletions`).
@@ -1262,34 +1307,22 @@ actor TaskStore {
 
     @discardableResult
     func saveCompletions(_ completions: [TaskCompletion], mirrors: [UUID: TaskMirror], restoring: Bool = false) -> Bool {
-        // A downloading history with no local file stays in the global one, so
-        // a save can't replace it with a partial list. With a local file, the
-        // save is held like any other unread copy (`cloudAccess`).
-        let writable = mirrors.filter { id, mirror in
-            !isDownloadingCompletions(id, mirror: mirror)
-                || fileManager.fileExists(atPath: scopedLocal(Self.completionsFilename, householdId: id).path)
-        }
+        let writable = mirrors.filter { !defersCompletions($0.key, mirror: $0.value) }
         var failed = Set<UUID>()
         let byHousehold = Dictionary(grouping: completions.filter { $0.householdId.map { writable[$0] != nil } ?? false },
                                      by: { $0.householdId! })
         // The history grows without bound; skip pretty-printing it.
         for (householdId, mirror) in writable {
             let own = byHousehold[householdId] ?? []
-            let file = householdFile(Self.completionsFilename, householdId: householdId, mirror: mirror)
             do {
                 let data = try compactEncoder.encode(own)
                 // A restore must verify even a cached file and explicitly
                 // replace history that exists only in iCloud with an empty list.
                 if !restoring {
-                    guard writtenCompletions[householdId] != data else { continue }
-                    if own.isEmpty, !fileManager.fileExists(atPath: file.local.path) { continue }
+                    guard writtenCompletions[householdId] != WrittenCompletions(data: data, mirror: mirror) else { continue }
+                    if own.isEmpty, !fileManager.fileExists(atPath: scopedLocal(Self.completionsFilename, householdId: householdId).path) { continue }
                 }
-                let cloud = mirror == .all ? data : try compactEncoder.encode(own.filter(mirror.carries))
-                try writeFiles([(file, data, cloud)], mirror: mirror, replacing: restoring) {
-                    samePrivateRecords(own.filter(mirror.carries),
-                                       asIn: loadValid([TaskCompletion].self, local: file.local, cloud: nil)?.value.filter(mirror.carries))
-                }
-                writtenCompletions[householdId] = data
+                try writeCompletions(own, encoded: data, for: householdId, mirror: mirror, replacing: restoring)
             } catch {
                 logger.error("Could not save completions for household \(householdId.uuidString, privacy: .public): \(error.localizedDescription)")
                 failed.insert(householdId)
@@ -1300,6 +1333,19 @@ actor TaskStore {
         let global = completions.filter { $0.householdId.map { writable[$0] == nil } ?? true }
         guard let data = try? compactEncoder.encode(global) else { return false }
         return saveGlobal(data, Self.completionsFilename, replacing: restoring) && recorded && deferred.isEmpty && failed.isEmpty
+    }
+
+    /// Writes one household's history, already encoded as `data`.
+    private func writeCompletions(
+        _ own: [TaskCompletion], encoded data: Data, for householdId: UUID, mirror: TaskMirror, replacing: Bool
+    ) throws {
+        let file = householdFile(Self.completionsFilename, householdId: householdId, mirror: mirror)
+        let cloud = mirror == .all ? data : try compactEncoder.encode(own.filter(mirror.carries))
+        try writeFiles([(file, data, cloud)], mirror: mirror, replacing: replacing) {
+            samePrivateRecords(own.filter(mirror.carries),
+                               asIn: loadValid([TaskCompletion].self, local: file.local, cloud: nil)?.value.filter(mirror.carries))
+        }
+        writtenCompletions[householdId] = WrittenCompletions(data: data, mirror: mirror)
     }
 
     /// A deferred household's own file, once downloaded, takes precedence over
