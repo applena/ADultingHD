@@ -82,6 +82,28 @@ final class NavigationUITests: XCTestCase {
         XCTAssertTrue(app.element("task-assignees").waitForExistence(timeout: 5))
     }
 
+    // A chore opened from Home's "Explore more quests" must push its detail,
+    // not rebuild the Add Task catalog over the list.
+    func testChoreOpenedFromHomeExploreQuestsShowsItsDetails() throws {
+        completeDueChores()
+        let explore = app.buttons["Explore more quests"].firstMatch
+        XCTAssertTrue(app.reveal(explore), "Home should offer Explore more quests once nothing is due")
+        explore.tap()
+
+        let tasksSegment = app.segmentedControls.buttons["Tasks"]
+        XCTAssertTrue(tasksSegment.waitForExistence(timeout: 5), "The task list should open from Home")
+        tasksSegment.tap()
+
+        let chore = app.staticTexts["Clean microwave"].firstMatch
+        XCTAssertTrue(app.reveal(chore, inLazy: app.collectionViews.firstMatch), "Missing Clean microwave row")
+        chore.tap()
+        XCTAssertTrue(app.navigationBars["Clean microwave"].waitForExistence(timeout: 5), "Tapping a chore should open its details")
+
+        goBack()
+        XCTAssertTrue(app.segmentedControls.buttons["Tasks"].waitForExistence(timeout: 5), "Back should return to the task list")
+        XCTAssertTrue(app.segmentedControls.buttons["Tasks"].isSelected, "The Tasks segment should stay selected after Back")
+    }
+
     // TestFlight build 84 crashed (UICollectionView invalid item count) when
     // a task row was swipe-deleted from the unfiltered Tasks list.
     func testSwipeDeletingAnActiveTaskKeepsTheAppRunning() throws {
@@ -153,6 +175,21 @@ final class NavigationUITests: XCTestCase {
     private func openTaskDetails(_ name: String) {
         taskRow(name).staticTexts[name].firstMatch.tap()
         XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 5), "Missing \(name) details")
+    }
+
+    /// Completes every chore Home lists as due, so it shows the caught-up state.
+    private func completeDueChores() {
+        let completeButtons = app.buttons.matching(NSPredicate(format: "label == %@", "Mark complete"))
+        for _ in 0..<20 {
+            let complete = completeButtons.firstMatch
+            guard complete.waitForExistence(timeout: 2) else { return }
+            let remaining = completeButtons.count
+            XCTAssertTrue(app.reveal(complete), "Due chore should be completable from Home")
+            complete.tap()
+            let fewer = NSPredicate(format: "count < %d", remaining)
+            wait(for: [expectation(for: fewer, evaluatedWith: completeButtons)], timeout: 5)
+        }
+        XCTAssertFalse(completeButtons.firstMatch.waitForExistence(timeout: 2), "Home still lists due chores after completing 20")
     }
 
     private func openSupplies() {
