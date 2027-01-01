@@ -265,7 +265,9 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   and hold only the app's record types.
   With no token, a lost cache, or an expired token, the zone is fetched in
   full and replaces the cache. A pull with no remote changes transfers no
-  records. The cache mirrors the server, not this device's merge, so it can be
+  records. Reading and writing the cache, and decoding its records into the
+  pulled payload, grow with the zone, so they run off the main actor; a zone
+  removed while it is being read or written stays removed. The cache mirrors the server, not this device's merge, so it can be
   saved as soon as it is fetched: a failed local save just merges again next
   time.
 - **Pulls don't write back, but send unsent edits first.** Once a household has

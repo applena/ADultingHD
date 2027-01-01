@@ -299,7 +299,7 @@ final class StorageTests: XCTestCase {
     }
 
     @MainActor
-    func testCloudKitZoneCacheRemoveAllClearsFilesMemoryAndInvalidatesStaleWrites() throws {
+    func testCloudKitZoneCacheRemoveAllClearsFilesMemoryAndInvalidatesStaleWrites() async throws {
         let cacheDir = try temporaryDirectory()
         let cache = CloudKitZoneCache(directory: cacheDir)
         let fm = FileManager.default
@@ -308,23 +308,25 @@ final class StorageTests: XCTestCase {
         let orphanURL = cacheDir.appendingPathComponent("orphaned-zone.plist")
         try Data("orphan".utf8).write(to: orphanURL)
 
-        var zone = cache.zone("owner|zone-a")
+        var zone = await cache.zone("owner|zone-a")
         zone.token = Data("token-1".utf8)
-        cache.store(zone, for: "owner|zone-a")
+        await cache.store(zone, for: "owner|zone-a")
 
         // Capture a copy before removeAll() to simulate an in-flight fetch.
-        var inFlight = cache.zone("owner|zone-a")
+        var inFlight = await cache.zone("owner|zone-a")
         inFlight.token = Data("token-2".utf8)
 
         cache.removeAll()
 
         let remaining = try fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)
         XCTAssertTrue(remaining.isEmpty, "All persisted zone cache files should be removed")
-        XCTAssertNil(cache.zone("owner|zone-a").token)
+        let afterRemoval = await cache.zone("owner|zone-a")
+        XCTAssertNil(afterRemoval.token)
 
         // A stale write captured before removeAll() must be ignored.
-        cache.store(inFlight, for: "owner|zone-a")
-        XCTAssertNil(cache.zone("owner|zone-a").token)
+        await cache.store(inFlight, for: "owner|zone-a")
+        let afterStaleWrite = await cache.zone("owner|zone-a")
+        XCTAssertNil(afterStaleWrite.token)
         XCTAssertTrue(try fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil).isEmpty)
     }
 }

@@ -118,7 +118,7 @@ final class CloudKitSync {
     /// Test substitutes for the private and shared databases' record and
     /// zone I/O.
     private let recordDatabases: (owned: any CloudKitRecordDatabase, joined: any CloudKitRecordDatabase)?
-    private let recordAuthorship: (CKRecord) -> (creator: String?, lastModifier: String?)
+    private let recordAuthorship: @Sendable (CKRecord) -> (creator: String?, lastModifier: String?)
     private var currentUserRecordName: String?
     private let zoneCache: CloudKitZoneCache
     private let usesSystemCloudKit: Bool
@@ -146,7 +146,7 @@ final class CloudKitSync {
         owned: any CloudKitRecordDatabase,
         joined: any CloudKitRecordDatabase,
         zoneCacheDirectory: URL? = nil,
-        recordAuthorship: @escaping (CKRecord) -> (creator: String?, lastModifier: String?) = CloudKitSync.systemRecordAuthorship,
+        recordAuthorship: @escaping @Sendable (CKRecord) -> (creator: String?, lastModifier: String?) = CloudKitSync.systemRecordAuthorship,
         currentUserRecordName: String? = nil
     ) {
         usesSystemCloudKit = true
@@ -745,73 +745,12 @@ final class CloudKitSync {
                 currentUserRecordName = try? await container.userRecordID().recordName
             }
             let currentUser = currentUserRecordName
-            let normalizeUser: (String?) -> String? = { name in
-                guard let name else { return nil }
-                if let currentUser, name == currentUser { return CKCurrentUserDefaultName }
-                return name
-            }
-            let zone = Dictionary(grouping: try await fetchZone(of: household), by: \.recordType)
-            let t = zone[RecordType.task] ?? []
-            let c = zone[RecordType.completion] ?? []
-            let p = zone[RecordType.profile] ?? []
-            let s = zone[RecordType.supplyStock] ?? []
-            let profilePairs = p.compactMap { record in
-                UserProfile(from: record).map { (profile: $0, creator: normalizeUser(recordAuthorship(record).creator)) }
-            }
-            let decodedProfiles = profilePairs.map(\.profile)
-            let profileCreators = Dictionary(
-                profilePairs.compactMap { pair in pair.creator.map { (pair.profile.id, $0) } },
-                uniquingKeysWith: { first, _ in first }
-            )
-            let formerMemberIDs = zone[CKRecord.SystemType.share]?.lazy.compactMap { $0 as? CKShare }.first
-                .flatMap { Self.acceptedUserRecordNames(of: $0, household: household, currentUserRecordName: currentUser) }
-                .map { accepted in
-                    Self.formerMemberIDs(profiles: profilePairs.map { ($0.profile.id, $0.creator) }, acceptedUserRecordNames: accepted)
-                }
-            let inviterName = household.ownerUserRecordName.flatMap { ownerRecordName in
-                let normalizedOwner = normalizeUser(ownerRecordName)
-                return profilePairs.lazy
-                    .filter { $0.creator == normalizedOwner }
-                    .compactMap { $0.profile.name.trimmedNilIfEmpty }
-                    .first
-            }
-            var otherUserCreatedCompletionIDs: Set<UUID> = []
-            var otherUserModifiedCompletionIDs: Set<UUID> = []
-            var completionAuthorship: [UUID: CloudKitPayload.RecordAuthorship] = [:]
-            let decodedCompletions = c.compactMap { record -> TaskCompletion? in
-                // Record authorship by record ID even if decoding fails so
-                // previously cached spoofs can still be evicted.
-                if let id = UUID(uuidString: record.recordID.recordName) {
-                    let authorship = recordAuthorship(record)
-                    let creator = normalizeUser(authorship.creator)
-                    let lastModifier = normalizeUser(authorship.lastModifier)
-                    if creator != nil || lastModifier != nil {
-                        completionAuthorship[id] = .init(
-                            creator: creator,
-                            lastModifier: lastModifier
-                        )
-                    }
-                    if Self.isOtherCloudKitUser(creator, currentUserRecordName: currentUser) {
-                        otherUserCreatedCompletionIDs.insert(id)
-                    }
-                    if Self.isOtherCloudKitUser(lastModifier, currentUserRecordName: currentUser) {
-                        otherUserModifiedCompletionIDs.insert(id)
-                    }
-                }
-                return TaskCompletion(from: record)
-            }
-            let payload = CloudKitPayload(
-                tasks:       t.compactMap { HouseholdTask(from: $0) },
-                completions: decodedCompletions,
-                profiles:    decodedProfiles,
-                inviterName: inviterName,
-                recordIDs: Set((t + c).compactMap { UUID(uuidString: $0.recordID.recordName) }),
-                formerMemberIDs: formerMemberIDs,
-                supplyStock: Dictionary(s.compactMap(SupplyStockRecord.decode), uniquingKeysWith: { _, last in last }),
-                otherUserCreatedCompletionIDs: otherUserCreatedCompletionIDs,
-                otherUserModifiedCompletionIDs: otherUserModifiedCompletionIDs,
-                profileCreators: profileCreators,
-                completionAuthorship: completionAuthorship
+            let records = try await fetchZone(of: household)
+            let payload = await Self.payload(
+                from: records,
+                household: household,
+                currentUserRecordName: currentUser,
+                recordAuthorship: recordAuthorship
             )
             logger.info("☁️ Pulled \(payload.tasks.count) tasks, \(payload.completions.count) completions, \(payload.profiles.count) profiles and \(payload.supplyStock.count) supply levels from \(household.zoneName, privacy: .private)")
             return payload
@@ -820,6 +759,85 @@ final class CloudKitSync {
             syncError = error.localizedDescription
             throw error
         }
+    }
+
+    /// The zone's records as app models. Off the main actor: each pull
+    /// decodes every record in the zone, changed or not.
+    @concurrent
+    private nonisolated static func payload(
+        from records: [CKRecord],
+        household: Household,
+        currentUserRecordName currentUser: String?,
+        recordAuthorship: @Sendable (CKRecord) -> (creator: String?, lastModifier: String?)
+    ) async -> CloudKitPayload {
+        let normalizeUser: (String?) -> String? = { name in
+            guard let name else { return nil }
+            if let currentUser, name == currentUser { return CKCurrentUserDefaultName }
+            return name
+        }
+        let zone = Dictionary(grouping: records, by: \.recordType)
+        let t = zone[RecordType.task] ?? []
+        let c = zone[RecordType.completion] ?? []
+        let p = zone[RecordType.profile] ?? []
+        let s = zone[RecordType.supplyStock] ?? []
+        let profilePairs = p.compactMap { record in
+            UserProfile(from: record).map { (profile: $0, creator: normalizeUser(recordAuthorship(record).creator)) }
+        }
+        let decodedProfiles = profilePairs.map(\.profile)
+        let profileCreators = Dictionary(
+            profilePairs.compactMap { pair in pair.creator.map { (pair.profile.id, $0) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let formerMemberIDs = zone[CKRecord.SystemType.share]?.lazy.compactMap { $0 as? CKShare }.first
+            .flatMap { Self.acceptedUserRecordNames(of: $0, household: household, currentUserRecordName: currentUser) }
+            .map { accepted in
+                Self.formerMemberIDs(profiles: profilePairs.map { ($0.profile.id, $0.creator) }, acceptedUserRecordNames: accepted)
+            }
+        let inviterName = household.ownerUserRecordName.flatMap { ownerRecordName in
+            let normalizedOwner = normalizeUser(ownerRecordName)
+            return profilePairs.lazy
+                .filter { $0.creator == normalizedOwner }
+                .compactMap { $0.profile.name.trimmedNilIfEmpty }
+                .first
+        }
+        var otherUserCreatedCompletionIDs: Set<UUID> = []
+        var otherUserModifiedCompletionIDs: Set<UUID> = []
+        var completionAuthorship: [UUID: CloudKitPayload.RecordAuthorship] = [:]
+        let decodedCompletions = c.compactMap { record -> TaskCompletion? in
+            // Record authorship by record ID even if decoding fails so
+            // previously cached spoofs can still be evicted.
+            if let id = UUID(uuidString: record.recordID.recordName) {
+                let authorship = recordAuthorship(record)
+                let creator = normalizeUser(authorship.creator)
+                let lastModifier = normalizeUser(authorship.lastModifier)
+                if creator != nil || lastModifier != nil {
+                    completionAuthorship[id] = .init(
+                        creator: creator,
+                        lastModifier: lastModifier
+                    )
+                }
+                if Self.isOtherCloudKitUser(creator, currentUserRecordName: currentUser) {
+                    otherUserCreatedCompletionIDs.insert(id)
+                }
+                if Self.isOtherCloudKitUser(lastModifier, currentUserRecordName: currentUser) {
+                    otherUserModifiedCompletionIDs.insert(id)
+                }
+            }
+            return TaskCompletion(from: record)
+        }
+        return CloudKitPayload(
+            tasks:       t.compactMap { HouseholdTask(from: $0) },
+            completions: decodedCompletions,
+            profiles:    decodedProfiles,
+            inviterName: inviterName,
+            recordIDs: Set((t + c).compactMap { UUID(uuidString: $0.recordID.recordName) }),
+            formerMemberIDs: formerMemberIDs,
+            supplyStock: Dictionary(s.compactMap(SupplyStockRecord.decode), uniquingKeysWith: { _, last in last }),
+            otherUserCreatedCompletionIDs: otherUserCreatedCompletionIDs,
+            otherUserModifiedCompletionIDs: otherUserModifiedCompletionIDs,
+            profileCreators: profileCreators,
+            completionAuthorship: completionAuthorship
+        )
     }
 
     private nonisolated static func systemRecordAuthorship(_ record: CKRecord) -> (creator: String?, lastModifier: String?) {
@@ -853,7 +871,7 @@ final class CloudKitSync {
     /// Who has accepted `share`, by user record name, including the owner and
     /// this device's user. Nil when an accepted participant's identity isn't
     /// known, since their profiles can't be told apart from former members'.
-    private static func acceptedUserRecordNames(
+    private nonisolated static func acceptedUserRecordNames(
         of share: CKShare,
         household: Household,
         currentUserRecordName: String? = nil
@@ -887,7 +905,7 @@ final class CloudKitSync {
         let db = recordDatabase(for: household)
         let zoneID = zoneID(for: household)
         let key = zoneKey(for: household)
-        let cached = zoneCache.zone(key)
+        let cached = await zoneCache.zone(key)
         var zone = cached
         var changedCount = 0
         var deletedCount = 0
@@ -913,7 +931,7 @@ final class CloudKitSync {
         } while true
         // An unchanged zone keeps its saved copy; the old token still works.
         if changedCount + deletedCount > 0 || cached.token == nil {
-            zoneCache.store(zone, for: key)
+            await zoneCache.store(zone, for: key)
         }
         logger.info("☁️ Zone \(household.zoneName, privacy: .private): \(changedCount) changed, \(deletedCount) deleted since the last pull")
         return Array(zone.records.values)
