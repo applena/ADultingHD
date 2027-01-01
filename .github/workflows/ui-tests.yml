@@ -53,7 +53,7 @@ jobs:
     needs: gate
     # Runs unless the gate found a passing run. If the gate itself failed or
     # was cancelled, it runs too, so a gate failure never skips the tests.
-    if: ${{ always() && (needs.gate.result != 'success' || needs.gate.outputs.run_tests == 'true') }}
+    if: ${{ !cancelled() && (needs.gate.result != 'success' || needs.gate.outputs.run_tests == 'true') }}
     runs-on: xcode-27
     name: iOS UI tests
     timeout-minutes: 90
