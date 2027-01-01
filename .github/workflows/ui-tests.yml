@@ -35,16 +35,30 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          # Returns 0 if a run of this commit's UI test job concluded success,
+          # 1 if none did, and 2 if the lookup failed. A skipped job inside a
+          # successful run does not count.
+          passed_before() {
+            local ids id conclusion
+            ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ui-tests.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=10" --jq '.workflow_runs[].id') || return 2
+            for id in $ids; do
+              conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest" \
+                --jq '.jobs[] | select(.name == "iOS UI tests") | .conclusion') || return 2
+              if [ "$conclusion" = success ]; then
+                return 0
+              fi
+            done
+            return 1
+          }
+
           run_tests=true
           if [ "$EVENT_NAME" = schedule ]; then
-            if passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ui-tests.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq .total_count) &&
-              [[ "$passed" =~ ^[0-9]+$ ]]; then
-              if [ "$passed" -gt 0 ]; then
-                run_tests=false
-              fi
-            else
-              echo "::warning::Could not look up passing UI test runs for $GITHUB_SHA; running the tests."
-            fi
+            passed_before && lookup=0 || lookup=$?
+            case $lookup in
+              0) run_tests=false ;;
+              1) ;;
+              *) echo "::warning::Could not look up passing UI test runs for $GITHUB_SHA; running the tests." ;;
+            esac
           fi
           echo "run_tests=$run_tests" >> "$GITHUB_OUTPUT"
           echo "Run UI tests: $run_tests"
@@ -92,7 +106,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             -skipPackagePluginValidation \
             -skipMacroValidation \
-            | xcbeautify
+            2>&1 | tee ui-build.log | xcbeautify
 
       - name: Run UI tests
         timeout-minutes: 45
@@ -116,5 +130,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-tests-xcresult
-          path: ui-tests.xcresult
+          path: |
+            ui-tests.xcresult
+            ui-build.log
+          if-no-files-found: ignore
           retention-days: 14
