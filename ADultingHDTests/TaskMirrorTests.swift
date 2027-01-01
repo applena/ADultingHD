@@ -484,7 +484,12 @@ final class TaskMirrorTests: XCTestCase {
 
         await dataStore.updateTask(madePersonal)
 
-        let expected: [String: SupplyStock] = ["Dish soap": .low, "Journal ink": .out]
+        var expected: [String: SupplyStock] = ["Dish soap": .low, "Journal ink": .out]
+        XCTAssertEqual(try privateStock(in: cloud, household: household.id), expected)
+
+        // A later save, before any reload, must not write the stale level back.
+        await dataStore.setSupplyStock("Dish soap", stock: .inStock)
+        expected["Dish soap"] = .inStock
         XCTAssertEqual(try privateStock(in: cloud, household: household.id), expected)
         await dataStore.load()
         XCTAssertEqual(dataStore.supplyStock, expected)
