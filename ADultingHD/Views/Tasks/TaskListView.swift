@@ -1,11 +1,5 @@
 import SwiftUI
 
-// MARK: - Navigation
-
-enum TaskNavDestination: Hashable {
-    case detail(HouseholdTask)
-}
-
 enum TaskTab: String, CaseIterable {
     case myTasks = "Tasks"
     case allTasks = "Add Task"
@@ -100,12 +94,6 @@ struct TaskListView: View {
         }
         #endif
         .rootTabNavigation("Tasks")
-        .navigationDestination(for: TaskNavDestination.self) { destination in
-            switch destination {
-            case .detail(let task):
-                TaskDetailView(task: task)
-            }
-        }
         .sheet(isPresented: $showAddCustom) {
             AddTaskView()
         }
@@ -446,7 +434,9 @@ struct TaskRow: View {
                     .accessibilityLabel("Paused")
             }
 
-            NavigationLink(value: TaskNavDestination.detail(task)) {
+            NavigationLink {
+                TaskDetailView(task: task)
+            } label: {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {

@@ -44,6 +44,10 @@ final class DataStore {
     var supplyStock: [String: SupplyStock] = [:]
     var isLoaded = false
     private(set) var isWaitingForICloudIndex = false
+    /// What the open workspace still lacks from iCloud. Until it arrives, the
+    /// profile may be a stand-in, kept out of homes and CloudKit, and an
+    /// empty home may not be empty.
+    private(set) var missingCloudData = TaskStore.MissingCloudData()
 
     /// Multi-household index. After `load()` always contains at least one
     /// household with a valid `activeHouseholdId`. Mutated only via household
@@ -266,13 +270,27 @@ final class DataStore {
     /// completions without a household count when their task is here).
     var activeHouseholdCompletions: [TaskCompletion] {
         let taskIDs = Set(tasks.map(\.id))
+        return completions.filter { isInActiveHousehold($0, taskIDs: taskIDs) }
+    }
+
+    /// Same set as `activeHouseholdCompletions`, limited to today. The day
+    /// range is checked first because it is the cheapest test.
+    var todayCompletions: [TaskCompletion] {
+        completions(onDayOf: Date())
+    }
+
+    func completions(onDayOf day: Date, calendar: Calendar = .current) -> [TaskCompletion] {
+        guard let interval = calendar.dateInterval(of: .day, for: day) else { return [] }
+        let taskIDs = Set(tasks.map(\.id))
         return completions.filter {
-            $0.householdId == activeHouseholdId || ($0.householdId == nil && taskIDs.contains($0.taskId))
+            $0.completedAt >= interval.start && $0.completedAt < interval.end
+                && isInActiveHousehold($0, taskIDs: taskIDs)
         }
     }
 
-    var todayCompletions: [TaskCompletion] {
-        activeHouseholdCompletions.filter { Calendar.current.isDateInToday($0.completedAt) }
+    private func isInActiveHousehold(_ completion: TaskCompletion, taskIDs: Set<UUID>) -> Bool {
+        completion.householdId == activeHouseholdId
+            || (completion.householdId == nil && taskIDs.contains(completion.taskId))
     }
 
     /// This user's own completions; achievements and their progress bars
@@ -460,11 +478,15 @@ final class DataStore {
                 await store.saveHouseholdIndex(savedIndex)
             }
             loadedIndex = savedIndex
+            // The index can arrive well before the files it lists.
+            if !isLoaded, await isFirstDownloadPending(for: savedIndex) {
+                loadedIndex = await waitForSyncedWorkspace(savedIndex) ?? savedIndex
+            }
         } else if householdIndex.households.isEmpty {
             // A fresh install may see iCloud placeholders before the user's
             // synced index downloads. Wait briefly for it rather than writing
             // a bootstrap that could replace it.
-            if await store.cloudMayHoldUndownloadedIndex(), let synced = await waitForSyncedHouseholdIndex() {
+            if await store.cloudMayHoldUndownloadedIndex(), let synced = await waitForSyncedWorkspace() {
                 loadedIndex = synced
             } else {
                 // The profile loaded below may already exist in iCloud.
@@ -481,11 +503,13 @@ final class DataStore {
         let activeId = loadedIndex.activeHouseholdId
         let mirrors = loadedIndex.taskMirrors
         let activeMirror = mirrors[activeId] ?? .all
+        // First: what the stand-in for a late profile recorded becomes the
+        // user's own as it loads.
+        var resolvedProfile = await store.loadProfile()
         async let loadedTasks = store.loadTasks(for: activeId, mirror: activeMirror)
-        async let loadedProfile = store.loadProfile()
         async let loadedCompletions = store.loadCompletions(mirrors: mirrors)
 
-        var (resolvedTasks, resolvedProfile, resolvedCompletions) = await (loadedTasks, loadedProfile, loadedCompletions)
+        var (resolvedTasks, resolvedCompletions) = await (loadedTasks, loadedCompletions)
         // A device on an older build can write a removed household's history
         // back into the global file.
         let erasedIDs = loadedIndex.householdIDsToErase
@@ -499,6 +523,7 @@ final class DataStore {
             mirror: activeMirror,
             sharedSupplies: Self.sharedSupplyNames(in: resolvedTasks)
         )
+        let missing = await store.missingCloudData(for: activeId, mirror: activeMirror)
         let loadedWorkspace = (resolvedTasks, resolvedProfile, resolvedCompletions, resolvedStock)
         var scopedCompletions = loadedWorkspace.2
         if scopedCompletions.contains(where: { $0.householdId == nil }) {
@@ -518,7 +543,7 @@ final class DataStore {
         }
         var finalIndex = loadedIndex
         var indexNeedsSave = false
-        if let householdPosition = finalIndex.households.firstIndex(where: { $0.id == activeId }) {
+        if !missing.profile, let householdPosition = finalIndex.households.firstIndex(where: { $0.id == activeId }) {
             let loadedProfile = loadedWorkspace.1
             if finalIndex.households[householdPosition].upsertMember(loadedProfile) {
                 indexNeedsSave = true
@@ -577,6 +602,7 @@ final class DataStore {
         profile = loadedWorkspace.1
         completions = scopedCompletions
         supplyStock = loadedWorkspace.3
+        missingCloudData = missing
         let today = Calendar.current.startOfDay(for: Date())
         if today != currentDay { currentDay = today }
         refreshStreakState()
@@ -700,8 +726,15 @@ final class DataStore {
         logger.info("🏠 Migrated legacy layout into household \(defaultId.uuidString, privacy: .public) '\(householdName, privacy: .private)'")
     }
 
+    /// Call before publishing the workspace `index` opens.
+    func refreshMissingCloudData(for index: HouseholdIndex) async {
+        let id = index.activeHouseholdId
+        missingCloudData = await store.missingCloudData(for: id, mirror: index.taskMirror(for: id))
+    }
+
     private func syncDeviceUser(_ profile: UserProfile, into householdID: UUID) {
-        guard let hIdx = householdIndex.households.firstIndex(where: { $0.id == householdID }) else { return }
+        guard !missingCloudData.profile,
+              let hIdx = householdIndex.households.firstIndex(where: { $0.id == householdID }) else { return }
         _ = editHouseholdIndex { $0.households[hIdx].upsertMember(profile) }
     }
 
@@ -766,7 +799,16 @@ final class DataStore {
         isWaitingForICloudIndex = false
     }
 
-    private func waitForSyncedHouseholdIndex() async -> HouseholdIndex? {
+    private func isFirstDownloadPending(for index: HouseholdIndex) async -> Bool {
+        let id = index.activeHouseholdId
+        return await store.isFirstDownloadPending(for: id, mirror: index.taskMirror(for: id))
+    }
+
+    /// Waits for the synced index, unless it is already here as `index`, and
+    /// for the profile and the open home's files. Returns the index if it
+    /// arrived, even when the rest didn't.
+    private func waitForSyncedWorkspace(_ index: HouseholdIndex? = nil) async -> HouseholdIndex? {
+        var index = index
         isWaitingForICloudIndex = true
         defer { isWaitingForICloudIndex = false }
         let deadline = ContinuousClock.now + .seconds(8)
@@ -777,10 +819,11 @@ final class DataStore {
                 break
             }
             // Check once more even if Start fresh was tapped during the wait.
-            if let index = await store.loadHouseholdIndex() { return index }
+            if index == nil { index = await store.loadHouseholdIndex() }
+            if let index, await !isFirstDownloadPending(for: index) { return index }
         }
-        logger.info("☁️ Startup wait ended without a synced household index; starting with a local bootstrap")
-        return nil
+        logger.info("☁️ Startup wait ended before iCloud delivered everything; continuing with what is here")
+        return index
     }
 
     /// Start listening for remote iCloud changes. Safe to call once. CloudKit
@@ -1042,6 +1085,7 @@ final class DataStore {
         profile = UserProfile()
         completions = []
         supplyStock = [:]
+        missingCloudData = TaskStore.MissingCloudData()
         householdActivityFeed = []
         pendingNameClash = nil
         celebrationQueue = []

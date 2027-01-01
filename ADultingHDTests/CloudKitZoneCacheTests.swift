@@ -85,6 +85,90 @@ final class CloudKitZoneCacheTests: XCTestCase {
         XCTAssertEqual(Set(relaunched.records.keys), Set(zone.records.keys))
     }
 
+    /// The bare property list earlier builds wrote, with the same shape.
+    private struct UncompressedStored: Encodable {
+        var token: Data
+        var records: [Data]
+    }
+
+    private func archived(_ count: Int) throws -> [Data] {
+        try records(count).changed.map { try NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
+    }
+
+    private func uncompressedPlist(records: [Data]) throws -> Data {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return try encoder.encode(UncompressedStored(token: Data("token".utf8), records: records))
+    }
+
+    private func cacheFile(in directory: URL) throws -> URL {
+        try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+    }
+
+    /// Saves one record so the zone's cache file exists, and returns that file.
+    private func seedCache(in directory: URL) async throws -> URL {
+        let cache = CloudKitZoneCache(directory: directory)
+        var zone = await cache.zone(key)
+        zone.apply(records(1))
+        await cache.store(zone, for: key)
+        return try cacheFile(in: directory)
+    }
+
+    func testASavedCacheIsCompressedAndRoundTrips() async throws {
+        let directory = try temporaryDirectory()
+        let cache = CloudKitZoneCache(directory: directory)
+        var zone = await cache.zone(key)
+        zone.apply(records(200))
+        await cache.store(zone, for: key)
+
+        let file = try Data(contentsOf: try cacheFile(in: directory))
+        XCTAssertFalse(file.starts(with: Data("bplist".utf8)))
+        let uncompressed = try uncompressedPlist(records: try archived(200))
+        XCTAssertLessThan(file.count, uncompressed.count / 2)
+
+        let relaunched = await CloudKitZoneCache(directory: directory).zone(key)
+        XCTAssertEqual(relaunched.token, Data("token".utf8))
+        XCTAssertEqual(relaunched.records.count, 200)
+        XCTAssertEqual(Set(relaunched.records.keys), Set(zone.records.keys))
+    }
+
+    /// Earlier builds wrote the file uncompressed. Its token must still be
+    /// reused, so the pull after an update is not a full fetch.
+    func testAnUncompressedCacheFromAnEarlierBuildKeepsItsToken() async throws {
+        let directory = try temporaryDirectory()
+        let file = try await seedCache(in: directory)
+        try uncompressedPlist(records: try archived(3)).write(to: file)
+
+        let cache = CloudKitZoneCache(directory: directory)
+        let loaded = await cache.zone(key)
+        XCTAssertEqual(loaded.token, Data("token".utf8))
+        XCTAssertEqual(loaded.records.count, 3)
+
+        await cache.store(loaded, for: key)
+        XCTAssertFalse(try Data(contentsOf: file).starts(with: Data("bplist".utf8)))
+    }
+
+    func testACorruptCacheFallsBackToAFullFetch() async throws {
+        let directory = try temporaryDirectory()
+        let file = try await seedCache(in: directory)
+        try Data("not a cache".utf8).write(to: file)
+
+        let loaded = await CloudKitZoneCache(directory: directory).zone(key)
+        XCTAssertNil(loaded.token)
+        XCTAssertTrue(loaded.records.isEmpty)
+    }
+
+    /// Bytes that decompress cleanly but aren't a cache must also start over.
+    func testACompressedCacheThatDoesNotDecodeFallsBackToAFullFetch() async throws {
+        let directory = try temporaryDirectory()
+        let file = try await seedCache(in: directory)
+        try (Data("not a property list".utf8) as NSData).compressed(using: .lzfse).write(to: file)
+
+        let loaded = await CloudKitZoneCache(directory: directory).zone(key)
+        XCTAssertNil(loaded.token)
+        XCTAssertTrue(loaded.records.isEmpty)
+    }
+
     func testPulledRecordsAreDecodedOffTheMainActor() async throws {
         let threads = OSAllocatedUnfairLock(initialState: [Bool]())
         let database = FakeRecordDatabase()

@@ -13,6 +13,8 @@ struct HouseholdScreen: View {
     @State private var deleteFailure: (title: String, message: String)?
     @State private var mergeDestination: Household?
     @State private var sharePresentation = HouseholdSharePresentation()
+    @State private var showCreateSheet = false
+    @State private var showProUpgrade = false
 
     var body: some View {
         let households = dataStore.listHouseholds()
@@ -61,10 +63,16 @@ struct HouseholdScreen: View {
                 ForEach(households) { household in
                     householdRow(household)
                 }
-                CreateHouseholdButton(title: "Create New Household", systemImage: "plus.circle.fill")
+                CreateHouseholdButton(
+                    title: "Create New Household",
+                    systemImage: "plus.circle.fill",
+                    showCreateSheet: $showCreateSheet,
+                    showProUpgrade: $showProUpgrade
+                )
             }
         }
         .navigationTitle("Household")
+        .createHouseholdSheets(showCreateSheet: $showCreateSheet, showProUpgrade: $showProUpgrade)
         .sheet(item: $mergeDestination) { destination in
             HouseholdChoreMergeView(destination: destination)
         }

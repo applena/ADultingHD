@@ -8,6 +8,8 @@ struct HouseholdSwitcher: View {
     @Environment(DataStore.self) private var dataStore
     @State private var mergeDestination: Household?
     @State private var showHouseholdScreen = false
+    @State private var showCreateSheet = false
+    @State private var showProUpgrade = false
 
     var body: some View {
         Menu {
@@ -44,7 +46,11 @@ struct HouseholdSwitcher: View {
                 .accessibilityIdentifier("household-merge-chores")
             }
 
-            CreateHouseholdButton(title: "New Household…")
+            CreateHouseholdButton(
+                title: "New Household…",
+                showCreateSheet: $showCreateSheet,
+                showProUpgrade: $showProUpgrade
+            )
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "house.fill")
@@ -70,6 +76,7 @@ struct HouseholdSwitcher: View {
         .sheet(item: $mergeDestination) { destination in
             HouseholdChoreMergeView(destination: destination)
         }
+        .createHouseholdSheets(showCreateSheet: $showCreateSheet, showProUpgrade: $showProUpgrade)
         .sheet(isPresented: $showHouseholdScreen) {
             NavigationStack {
                 HouseholdScreen()

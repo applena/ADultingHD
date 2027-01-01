@@ -24,6 +24,30 @@ final class DataStoreTests: XCTestCase {
         return task
     }
 
+    func testTodayCompletionsIncludesOnlyTodaysActiveHouseholdRecords() throws {
+        let dataStore = DataStore.isolated()
+        let task = makeTask()
+        dataStore.tasks = [task]
+        let reference = TestFixtures.date(2026, 1, 3)
+        let today = try XCTUnwrap(utc.dateInterval(of: .day, for: reference))
+        let lastMoment = today.end.addingTimeInterval(-0.001)
+        let home = dataStore.activeHouseholdId
+
+        let firstMoment = TestFixtures.completion(taskId: task.id, at: today.start, householdId: home)
+        let lastToday = TestFixtures.completion(taskId: task.id, at: lastMoment, householdId: home)
+        let yesterday = TestFixtures.completion(taskId: task.id, at: today.start.addingTimeInterval(-0.001), householdId: home)
+        let tomorrow = TestFixtures.completion(taskId: task.id, at: today.end, householdId: home)
+        let legacyHere = TestFixtures.completion(taskId: task.id, at: lastMoment)
+        let legacyElsewhere = TestFixtures.completion(at: lastMoment)
+        let otherHome = TestFixtures.completion(taskId: task.id, at: lastMoment, householdId: UUID())
+        dataStore.completions = [yesterday, firstMoment, tomorrow, lastToday, legacyHere, legacyElsewhere, otherHome]
+
+        XCTAssertEqual(
+            Set(dataStore.completions(onDayOf: reference, calendar: utc).map(\.id)),
+            [firstMoment.id, lastToday.id, legacyHere.id]
+        )
+    }
+
     func testMergeCloudTasksPreservesLocalRecurrenceMetadata() {
         let createdAt = TestFixtures.date(2024, 3, 4)
         var localTask = makeTask(createdAt: createdAt)
