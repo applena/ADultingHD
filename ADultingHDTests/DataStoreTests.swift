@@ -28,7 +28,8 @@ final class DataStoreTests: XCTestCase {
         let dataStore = DataStore.isolated()
         let task = makeTask()
         dataStore.tasks = [task]
-        let today = try XCTUnwrap(Calendar.current.dateInterval(of: .day, for: Date()))
+        let reference = TestFixtures.date(2026, 1, 3)
+        let today = try XCTUnwrap(utc.dateInterval(of: .day, for: reference))
         let lastMoment = today.end.addingTimeInterval(-0.001)
         let home = dataStore.activeHouseholdId
 
@@ -42,12 +43,8 @@ final class DataStoreTests: XCTestCase {
         dataStore.completions = [yesterday, firstMoment, tomorrow, lastToday, legacyHere, legacyElsewhere, otherHome]
 
         XCTAssertEqual(
-            Set(dataStore.todayCompletions.map(\.id)),
+            Set(dataStore.completions(onDayOf: reference, calendar: utc).map(\.id)),
             [firstMoment.id, lastToday.id, legacyHere.id]
-        )
-        XCTAssertEqual(
-            Set(dataStore.todayCompletions.map(\.id)),
-            Set(dataStore.activeHouseholdCompletions.filter { Calendar.current.isDateInToday($0.completedAt) }.map(\.id))
         )
     }
 

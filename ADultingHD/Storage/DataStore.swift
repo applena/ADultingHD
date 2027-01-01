@@ -272,10 +272,15 @@ final class DataStore {
     /// Same set as `activeHouseholdCompletions`, limited to today. The day
     /// range is checked first because it is the cheapest test.
     var todayCompletions: [TaskCompletion] {
-        guard let today = Calendar.current.dateInterval(of: .day, for: Date()) else { return [] }
+        completions(onDayOf: Date())
+    }
+
+    func completions(onDayOf day: Date, calendar: Calendar = .current) -> [TaskCompletion] {
+        guard let interval = calendar.dateInterval(of: .day, for: day) else { return [] }
         let taskIDs = Set(tasks.map(\.id))
         return completions.filter {
-            $0.completedAt >= today.start && $0.completedAt < today.end && isInActiveHousehold($0, taskIDs: taskIDs)
+            $0.completedAt >= interval.start && $0.completedAt < interval.end
+                && isInActiveHousehold($0, taskIDs: taskIDs)
         }
     }
 
