@@ -20,9 +20,12 @@ struct CloudKitZoneChanges {
 /// deleted. Only the app's own record types and the share (for its
 /// participants) are kept, not the root record. Losing the cache only costs
 /// one full fetch.
-@MainActor
-final class CloudKitZoneCache {
-    struct Zone {
+///
+/// Reading, unarchiving, archiving and writing cover the whole zone, so they
+/// run on this actor rather than the main one. None of its methods suspends:
+/// a removal runs wholly before or after a read or a save, never during one.
+actor CloudKitZoneCache {
+    struct Zone: Sendable {
         var token: Data?
         fileprivate(set) var records: [String: CKRecord] = [:]
         /// Each record's archived bytes; missing for records changed since

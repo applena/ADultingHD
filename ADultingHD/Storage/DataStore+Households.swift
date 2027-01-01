@@ -38,7 +38,7 @@ extension DataStore {
         }
         if let removed {
             if removesFlatFiles { await store.deleteMigratedFlatFiles() }
-            ckSync.forgetZoneCache(for: removed)
+            await ckSync.forgetZoneCache(for: removed)
             cloudSync.forget(householdID: removed.id)
             lostAccessHouseholdIDs.remove(removed.id)
             cloudSyncProblems[removed.id] = nil
@@ -78,7 +78,7 @@ extension DataStore {
         for id in removed where await store.deleteHouseholdDirectory(id) { erasedHouseholdIDs.insert(id) }
         // A joined household's zone can't be told from its id. Dropping the
         // cache of one that is merely missing costs only a full fetch.
-        ckSync.forgetZoneCaches(except: index.households)
+        await ckSync.forgetZoneCaches(except: index.households)
         for id in removed {
             cloudSync.forget(householdID: id)
             lostAccessHouseholdIDs.remove(id)
@@ -113,7 +113,7 @@ extension DataStore {
     /// the 2nd+ household. Starts with no tasks — the built-in catalog is
     /// only offered during onboarding.
     func createHousehold(name: String) async {
-        await householdWorkspaceStore.withSerializedAccess {
+        await withCurrentWorkspace {
             let household = newLocalHousehold(named: name.isEmpty ? "New Household" : name)
             await performHouseholdTransitionWhileSerialized(.upsertAndActivate(household))
             logger.info("🏠 Created household '\(name, privacy: .private)' \(household.id.uuidString, privacy: .public)")
@@ -139,9 +139,10 @@ extension DataStore {
     /// "create my own" never depends on network availability; CloudKit
     /// participant cleanup continues best-effort afterward.
     func leaveJoinedHouseholdForOnboarding() async {
-        let joined = await householdWorkspaceStore.withSerializedAccess { () -> Household? in
+        let expectedHouseholdID = activeHouseholdId
+        let joined = await withCurrentWorkspace { () -> Household? in
             let joined = activeHousehold
-            guard !joined.ownerIsCurrentUser else { return nil }
+            guard joined.id == expectedHouseholdID, !joined.ownerIsCurrentUser else { return nil }
             await performHouseholdTransitionWhileSerialized(
                 HouseholdWorkspaceStore.leaving(joined.id, from: householdIndex, fresh: newLocalHousehold())
             )
@@ -165,7 +166,7 @@ extension DataStore {
     }
 
     func switchHousehold(to id: UUID) async {
-        await householdWorkspaceStore.withSerializedAccess {
+        await withCurrentWorkspace {
             guard householdIndex.households.contains(where: { $0.id == id }) else { return }
             guard id != activeHouseholdId else { return }
             // Persist current household's state before swapping so nothing is lost.
@@ -219,7 +220,7 @@ extension DataStore {
     func renameHousehold(_ id: UUID, to newName: String) async {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        await householdWorkspaceStore.withSerializedAccess {
+        await withCurrentWorkspace {
             guard let renamed = HouseholdWorkspaceStore.renaming(id, to: trimmed, in: householdIndex) else { return }
             editHouseholdIndex { $0 = renamed }
             await store.saveHouseholdIndex(renamed)
@@ -232,7 +233,7 @@ extension DataStore {
     func nameOnboardingHousehold(for playerName: String) async {
         let trimmed = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        await householdWorkspaceStore.withSerializedAccess {
+        await withCurrentWorkspace {
             guard isLocallyPristineOnboardingBootstrap(activeHousehold),
                   let renamed = HouseholdWorkspaceStore.renaming(
                       activeHouseholdId, to: "\(trimmed)'s Home", in: householdIndex, keepsBootstrap: true
@@ -245,7 +246,7 @@ extension DataStore {
     /// Delete (or leave) a household. If it was active, switch to another
     /// one; if it was the last, start over in a new empty household.
     func deleteHousehold(_ id: UUID) async throws {
-        try await householdWorkspaceStore.withSerializedAccess {
+        try await withCurrentWorkspace {
             guard let target = householdIndex.households.first(where: { $0.id == id }) else { return }
 
             // Remove the server-side share before deleting the local row.
@@ -257,6 +258,7 @@ extension DataStore {
             } catch where lostAccessHouseholdIDs.contains(id) {
                 // Nothing left to clean up on a share this user lost.
             }
+            await loadCloudChangesWhileSerialized()
             await performHouseholdTransitionWhileSerialized(
                 HouseholdWorkspaceStore.deleting(id, from: householdIndex, fresh: newLocalHousehold())
             )
@@ -267,15 +269,15 @@ extension DataStore {
     /// Keeps a joined household this user lost access to as a private
     /// household they own, with its tasks and history.
     func keepPrivateCopy(of id: UUID) async {
-        await householdWorkspaceStore.withSerializedAccess {
+        await withCurrentWorkspace {
             guard let position = householdIndex.households.firstIndex(where: { $0.id == id }) else { return }
-            ckSync.forgetZoneCache(for: householdIndex.households[position])
+            await ckSync.forgetZoneCache(for: householdIndex.households[position])
             editHouseholdIndex { $0.households[position].detachFromCloud() }
             lostAccessHouseholdIDs.remove(id)
             cloudSyncProblems[id] = nil
             await cloudSync.forgetMirror(of: id)
             await cloudSync.updateSyncState(for: id) { $0 = CloudSyncState() }
-            await store.saveHouseholdIndex(householdIndex)
+            await saveSharingChangeWhileSerialized(of: id)
             logger.info("🏠 Kept a private copy of household \(id.uuidString, privacy: .public)")
         }
     }

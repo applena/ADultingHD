@@ -358,7 +358,7 @@ final class TaskMirrorTests: XCTestCase {
     @MainActor
     func testDataStoreReloadAfterCloudKitPullKeepsSharedSupplyLevelOverStaleICloudCopy() async throws {
         let (store, _, cloud) = try stores()
-        let defaults = UserDefaults(suiteName: "TaskMirrorTests.\(UUID().uuidString)")!
+        let defaults = try freshPreferences()
         let profile = UserProfile(name: "Alex")
         var household = Household.newLocal(name: "Shared Home", members: [profile])
         household.shareRecordName = "share-record"
@@ -546,6 +546,7 @@ final class TaskMirrorTests: XCTestCase {
         try FileManager.default.removeItem(at: privateURL)
         await pull(adding: "Bleach", level: .out)
 
-        XCTAssertEqual(try privateStock(in: cloud, household: household.id), ["Journal ink": .inStock])
+        XCTAssertEqual(try privateStock(in: cloud, household: household.id), ["Journal ink": .out],
+                       "The first pull took in the level the other device set")
     }
 }

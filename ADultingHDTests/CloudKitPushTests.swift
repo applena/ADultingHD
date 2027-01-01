@@ -1,4 +1,5 @@
 import CloudKit
+import os
 import XCTest
 @testable import ADultingHD
 
@@ -451,10 +452,10 @@ final class CloudKitPushTests: XCTestCase {
     }
 
     /// The hazard that gated #110 step 5. Devices A and B share an Apple ID.
-    /// A makes a shared task personal; B's pull sees the task deleted and
-    /// removes it and its completion. B's next save must not overwrite A's
-    /// newer private iCloud files, and B's next load brings the task and its
-    /// history back as personal.
+    /// A makes a shared task personal; B's pull sees its records deleted from
+    /// the zone. B takes in A's newer private iCloud files before it merges,
+    /// so the task and its history stay, as personal, and B's save must not
+    /// overwrite those files.
     func testTheUsersOtherDeviceGetsATaskMadePersonalBackAsPersonal() async throws {
         let root = try temporaryDirectory()
         let cloud = root.appendingPathComponent("cloud")
@@ -504,7 +505,8 @@ final class CloudKitPushTests: XCTestCase {
         owned.stored = [:]
 
         await deviceB.pullFromCloudKit()
-        XCTAssertTrue(deviceB.tasks.isEmpty, "B's pull removed the task as deleted")
+        XCTAssertEqual(deviceB.tasks.map(\.isPersonal), [true], "B's pull kept the task A made personal")
+        XCTAssertEqual(deviceB.completions.map(\.isPersonal), [true])
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let folder = cloud.appendingPathComponent("households/\(householdID.uuidString)")
@@ -1005,9 +1007,9 @@ final class CloudKitPushTests: XCTestCase {
     }
 
     func testPullDropsSpoofedAndUnattributedOtherUserCompletionsWhileKeepingValidOnes() async throws {
-        var authorshipByRecordName: [String: (creator: String?, lastModifier: String?)] = [:]
+        let authorshipByRecordName = OSAllocatedUnfairLock(initialState: [String: (creator: String?, lastModifier: String?)]())
         let authoredSync = CloudKitSync(owned: owned, joined: FakeRecordDatabase()) { record in
-            authorshipByRecordName[record.recordID.recordName] ?? (nil, nil)
+            authorshipByRecordName.withLock { $0[record.recordID.recordName] } ?? (nil, nil)
         }
         let data = try await sharedStore(ckSync: authoredSync)
         let dishes = try XCTUnwrap(data.tasks.first)
@@ -1037,7 +1039,7 @@ final class CloudKitPushTests: XCTestCase {
             taskId: dishes.id, taskName: dishes.name, at: now.addingTimeInterval(-60), profileId: data.profile.id
         )
 
-        authorshipByRecordName = [
+        let written: [String: (creator: String?, lastModifier: String?)] = [
             spoofedProfile.id.uuidString: ("_attacker", "_attacker"),
             tamperedOwn.id.uuidString: (CKCurrentUserDefaultName, "_attacker"),
             unattributedOther.id.uuidString: ("_attacker", "_attacker"),
@@ -1045,6 +1047,7 @@ final class CloudKitPushTests: XCTestCase {
             validSameAppleID.id.uuidString: (CKCurrentUserDefaultName, CKCurrentUserDefaultName),
             validLegacySameAppleID.id.uuidString: (CKCurrentUserDefaultName, CKCurrentUserDefaultName),
         ]
+        authorshipByRecordName.withLock { $0 = written }
 
         owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
         owned.stored[RecordType.completion] = [
@@ -1071,12 +1074,12 @@ final class CloudKitPushTests: XCTestCase {
 
     func testPullAcceptsCurrentUsersOwnCompletionsWithConcreteUserRecordName() async throws {
         let concreteUser = "_currentAccountRecordID"
-        var authorshipByRecordName: [String: (creator: String?, lastModifier: String?)] = [:]
+        let authorshipByRecordName = OSAllocatedUnfairLock(initialState: [String: (creator: String?, lastModifier: String?)]())
         let sync = CloudKitSync(
             owned: owned,
             joined: FakeRecordDatabase(),
             recordAuthorship: { record in
-                authorshipByRecordName[record.recordID.recordName] ?? (nil, nil)
+                authorshipByRecordName.withLock { $0[record.recordID.recordName] } ?? (nil, nil)
             },
             currentUserRecordName: concreteUser
         )
@@ -1094,8 +1097,10 @@ final class CloudKitPushTests: XCTestCase {
             taskId: dishes.id, at: TestFixtures.date(2026, 2, 2),
             profileId: data.profile.id, householdId: data.activeHouseholdId
         )
-        authorshipByRecordName[ownFromOtherDevice.id.uuidString] = (concreteUser, concreteUser)
-        authorshipByRecordName[spoofedFromOtherUser.id.uuidString] = ("_otherUser", "_otherUser")
+        let ownID = ownFromOtherDevice.id.uuidString
+        authorshipByRecordName.withLock { $0[ownID] = (concreteUser, concreteUser) }
+        let spoofedID = spoofedFromOtherUser.id.uuidString
+        authorshipByRecordName.withLock { $0[spoofedID] = ("_otherUser", "_otherUser") }
 
         owned.stored[RecordType.task] = [dishes.toCKRecord(zoneID: zone)]
         owned.stored[RecordType.completion] = [

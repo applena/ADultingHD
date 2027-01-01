@@ -265,7 +265,9 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   and hold only the app's record types.
   With no token, a lost cache, or an expired token, the zone is fetched in
   full and replaces the cache. A pull with no remote changes transfers no
-  records. The cache mirrors the server, not this device's merge, so it can be
+  records. Reading and writing the cache, and decoding its records into the
+  pulled payload, grow with the zone, so they run off the main actor; a zone
+  removed while it is being read or written stays removed. The cache mirrors the server, not this device's merge, so it can be
   saved as soon as it is fetched: a failed local save just merges again next
   time.
 - **Pulls don't write back, but send unsent edits first.** Once a household has
@@ -326,16 +328,19 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   `private_supply_stock.json` is newer. The profile is still mirrored whole,
   newest copy wins. A save that
   changes nothing locally never replaces a newer iCloud copy, so switching
-  households or joining can't roll back XP earned on another device. The
+  households or joining can't roll back XP earned on another device; one that
+  changes something [loads the newer copy first](#loading-before-a-change). The
   exception is `private_supply_stock.json`. A local task edit that changes
   which supplies are shared first takes the personal levels from a newer copy,
   then rewrites it. A backup restore replaces it. A CloudKit pull does neither.
 - **Personal tasks across the user's devices.** Making a shared task personal
-  on device A deletes it from the zone, so device B (same Apple ID) pulls it as
-  deleted and removes it with its completions. B's next save changes its
-  local files but not its personal records, so it leaves A's newer
-  `private_*` iCloud files alone (and keeps its local files' old dates); B's
-  next load takes the task and its completions back from them, as personal.
+  on device A deletes it from the zone and writes it to the `private_*` iCloud
+  files. Device B (same Apple ID) loads those before it merges a pull, so the
+  task and its completions stay there as personal. If the files arrive after
+  the pull, B removes the task as deleted; its save changes its local files but
+  not its personal records, so it leaves A's newer `private_*` files alone (and
+  keeps its local files' old dates), and B's next load takes the task and its
+  completions back from them.
   A `.privateOnly` save mirrors only when its personal records changed or the
   iCloud copy is not newer.
 - **Migration from id sets.** Builds before #110 step 5 kept privacy in
@@ -364,6 +369,32 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   keep their local value until they land.
 - **Active household is per device**, stored in a local-only
   `device_state.json`, so switching homes on one device doesn't switch others.
+
+### Loading before a change
+
+Every save writes whole files from memory. Opening the app schedules a reload,
+but the user can act before it runs, so each user action first checks whether
+another device has saved something this one hasn't loaded
+(`DataStore.withCurrentWorkspace`). `TaskStore` remembers the modification date
+of each iCloud file when it reads or writes it, and compares the index, the
+profile, every home's history, and the open home's tasks, planning and supplies.
+If a date differs, the workspace reloads under the same lock and the action
+runs on the result. Otherwise the check costs a few `stat` calls.
+
+- Work that waits on the network while holding the lock (pulls, joining,
+  deleting a home, inviting) checks again before it saves.
+- A missing file is no change, and each copy asks for one reload only.
+- If a file loaded earlier can't be read now (not downloaded, or damaged), the
+  reload is skipped rather than treating it as empty or falling back to an
+  older local copy. A newer copy the action then has to replace is kept beside
+  it as `.recovery-<id>`.
+- Nothing is checked while iCloud Drive is stalled.
+- Saving an edit form applies only the fields changed in it
+  (`HouseholdTask.applyingEdit`), so a completion, undo or other edit that
+  arrived while it was open stays. The schedule counts as one field.
+
+This works only for copies that have reached this device. Edits made on two
+devices that were both offline still resolve to the newest file.
 
 ### iCloud Documents recovery
 
@@ -662,14 +693,21 @@ The block is only on the recipient's "accept" step.
 
 `ADultingHDTests/CloudKitIntegrationTests.swift` covers the owner side:
 zone setup, share creation, idempotency, and recipient-side metadata fetch.
-Enable with an env var so CI skips them:
+Enable with an env var so CI skips them.
+To set the variable in Xcode, use Edit Scheme → Test → Arguments → Environment
+Variables. On the command line, `xcodebuild` passes a variable to the test
+process only if its name starts with `TEST_RUNNER_`, so use the prefix:
 
 ```bash
-CLOUDKIT_INTEGRATION_TESTS=1 xcodebuild test \
+xcodegen generate
+TEST_RUNNER_CLOUDKIT_INTEGRATION_TESTS=1 xcodebuild test \
     -scheme ADultingHD_iOS \
-    -destination 'platform=iOS Simulator,name=iPhone 15 Pro' \
+    -destination 'platform=iOS Simulator,name=<installed simulator signed in to iCloud>' \
     -only-testing ADultingHDTests_iOS/CloudKitIntegrationTests
 ```
+
+All four tests must report Passed. If they report Skipped with "CloudKit
+integration tests disabled", the variable did not reach the test process.
 
 `testShareURL_metadataFetchable` is the key regression test — it calls
 `CKFetchShareMetadataOperation` with the live share URL, which is exactly
@@ -722,8 +760,9 @@ the signed two-account acceptance pass above.
 
 ## Completion privacy and test isolation
 
-Completion history is kept globally for personal progress, but each completion
-now carries local `householdId` provenance. New completions use the current
+Completion history is split per household (see the storage section above). The
+global `completions.json` keeps only history that belongs to no listed
+household. Each completion now carries local `householdId` provenance. New completions use the current
 household; records fetched from CloudKit use the receiving zone's local home.
 Legacy history is attributed only when its task belongs to exactly one known
 home. Ambiguous history stays local. Both normal uploads and initial invitation
@@ -740,7 +779,9 @@ Unsigned tests never initialize CKContainer. `project.yml` generates
 phase in `deploy.sh` explicitly overrides it because that archive is signed
 later. The export gate verifies the final flag and actual CloudKit container
 entitlements. macOS additionally checks runtime entitlements with SecTask.
-Signed simulator integration tests still require `CLOUDKIT_INTEGRATION_TESTS=1`.
+Signed simulator integration tests still require `CLOUDKIT_INTEGRATION_TESTS=1`
+in the Xcode scheme, or `TEST_RUNNER_CLOUDKIT_INTEGRATION_TESTS=1` on the
+`xcodebuild` command line.
 
 TaskStore defaults to an isolated temporary directory with no system iCloud
 when XCTest is loaded. Storage recovery and invitation transaction tests also

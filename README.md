@@ -75,7 +75,8 @@ scheme for explicit UI validation. The script then seeds each platform's
 archive with a production entitlements dict (necessary because the API key is
 Upload-scope only — see [`docs/cloudkit-sharing.md`](docs/cloudkit-sharing.md)),
 exports and verifies every selected platform, then uploads via altool. Uploads
-run only from `main`; `--export-only` can validate signing from any branch.
+run only from `main`; `--export-only` can validate signing from any branch, with a clean worktree
+that is pushed and identical to its remote branch.
 `--no-bump` is still accepted and does nothing.
 
 Requires a `.env` file at the repo root with:
@@ -99,7 +100,8 @@ merging a PR cancels its CI; pushes that only touch Markdown, `docs/`,
 `main` push is serialized with any other deployment and uploaded to both the
 iOS and macOS TestFlight trains; the two platforms' Apple processing waits run
 concurrently. A superseded push is skipped so an older queued workflow cannot
-deploy after newer code, and an in-flight deploy is never cancelled.
+deploy after newer code, unless only those ignored paths changed since, in which
+case the current head deploys. An in-flight deploy is never cancelled.
 
 GitHub sometimes assigns no runner to a job and cancels it in the queue.
 [`rerun-unacquired.yml`](.github/workflows/rerun-unacquired.yml) retries such a

@@ -157,11 +157,12 @@ struct TaskDetailView: View {
 
     private func updateScope(isPersonal: Bool) {
         guard !isUpdatingScope, currentTask.isPersonal != isPersonal else { return }
-        var updated = currentTask
+        let original = currentTask
+        var updated = original
         updated.isPersonal = isPersonal
         isUpdatingScope = true
         Task {
-            await dataStore.updateTask(updated)
+            await dataStore.updateTask(updated, from: original)
             isUpdatingScope = false
         }
     }
@@ -249,9 +250,10 @@ struct TaskDetailView: View {
     private func assignmentButtons(_ task: HouseholdTask) -> some View {
         Button("Claim") {
             Task {
-                var updated = currentTask
+                let original = currentTask
+                var updated = original
                 updated.defaultAssigneeId = dataStore.profile.id
-                await dataStore.updateTask(updated)
+                await dataStore.updateTask(updated, from: original)
             }
         }
         .buttonStyle(.borderedProminent)
@@ -428,7 +430,7 @@ struct FrequencyPickerSheet: View {
     private func saveAndDismiss() {
         guard selection.isValid else { return }
         let updated = task.applyingSchedule(selection)
-        Task { await dataStore.updateTask(updated) }
+        Task { await dataStore.updateTask(updated, from: task) }
         dismiss()
     }
 }
@@ -481,7 +483,7 @@ struct AssigneePickerSheet: View {
         }
         var updated = task
         updated.defaultAssigneeId = selected
-        Task { await dataStore.updateTask(updated) }
+        Task { await dataStore.updateTask(updated, from: task) }
         dismiss()
     }
 }

@@ -262,6 +262,16 @@ extension DataStore {
         }
     }
 
+    /// The owned home whose chores the user is bringing along, if any.
+    private func mergeSource(_ sourceID: UUID?, into destinationID: UUID?) throws -> Household? {
+        guard let sourceID else { return nil }
+        guard let source = householdIndex.households.first(where: { $0.id == sourceID }),
+              source.ownerIsCurrentUser, source.id != destinationID else {
+            throw IncomingHouseholdShareError.mergeSourceUnavailable
+        }
+        return source
+    }
+
     private func registerJoinedHousehold(
         info: HouseholdShareInfo,
         accept: @MainActor () async throws -> HouseholdShareInfo,
@@ -272,22 +282,13 @@ extension DataStore {
         try await invitationClient.prepare()
         // Serialize from source selection through commit, including network
         // suspension. A concurrent switch/edit cannot redirect a merge.
-        try await householdWorkspaceStore.withSerializedAccess {
+        try await withCurrentWorkspace {
             try await store.requireReconciledIndexForInvitation()
             let currentJoined = householdForShare(info)
             if let existingHouseholdID, currentJoined?.id != existingHouseholdID {
                 throw IncomingHouseholdShareError.mergeDestinationUnavailable
             }
-            let source: Household?
-            if let sourceID {
-                guard let candidate = householdIndex.households.first(where: { $0.id == sourceID }),
-                      candidate.ownerIsCurrentUser, candidate.id != currentJoined?.id else {
-                    throw IncomingHouseholdShareError.mergeSourceUnavailable
-                }
-                source = candidate
-            } else {
-                source = nil
-            }
+            var source = try mergeSource(sourceID, into: currentJoined?.id)
             await saveCurrentWorkspaceWhileSerialized()
             try await store.saveWorkspaceReliably(tasks: tasks, supplyStock: supplyStock, for: activeHouseholdId,
                                                   mirror: householdIndex.taskMirror(for: activeHouseholdId))
@@ -303,6 +304,19 @@ extension DataStore {
             await waitForCloudPushes()
             // A failed fetch leaves every local home and the invitation intact.
             let payload = try await invitationClient.fetch(joined)
+            // Accepting and fetching took a while. Commit on top of what the
+            // user's other devices have saved since, which may include this join.
+            if await loadCloudChangesWhileSerialized() {
+                let known = householdForShare(accepted)
+                if let existingHouseholdID, known?.id != existingHouseholdID {
+                    throw IncomingHouseholdShareError.mergeDestinationUnavailable
+                }
+                if let known {
+                    joined = known
+                    joined.shareRecordName = accepted.shareRecordName
+                }
+                source = try mergeSource(sourceID, into: joined.id)
+            }
             let savedTasks = await store.loadTasks(for: joined.id, mirror: joined.taskMirror)
             let savedStock = await store.loadSupplyStock(
                 for: joined.id,

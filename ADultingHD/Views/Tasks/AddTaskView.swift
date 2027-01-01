@@ -12,11 +12,16 @@ struct AddTaskView: View {
 
 struct EditTaskView: View {
     @Environment(DataStore.self) private var dataStore
-    let task: HouseholdTask
+    /// The task as the form opened with it, not as later changes leave it.
+    @State private var original: HouseholdTask
+
+    init(task: HouseholdTask) {
+        _original = State(initialValue: task)
+    }
 
     var body: some View {
-        TaskFormView(title: "Edit Task", buttonLabel: "Save", existingTask: task) { updated in
-            await dataStore.updateTask(updated)
+        TaskFormView(title: "Edit Task", buttonLabel: "Save", existingTask: original) { updated in
+            await dataStore.updateTask(updated, from: original)
         }
     }
 }
