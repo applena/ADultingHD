@@ -283,8 +283,9 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   land. A pull saves only tasks,
   completions, supply stock, and the household index; it never rewrites
   `profile.json` and never re-uploads pulled records.
-- **Taps don't wait for a pull's download.** `pullFromCloudKit()` takes the
-  workspace lock twice, and uses the network in between without it:
+- **Taps don't wait for a pull's download**, except for the last-resort fetch
+  described below. `pullFromCloudKit()` takes the workspace lock twice, and
+  uses the network in between without it:
   1. With the lock: check that the active home is shared, and queue a push of
      its unsent changes.
   2. Without the lock: wait for queued pushes, then fetch the zone. Chores can
@@ -299,9 +300,10 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   fetch began (a push or deletion landed, or another operation recorded the
   zone), or if a push of that home is still queued or running. A dropped fetch
   loses nothing: the zone cache already holds it, so the next fetch transfers
-  only newer changes. After three such fetches, the last one holds the lock
-  throughout, so a pull always ends. Joining a home, preparing or cleaning up a
-  share, and deleting a home still hold the lock during their network work.
+  only newer changes. After three outdated fetches in a row, one more holds the
+  lock throughout, so a pull always ends; a tap waits for that one. Joining a
+  home, preparing or cleaning up a share, and deleting a home still hold the
+  lock during their network work.
 - **Other shared homes retry on resume.** After the active home pulls,
   `resumeHouseholdSharing` reads each other shared home's saved tasks and
   supplies and queues one push for any with unsent work, so a failed upload

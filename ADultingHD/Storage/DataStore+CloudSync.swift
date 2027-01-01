@@ -307,9 +307,10 @@ extension DataStore {
     private static let maxUnlockedFetches = 3
 
     /// Pull latest from CloudKit and merge, preferring higher XP / more recent completions.
-    /// The download doesn't hold the workspace lock, so taps never wait for
+    /// The download doesn't hold the workspace lock, so taps don't wait for
     /// it. A change uploaded meanwhile may be missing from what was fetched;
     /// the pull then fetches again, which transfers only what changed since.
+    /// Only when that keeps happening does a last, small fetch hold the lock.
     /// Returns false only when a CloudKit pull was attempted and failed.
     @discardableResult
     func pullFromCloudKit() async -> Bool {

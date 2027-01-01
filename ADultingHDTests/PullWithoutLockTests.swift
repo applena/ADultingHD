@@ -14,7 +14,9 @@ final class PullWithoutLockTests: XCTestCase {
         let defaults = TestFixtures.defaults
         let sharingWasEnabled = defaults.bool(forKey: PrefKey.householdSharingEnabled)
         defaults.set(true, forKey: PrefKey.householdSharingEnabled)
-        addTeardownBlock { defaults.set(sharingWasEnabled, forKey: PrefKey.householdSharingEnabled) }
+        addTeardownBlock {
+            if !sharingWasEnabled { defaults.removeObject(forKey: PrefKey.householdSharingEnabled) }
+        }
     }
 
     private func task(_ name: String) -> HouseholdTask {
@@ -235,10 +237,17 @@ final class PullWithoutLockTests: XCTestCase {
         database.base.stored[RecordType.task]?.append(laundry.toCKRecord(zoneID: zone))
         database.base.stored[RecordType.completion, default: []].append(done.toCKRecord(zoneID: zone))
 
-        let pulled = await pull(data) { await data.switchHousehold(to: second.id) }
-        // The switch asked for a pull of the second home, which follows.
-        await data.reloads.waitUntilIdle()
-        await data.waitForCloudPushes()
+        let fetch = database.holdNextFetch()
+        // The switch asks for a pull of the second home, which follows. Held,
+        // so it can't clean up a wrong merge before the checks below.
+        let followUp = database.holdNextFetch()
+        let pull = Task { await data.pullFromCloudKit() }
+        await fulfillment(of: [fetch.reached], timeout: 10)
+        let switching = await expectToFinish("switched") { await data.switchHousehold(to: second.id) }
+        fetch.release()
+        await switching.value
+        let pulled = await pull.value
+        await fulfillment(of: [followUp.reached], timeout: 10)
 
         XCTAssertTrue(pulled)
         XCTAssertEqual(data.activeHouseholdId, second.id)
@@ -246,6 +255,8 @@ final class PullWithoutLockTests: XCTestCase {
         XCTAssertTrue(data.completions.isEmpty)
         let saved = await data.store.loadTasks(for: second.id, mirror: .privateOnly)
         XCTAssertTrue(saved.isEmpty)
+        followUp.release()
+        await data.reloads.waitUntilIdle()
 
         await data.switchHousehold(to: first.id)
         XCTAssertEqual(data.tasks.map(\.name).sorted(), ["Dishes", "Laundry"], "The dropped fetch lost nothing")
