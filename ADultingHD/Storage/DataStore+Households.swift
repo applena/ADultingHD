@@ -277,7 +277,7 @@ extension DataStore {
             cloudSyncProblems[id] = nil
             await cloudSync.forgetMirror(of: id)
             await cloudSync.updateSyncState(for: id) { $0 = CloudSyncState() }
-            await saveSharingChangeWhileSerialized()
+            await saveSharingChangeWhileSerialized(of: id)
             logger.info("🏠 Kept a private copy of household \(id.uuidString, privacy: .public)")
         }
     }

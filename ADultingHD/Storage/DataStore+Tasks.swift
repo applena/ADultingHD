@@ -236,11 +236,10 @@ extension DataStore {
 
     func toggleTask(_ task: HouseholdTask) async {
         let expectedHouseholdID = activeHouseholdId
-        // What the user saw, not what another device has saved since: a
-        // second "Pause" must not resume the chore.
-        let isActive = !(tasks.first { $0.id == task.id } ?? task).isActive
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
-            await setTaskActiveWhileSerialized(isActive, id: task.id)
+            // The opposite of what the user saw: if another device already
+            // paused the chore, tapping "Pause" must not resume it.
+            await setTaskActiveWhileSerialized(!task.isActive, id: task.id)
         }
     }
 

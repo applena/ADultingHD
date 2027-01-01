@@ -262,6 +262,16 @@ extension DataStore {
         }
     }
 
+    /// The owned home whose chores the user is bringing along, if any.
+    private func mergeSource(_ sourceID: UUID?, into destinationID: UUID?) throws -> Household? {
+        guard let sourceID else { return nil }
+        guard let source = householdIndex.households.first(where: { $0.id == sourceID }),
+              source.ownerIsCurrentUser, source.id != destinationID else {
+            throw IncomingHouseholdShareError.mergeSourceUnavailable
+        }
+        return source
+    }
+
     private func registerJoinedHousehold(
         info: HouseholdShareInfo,
         accept: @MainActor () async throws -> HouseholdShareInfo,
@@ -278,14 +288,7 @@ extension DataStore {
             if let existingHouseholdID, currentJoined?.id != existingHouseholdID {
                 throw IncomingHouseholdShareError.mergeDestinationUnavailable
             }
-            var source: Household?
-            if let sourceID {
-                guard let candidate = householdIndex.households.first(where: { $0.id == sourceID }),
-                      candidate.ownerIsCurrentUser, candidate.id != currentJoined?.id else {
-                    throw IncomingHouseholdShareError.mergeSourceUnavailable
-                }
-                source = candidate
-            }
+            var source = try mergeSource(sourceID, into: currentJoined?.id)
             await saveCurrentWorkspaceWhileSerialized()
             try await store.saveWorkspaceReliably(tasks: tasks, supplyStock: supplyStock, for: activeHouseholdId,
                                                   mirror: householdIndex.taskMirror(for: activeHouseholdId))
@@ -304,14 +307,15 @@ extension DataStore {
             // Accepting and fetching took a while. Commit on top of what the
             // user's other devices have saved since, which may include this join.
             if await loadCloudChangesWhileSerialized() {
-                if let known = householdForShare(accepted) {
+                let known = householdForShare(accepted)
+                if let existingHouseholdID, known?.id != existingHouseholdID {
+                    throw IncomingHouseholdShareError.mergeDestinationUnavailable
+                }
+                if let known {
                     joined = known
                     joined.shareRecordName = accepted.shareRecordName
                 }
-                if let sourceID {
-                    source = householdIndex.households.first { $0.id == sourceID }
-                    guard source != nil else { throw IncomingHouseholdShareError.mergeSourceUnavailable }
-                }
+                source = try mergeSource(sourceID, into: joined.id)
             }
             let savedTasks = await store.loadTasks(for: joined.id, mirror: joined.taskMirror)
             let savedStock = await store.loadSupplyStock(

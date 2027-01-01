@@ -274,12 +274,23 @@ actor TaskStore {
     private func workspaceCloudFiles(active: UUID, mirrors: [UUID: TaskMirror]) -> [URL] {
         let activeMirror = mirrors[active] ?? .all
         return Self.globalFilenames.compactMap { cloudURL(for: $0) }
-            + mirrors.compactMap { id, mirror in
-                scopedCloud(Self.cloudFilename(Self.completionsFilename, mirror: mirror), householdId: id)
-            }
-            + ["tasks.json", "task_planning.json", Self.supplyStockFilename].compactMap {
-                scopedCloud(Self.cloudFilename($0, mirror: activeMirror), householdId: active)
-            }
+            + mirrors.flatMap { householdCloudFiles([Self.completionsFilename], householdId: $0.key, mirror: $0.value) }
+            + householdCloudFiles(["tasks.json", "task_planning.json", Self.supplyStockFilename],
+                                  householdId: active, mirror: activeMirror)
+    }
+
+    private func householdCloudFiles(_ names: [String], householdId: UUID, mirror: TaskMirror) -> [URL] {
+        names.compactMap { scopedCloud(Self.cloudFilename($0, mirror: mirror), householdId: householdId) }
+    }
+
+    /// Counts a household's iCloud files under `mirror` as known where this
+    /// device never read or wrote them, without loading them.
+    func disregardUnreadCloudFiles(of householdId: UUID, mirror: TaskMirror) {
+        let names = [Self.completionsFilename, "tasks.json", "task_planning.json", Self.supplyStockFilename]
+        for url in householdCloudFiles(names, householdId: householdId, mirror: mirror)
+            where knownDates[url] == nil && fileManager.fileExists(atPath: url.path) {
+            knownDates[url] = modificationDate(of: url)
+        }
     }
 
     /// Whether the caller must reload before changing the workspace, because

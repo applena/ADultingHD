@@ -299,6 +299,10 @@ final class UnloadedCloudChangesTests: XCTestCase {
         await devices.mac.store.saveTasks([chore("Before sharing")], for: devices.home, mirror: .all)
 
         await devices.phone.keepPrivateCopy(of: devices.home)
+        // Disregarding those files must not hide any other change.
+        await devices.mac.store.saveProfile(UserProfile(name: "Sam"))
+        let reloads = await needsReload(devices.phone)
+        XCTAssertTrue(reloads)
         try await complete("Laundry", on: devices.phone)
 
         XCTAssertEqual(names(devices.phone), ["Dishes", "Laundry"])
@@ -321,8 +325,11 @@ final class UnloadedCloudChangesTests: XCTestCase {
         let devices = try await devices()
         await devices.mac.toggleTask(try task("Laundry", in: devices.mac))
 
-        await devices.phone.toggleTask(try task("Laundry", in: devices.phone))
-
+        let seen = try task("Laundry", in: devices.phone)
+        await devices.phone.toggleTask(seen)
+        XCTAssertFalse(try task("Laundry", in: devices.phone).isActive)
+        // The same, when the change had loaded behind an open menu.
+        await devices.phone.toggleTask(seen)
         XCTAssertFalse(try task("Laundry", in: devices.phone).isActive)
     }
 

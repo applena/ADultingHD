@@ -99,7 +99,7 @@ final class WidgetSnapshotTests: XCTestCase {
         await dataStore.toggleTask(task)
         XCTAssertNil(defaults.object(forKey: "widget_nextTask"))
         XCTAssertEqual(reloadCount, 3)
-        await dataStore.toggleTask(task)
+        await dataStore.toggleTask(try XCTUnwrap(dataStore.tasks.first { $0.id == task.id }))
         XCTAssertEqual(defaults.string(forKey: "widget_nextTask"), task.name)
         XCTAssertEqual(reloadCount, 4)
 

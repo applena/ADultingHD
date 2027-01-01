@@ -158,7 +158,7 @@ extension DataStore {
             guard let position = householdIndex.households.firstIndex(where: { $0.id == target.id }) else { return }
             editHouseholdIndex { $0.households[position].shareRecordName = nil }
             cloudSyncProblems[target.id] = nil
-            await saveSharingChangeWhileSerialized()
+            await saveSharingChangeWhileSerialized(of: target.id)
         }
     }
 
@@ -295,7 +295,7 @@ extension DataStore {
         await loadCloudChangesWhileSerialized()
         guard let index = householdIndex.households.firstIndex(where: { $0.id == householdID }) else { return }
         editHouseholdIndex { $0.households[index].shareRecordName = share.recordID.recordName }
-        await saveSharingChangeWhileSerialized()
+        await saveSharingChangeWhileSerialized(of: householdID)
     }
 
     /// Pull latest from CloudKit and merge, preferring higher XP / more recent completions.
