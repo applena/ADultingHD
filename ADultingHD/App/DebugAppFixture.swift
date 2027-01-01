@@ -18,11 +18,13 @@ struct DebugAppFixture {
     @MainActor
     func makeDataStore(directory: URL? = nil) -> DataStore {
         precondition(isEnabled)
-        let launchID = UUID().uuidString
         let directory = directory ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("ADultingHDFixtures", isDirectory: true)
-            .appendingPathComponent(launchID, isDirectory: true)
-        let defaults = UserDefaults(suiteName: "net.shadowpuppet.ADultingHD.Fixture.\(launchID)")!
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        // One suite per mode, emptied here, so launches don't pile up `.plist` files.
+        let suite = "net.shadowpuppet.ADultingHD.Fixture.\(startsOnboarding ? "onboarding" : "demo")"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
         defaults.set(!startsOnboarding, forKey: PrefKey.hasCompletedOnboarding)
         let cloud = CloudKitSync.makeOfflineFixture()
         return DataStore(
