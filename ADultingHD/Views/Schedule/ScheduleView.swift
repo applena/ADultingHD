@@ -495,6 +495,11 @@ struct PowerHourView: View {
         return dataStore.tasks.first { $0.id == id }
     }
 
+    /// A task deleted mid-session can't be shown; move past the run of them.
+    private func skipIfDeleted() {
+        session.skipDeletedRun(isLive: { id in dataStore.tasks.contains { $0.id == id } }, at: Date())
+    }
+
     private var xpEarned: Int {
         max(0, dataStore.profile.totalXP - (startingXP ?? dataStore.profile.totalXP))
     }
@@ -532,12 +537,9 @@ struct PowerHourView: View {
             .onAppear {
                 if startingXP == nil { startingXP = dataStore.profile.totalXP }
             }
-            .onChange(of: session.currentID, initial: true) { _, id in
-                // A task deleted mid-session can't be shown; move past it.
-                if let id, !dataStore.tasks.contains(where: { $0.id == id }) {
-                    session.skip(id, at: Date())
-                }
-            }
+            .onChange(of: session.currentID, initial: true) { _, _ in skipIfDeleted() }
+            // The current chore was deleted elsewhere while it was on screen.
+            .onChange(of: currentTask == nil) { _, _ in skipIfDeleted() }
         }
         // The sheet covers the root overlay; celebrate here too.
         .celebrationOverlay()
