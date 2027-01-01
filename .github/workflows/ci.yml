@@ -30,11 +30,13 @@ permissions:
 
 # A PR's newest event cancels its older runs, including when the PR is merged
 # or closed: main's own run tests the merge, so that CI would only hold
-# xcode-27 runners other PRs are queued for. Other events get a group of
-# their own here; main's tests are superseded per job below, and its deploy
-# must never be cancelled.
+# xcode-27 runners other PRs are queued for. The group is keyed on the PR
+# number, not github.ref: once a PR is merged its github.ref becomes
+# refs/heads/main, so the close event would land in a different group and
+# cancel nothing. Other events get a group of their own here; main's tests
+# are superseded per job below, and its deploy must never be cancelled.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || format('ci-run-{0}', github.run_id) }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
   cancel-in-progress: true
 
 jobs:
