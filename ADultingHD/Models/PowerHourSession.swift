@@ -47,6 +47,15 @@ struct PowerHourSession: Equatable {
         markFinishedIfDone(at: now)
     }
 
+    /// Skips every current task that `isLive` says was deleted elsewhere,
+    /// since none of them can be shown. Stops at the first live task or when
+    /// the session is over.
+    mutating func skipDeletedRun(isLive: (UUID) -> Bool, at now: Date) {
+        while let id = currentID, !isLive(id) {
+            skip(id, at: now)
+        }
+    }
+
     mutating func end(at now: Date) {
         endedEarly = true
         markFinishedIfDone(at: now)
