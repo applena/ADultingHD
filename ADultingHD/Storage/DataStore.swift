@@ -842,19 +842,66 @@ final class DataStore {
 
     func exportData() async -> Data? {
         await householdWorkspaceStore.withSerializedAccess {
-            await store.exportBackup(householdId: activeHouseholdId, mirrors: householdIndex.taskMirrors)
+            await store.exportBackup(
+                householdId: activeHouseholdId, mirrors: householdIndex.taskMirrors,
+                households: householdIndex.households
+            )
         }
+    }
+
+    private func homePlan(for backup: TaskStore.AppBackup) -> BackupHomePlan {
+        BackupHomePlan(
+            backup.otherHouseholds ?? [],
+            listed: Set(householdIndex.households.map(\.id)),
+            removed: householdIndex.removedHouseholdIDs
+        )
+    }
+
+    /// The homes importing `backup` would add to this device.
+    func homesAdded(by backup: TaskStore.AppBackup) -> [TaskStore.HouseholdBackup] {
+        homePlan(for: backup).added
+    }
+
+    /// The index after a restore, or nil when the restore doesn't change it:
+    /// the backup's missing homes are listed, and a first-launch home standing
+    /// in for one that is gone takes its name.
+    private func restoringHomes(
+        _ homes: BackupHomePlan, of backup: TaskStore.AppBackup, into destination: Household
+    ) -> HouseholdIndex? {
+        var index = householdIndex
+        var renamed = false
+        if let name = backup.householdName, !name.isEmpty, let source = backup.householdId,
+           !index.households.contains(where: { $0.id == source }),
+           destination.isOnboardingBootstrap, destination.ownerIsCurrentUser, !destination.isCloudBacked {
+            index = HouseholdWorkspaceStore.renaming(destination.id, to: name, in: index) ?? index
+            renamed = true
+        }
+        let member = backup.profile.sanitized()
+        index.households += homes.added.map {
+            Household.newLocal(id: $0.id, name: $0.name.isEmpty ? Household.defaultName : $0.name, members: [member])
+        }
+        return renamed || !homes.added.isEmpty ? index : nil
     }
 
     /// Recheck the destination and sharing warning the user saw after any
     /// queued household transitions, then publish before releasing the workspace.
-    func importData(_ backup: TaskStore.AppBackup, into destination: Household) async throws {
+    /// `confirmedHomes` are the ids of the added homes the user was shown.
+    func importData(
+        _ backup: TaskStore.AppBackup, into destination: Household, adding confirmedHomes: [UUID]? = nil
+    ) async throws {
         try await withCurrentWorkspace {
             guard let current = householdIndex.activeHousehold,
                   current.id == destination.id, current.name == destination.name,
                   current.isCloudBacked == destination.isCloudBacked else {
                 throw BackupImportError.staleHousehold
             }
+            let homes = homePlan(for: backup)
+            if let confirmedHomes, confirmedHomes != homes.added.map(\.id) { throw BackupImportError.staleHousehold }
+            // The downloading index would replace this one, dropping the homes.
+            if !homes.added.isEmpty, await store.isAwaitingCloudReconciliation {
+                throw BackupImportError.awaitingHouseholdIndex
+            }
+            let restoredIndex = restoringHomes(homes, of: backup, into: current)
             let previousProfileID = profile.id
             let priorPendingRemovedIDs = await store.loadPendingRemovedProfileIDs()
             let existingState = destination.isCloudBacked
@@ -884,7 +931,13 @@ final class DataStore {
                 }
             }
             do {
-                try await store.importBackup(backup, householdId: destination.id, mirrors: householdIndex.taskMirrors)
+                try await store.importBackup(
+                    backup, householdId: destination.id, mirrors: householdIndex.taskMirrors, homes: homes
+                )
+                // Listed last, so an added home never appears half-restored.
+                if let restoredIndex, !(await store.saveHouseholdIndex(restoredIndex)) {
+                    throw BackupImportError.saveFailed
+                }
             } catch BackupImportError.saveFailed {
                 // Atomic writes protect individual files, not the whole set.
                 // Publish any partial changes before another mutation saves,
