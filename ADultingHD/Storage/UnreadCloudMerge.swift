@@ -75,28 +75,19 @@ enum UnreadCloudMerge {
             base: Base(value: base.value?.households ?? [], wasSynced: base.wasSynced),
             mine: mine.households.filter { !cloud.householdIDsToErase.contains($0.id) },
             cloud: cloud.households.filter { !mine.householdIDsToErase.contains($0.id) },
-            combine: household
+            combine: { original, mine, cloud in cloud.applyingEdit(from: original, to: mine) }
         )
-        guard !merged.households.isEmpty else { return mine }
+        if merged.households.isEmpty {
+            // Each side removed the home the other kept.
+            merged.households = [.newLocal(
+                name: Household.defaultName, members: mine.activeHousehold?.currentMembers ?? [], isOnboardingBootstrap: true
+            )]
+        }
         merged.recordRemoval(of: mine.removedHouseholdIDs)
         if merged.households.contains(where: { $0.id == mine.activeHouseholdId }) {
             merged.activeHouseholdId = mine.activeHouseholdId
         } else if merged.activeHousehold == nil {
             merged.activeHouseholdId = merged.households[0].id
-        }
-        return merged
-    }
-
-    /// Every save refreshes this user's row in the open home, so a change to
-    /// the members alone must not undo a rename or share made elsewhere.
-    private static func household(original: Household, mine: Household, cloud: Household) -> Household {
-        var exceptMembers = mine
-        exceptMembers.members = original.members
-        guard isSame(exceptMembers, original) else { return mine }
-        var merged = cloud
-        let originals = Dictionary(original.members.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for member in mine.members where originals[member.id].map({ !isSame($0, member) }) ?? true {
-            merged.upsertMember(member)
         }
         return merged
     }

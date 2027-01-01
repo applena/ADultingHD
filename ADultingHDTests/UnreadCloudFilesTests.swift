@@ -301,6 +301,8 @@ final class UnreadCloudFilesTests: XCTestCase {
         // The stand-in's chores are the user's.
         XCTAssertEqual(third.tasks.filter { $0.createdBy != nil }.map(\.createdBy), [fixture.player.id, fixture.player.id])
         XCTAssertEqual(third.tasks.first { $0.name == "Mop" }?.defaultAssigneeId, fixture.player.id)
+        let other = try await launch(fixture, folder: fixture.root.appendingPathComponent("other"))
+        XCTAssertEqual(other.tasks.first { $0.name == "Mop" }?.defaultAssigneeId, fixture.player.id)
         // Settled for good: a chore deleted now stays deleted.
         await third.deleteTask(try XCTUnwrap(third.tasks.first { $0.name == "Dishes" }))
         try await assertOriginals(fixture, on: third, chores: ["Laundry", "Mop", "Sweep"])
@@ -357,6 +359,97 @@ final class UnreadCloudFilesTests: XCTestCase {
             XCTAssertEqual(app.listHouseholds().map(\.name).sorted(), ["Boat", "Flat", "Lake cabin", "Shed"])
         }
         XCTAssertEqual(phone.activeHousehold.name, "Shed")
+    }
+
+    /// The Mac shares a home while the phone, without the index, renames it.
+    func testAnEvictedIndexKeepsAShareMadeElsewhere() async throws {
+        let fixture = try await fixture()
+        let phone = try await launch(fixture)
+        let mac = try await launch(fixture, folder: fixture.root.appendingPathComponent("mac"))
+        mac.editHouseholdIndex { $0.households[1].shareRecordName = "share" }
+        await mac.saveSharingChangeWhileSerialized(of: fixture.cabin)
+        try fixture.evict(["households.json"])
+        await phone.renameHousehold(fixture.cabin, to: "Lake cabin")
+
+        try fixture.download(["households.json"])
+        await phone.load()
+        let cabin = try XCTUnwrap(phone.listHouseholds().first { $0.id == fixture.cabin })
+        XCTAssertEqual(cabin.name, "Lake cabin")
+        XCTAssertEqual(cabin.shareRecordName, "share")
+    }
+
+    func testHomesRemovedOnBothSidesStayRemoved() throws {
+        let home = Household.newLocal(name: "Home", members: []), cabin = Household.newLocal(name: "Cabin", members: [])
+        let both = HouseholdIndex(households: [home, cabin], activeHouseholdId: home.id,
+                                  schemaVersion: HouseholdIndex.currentSchemaVersion)
+        var mine = both, cloud = both
+        mine.removeHousehold(cabin.id)
+        cloud.removeHousehold(home.id)
+        cloud.activeHouseholdId = cabin.id
+
+        let merged = UnreadCloudMerge.index(base: .init(value: both, wasSynced: true), mine: mine, cloud: cloud)
+
+        XCTAssertEqual(merged.householdIDsToErase, [home.id, cabin.id])
+        XCTAssertEqual(merged.households.count, 1)
+        XCTAssertNotNil(merged.activeHousehold)
+    }
+
+    /// Listed only after the load that looked for it, and not reloaded since.
+    func testAFileListedAfterTheLoadIsNotWrittenOver() async throws {
+        let fixture = try await fixture()
+        let tasks = fixture.path("tasks.json", in: fixture.home)
+        let hidden = fixture.root.appendingPathComponent("hidden.json")
+        try FileManager.default.moveItem(at: fixture.file(tasks), to: hidden)
+        let store = TaskStore(directory: fixture.phone, cloudDirectory: fixture.cloud)
+        let none = await store.loadTasks(for: fixture.home, mirror: .all)
+        XCTAssertTrue(none.isEmpty)
+        try FileManager.default.moveItem(at: hidden, to: fixture.file(tasks))
+        let before = try Data(contentsOf: fixture.file(tasks))
+
+        await store.saveTasks([chore("Sweep")], for: fixture.home, mirror: .all)
+
+        XCTAssertEqual(try Data(contentsOf: fixture.file(tasks)), before)
+        let joined = await store.loadTasks(for: fixture.home, mirror: .all)
+        XCTAssertEqual(joined.map(\.name).sorted(), ["Dishes", "Laundry", "Sweep"])
+    }
+
+    func testAnUnreadableLocalCopyIsNotJoinedAsEmpty() async throws {
+        let fixture = try await fixture()
+        let tasks = fixture.path("tasks.json", in: fixture.home)
+        try fixture.evict([tasks])
+        let store = TaskStore(directory: fixture.phone, cloudDirectory: fixture.cloud)
+        _ = await store.loadTasks(for: fixture.home, mirror: .all)
+        await store.saveTasks([chore("Sweep")], for: fixture.home, mirror: .all)
+        try fixture.download([tasks])
+        let local = fixture.phone.appendingPathComponent(tasks).path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: local)
+        _ = await store.loadTasks(for: fixture.home, mirror: .all)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: local)
+
+        let joined = await store.loadTasks(for: fixture.home, mirror: .all)
+        XCTAssertEqual(joined.map(\.name).sorted(), ["Dishes", "Laundry", "Sweep"])
+    }
+
+    /// Homes shared before supplies had a private copy keep levels in the
+    /// full file until the first save.
+    func testAnOlderSupplyFileStillDownloadingIsNotLeftBehind() async throws {
+        let fixture = try await fixture()
+        let legacy = fixture.path("supply_stock.json", in: fixture.home)
+        let store = TaskStore(directory: fixture.phone, cloudDirectory: fixture.cloud)
+        try fixture.evict([legacy])
+        let missing = await store.missingCloudData(for: fixture.home, mirror: .privateOnly)
+        XCTAssertTrue(missing.household)
+        _ = await store.loadSupplyStock(for: fixture.home, mirror: .privateOnly, sharedSupplies: ["Soap"])
+        await store.saveSupplyStock(["Sponges": .out], for: fixture.home, mirror: .privateOnly, sharedSupplies: ["Soap"])
+        try fixture.download([legacy])
+
+        let joined = await store.loadSupplyStock(for: fixture.home, mirror: .privateOnly, sharedSupplies: ["Soap"])
+        XCTAssertEqual(joined, ["Soap": .low, "Sponges": .out])
+        let saved = try JSONDecoder().decode(
+            [String: SupplyStock].self,
+            from: Data(contentsOf: fixture.file(fixture.path("private_supply_stock.json", in: fixture.home)))
+        )
+        XCTAssertEqual(saved, ["Sponges": .out])
     }
 
     func testADamagedCopyIsKeptAsideWhenItArrives() async throws {
