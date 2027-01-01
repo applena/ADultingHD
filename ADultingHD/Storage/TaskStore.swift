@@ -1251,8 +1251,10 @@ actor TaskStore {
             if !fileManager.fileExists(atPath: copy.path) { try? fileManager.copyItem(at: completionsURL, to: copy) }
         }
         var all = loaded + fromGlobal
-        let allIDs = Set(all.map(\.id))
-        all += deferredCompletions.filter { !allIDs.contains($0.id) }
+        if !deferredCompletions.isEmpty {
+            let allIDs = Set(all.map(\.id))
+            all += deferredCompletions.filter { !allIDs.contains($0.id) }
+        }
         guard let adopted = adoptingReplacedProfile(all) else { return all }
         if !isExporting { saveCompletions(adopted, mirrors: mirrors) }
         return adopted

@@ -14,14 +14,14 @@ final class CompletionFilesTests: XCTestCase {
         return (root.appendingPathComponent("local"), root.appendingPathComponent("cloud"))
     }
 
-    private func decoded(_ url: URL) throws -> [TaskCompletion] {
+    private func decoded<Value: Decodable>(_ url: URL, as type: Value.Type = [TaskCompletion].self) throws -> Value {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode([TaskCompletion].self, from: Data(contentsOf: url))
+        return try decoder.decode(type, from: Data(contentsOf: url))
     }
 
-    private func householdFile(_ name: String, in root: URL) -> URL {
-        root.appendingPathComponent("households/\(home.uuidString)/\(name)")
+    private func householdFile(_ name: String, in root: URL, of household: UUID? = nil) -> URL {
+        root.appendingPathComponent("households/\((household ?? home).uuidString)/\(name)")
     }
 
     func testTheFirstSaveMovesAHouseholdsHistoryOutOfTheGlobalFile() async throws {
@@ -142,17 +142,17 @@ final class CompletionFilesTests: XCTestCase {
         try encoder.encode(completions).write(to: url)
     }
 
-    /// Leaves only a placeholder for the home's iCloud history. The returned
+    /// Leaves only a placeholder for a home's iCloud history. The returned
     /// closure downloads it, holding `history`.
     private func pendingDownload(
-        of history: [TaskCompletion], in cloud: URL, named name: String = "completions.json"
+        of history: [TaskCompletion], in cloud: URL, named name: String = "completions.json", for household: UUID? = nil
     ) throws -> () throws -> Void {
-        let placeholder = householdFile(".\(name).icloud", in: cloud)
+        let placeholder = householdFile(".\(name).icloud", in: cloud, of: household)
         try FileManager.default.createDirectory(at: placeholder.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: placeholder)
         return {
             try FileManager.default.removeItem(at: placeholder)
-            try self.encoded(history, to: self.householdFile(name, in: cloud))
+            try self.encoded(history, to: self.householdFile(name, in: cloud, of: household))
         }
     }
 
@@ -193,6 +193,23 @@ final class CompletionFilesTests: XCTestCase {
 
     func testADeferredCompletionSurvivesARelaunchBeforeTheDownload() async throws {
         try await assertDeferredCompletionSurvives(relaunching: true)
+    }
+
+    /// The save is based on a load that didn't have the history yet.
+    func testADownloadBetweenALoadAndASaveLosesNothing() async throws {
+        let (local, cloud) = try roots()
+        let mirrors: [UUID: TaskMirror] = [home: .all]
+        let download = try pendingDownload(of: [completion("Older", household: home)], in: cloud)
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        var completions = await store.loadCompletions(mirrors: mirrors)
+        try download()
+
+        completions.append(completion("Dishes", household: home))
+        await store.saveCompletions(completions, mirrors: mirrors)
+
+        XCTAssertEqual(try decoded(householdFile("completions.json", in: cloud)).map(\.taskName), ["Older"])
+        let loaded = await names(TaskStore(directory: local, cloudDirectory: cloud), mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Dishes", "Older"])
     }
 
     /// Another device that has the history rewrites the global file without
@@ -325,9 +342,7 @@ final class CompletionFilesTests: XCTestCase {
         let cabin = UUID()
         let mirrors: [UUID: TaskMirror] = [home: .all, cabin: .all]
         _ = try pendingDownload(of: [], in: cloud)
-        let cabinPlaceholder = cloud.appendingPathComponent("households/\(cabin.uuidString)/.completions.json.icloud")
-        try FileManager.default.createDirectory(at: cabinPlaceholder.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data().write(to: cabinPlaceholder)
+        _ = try pendingDownload(of: [], in: cloud, for: cabin)
         let store = TaskStore(directory: local, cloudDirectory: cloud)
         await edit(store, mirrors: mirrors) {
             $0 += [completion("Dishes", household: home), completion("Firewood", household: cabin)]
@@ -335,9 +350,7 @@ final class CompletionFilesTests: XCTestCase {
 
         await store.deleteHouseholdDirectory(home)
 
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let state = try decoder.decode(DeviceState.self, from: Data(contentsOf: local.appendingPathComponent("device_state.json")))
+        let state = try decoded(local.appendingPathComponent("device_state.json"), as: DeviceState.self)
         XCTAssertEqual(state.deferredCompletions?.map(\.taskName), ["Firewood"])
     }
 
