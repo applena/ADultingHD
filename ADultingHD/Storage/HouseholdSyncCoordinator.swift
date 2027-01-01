@@ -50,7 +50,7 @@ enum CloudMirror {
     }
 
     static func fingerprint(of data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        LowercaseHex.string(SHA256.hash(data: data))
     }
 
     static func fingerprint(of task: HouseholdTask) -> String? {

@@ -21,8 +21,9 @@ extension DataStore {
         let snapshot = await householdWorkspaceStore.commit(
             transition,
             to: householdIndex,
-            profile: profile
+            profile: missingCloudData.profile ? nil : profile
         )
+        await refreshMissingCloudData(for: snapshot.householdIndex)
         if let destination = snapshot.householdIndex.activeHousehold, destination.isCloudBacked {
             _ = await cloudSync.syncState(for: destination.id)
         }
@@ -188,7 +189,7 @@ extension DataStore {
     /// renamed by onboarding.
     var activeHouseholdIsUntouchedBootstrap: Bool {
         let household = activeHousehold
-        return !household.isCloudBacked && household.members.count <= 1 && !hasExistingUserData
+        return !household.isCloudBacked && household.members.count <= 1 && !hasExistingUserData && !missingCloudData.any
     }
 
     func renameActiveProfile(to newName: String) async {

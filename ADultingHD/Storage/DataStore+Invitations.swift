@@ -199,6 +199,7 @@ extension DataStore {
             && household.members.count <= 1
             && tasks.isEmpty
             && supplyStock.isEmpty
+            && !missingCloudData.household
     }
 
     /// Fail closed before deleting the bootstrap: legacy shared households may
