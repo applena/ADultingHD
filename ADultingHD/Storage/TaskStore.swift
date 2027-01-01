@@ -1810,9 +1810,9 @@ actor TaskStore {
     private func isAwaitingDownload(_ householdId: UUID, mirror: TaskMirror, isOpen: Bool) -> Bool {
         let names = [Self.completionsFilename] + Self.openHouseholdFilenames
         let undownloaded = householdCloudFiles(names, householdId: householdId, mirror: mirror)
-            .filter { isUndownloaded($0.lastPathComponent, in: $0.deletingLastPathComponent()) }
+            .filter { isUndownloaded($0.url) }
         guard undownloaded.isEmpty else { return true }
-        guard !fileManager.fileExists(atPath: localTaskFiles(householdId).tasks.path) else { return false }
+        guard !fileManager.fileExists(atPath: scopedLocal("tasks.json", householdId: householdId).path) else { return false }
         if mirror == .privateOnly || isICloudStalled { return true }
         guard !isOpen, configuredICloudURL != nil else { return false }
         return scopedCloud("tasks.json", householdId: householdId)
