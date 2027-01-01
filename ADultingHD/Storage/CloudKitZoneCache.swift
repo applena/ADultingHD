@@ -95,9 +95,10 @@ actor CloudKitZoneCache {
             }
             let encoder = PropertyListEncoder()
             encoder.outputFormat = .binary
+            let plist = try encoder.encode(Stored(token: token, records: Array(zone.archived.values)))
+            let compressed = try (plist as NSData).compressed(using: .lzfse) as Data
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try encoder.encode(Stored(token: token, records: Array(zone.archived.values)))
-                .write(to: fileURL(key, in: directory), options: .atomic)
+            try compressed.write(to: fileURL(key, in: directory), options: .atomic)
         } catch {
             // The in-memory copy still serves this launch; the next launch
             // fetches the zone in full.
@@ -143,7 +144,7 @@ actor CloudKitZoneCache {
     private func load(_ key: String) -> Zone? {
         guard let directory,
               let data = try? Data(contentsOf: fileURL(key, in: directory)),
-              let stored = try? PropertyListDecoder().decode(Stored.self, from: data) else { return nil }
+              let stored = Self.decodeStored(data) else { return nil }
         var zone = Zone(token: stored.token)
         for archived in stored.records {
             // One unreadable record makes the cache untrustworthy as a
@@ -155,6 +156,15 @@ actor CloudKitZoneCache {
             zone.archived[record.recordID.recordName] = archived
         }
         return zone
+    }
+
+    /// Files are LZFSE-compressed; earlier builds wrote the bare property
+    /// list, which still loads. Bytes that decompress but don't decode are nil.
+    private static func decodeStored(_ data: Data) -> Stored? {
+        if let plist = try? (data as NSData).decompressed(using: .lzfse) as Data {
+            return try? PropertyListDecoder().decode(Stored.self, from: plist)
+        }
+        return try? PropertyListDecoder().decode(Stored.self, from: data)
     }
 
     private func fileURL(_ key: String, in directory: URL) -> URL {

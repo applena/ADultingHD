@@ -262,7 +262,9 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   last pull (`recordZoneChanges` with a server change token), applies it to
   `CloudKitZoneCache`, and merges the whole cached zone. The cache and token
   live per zone in Application Support (`ADultingHD/CloudKitZones/`, never iCloud)
-  and hold only the app's record types.
+  and hold only the app's record types. Each file is an LZFSE-compressed
+  property list; files from earlier builds, which were uncompressed, still
+  load, and a file that can't be decoded starts a full fetch.
   With no token, a lost cache, or an expired token, the zone is fetched in
   full and replaces the cache. A pull with no remote changes transfers no
   records. Reading and writing the cache, and decoding its records into the
