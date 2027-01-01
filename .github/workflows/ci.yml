@@ -138,7 +138,7 @@ jobs:
           trap 'cleanup; exit 143' TERM
           trap 'cleanup; exit 130' INT
 
-          xcodebuild test-without-building \
+          .github/scripts/fail-fast.sh xcodebuild test-without-building \
             -project ADultingHD.xcodeproj \
             -scheme "${{ steps.build_ios.outputs.scheme }}" \
             -only-testing:ADultingHDTests_iOS \
