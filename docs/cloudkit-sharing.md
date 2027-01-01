@@ -467,9 +467,10 @@ Until the user's own profile arrives, the stand-in isn't added to existing homes
 or sent to CloudKit, and joining a home waits. A home whose files are still
 missing can't be shared and doesn't count as an unused first home. A restored
 backup or Reset All Data replaces unread copies and removes their holds.
-A restore still waits while any home's history is downloading. That history
-has its own rule: new completions stay in the global file until it arrives
-([#275](https://github.com/applena/ADultingHD/issues/275) covers their loss then).
+A restore still waits while any home's history is downloading. A home with no
+local history file yet has its own rule: its completions stay in the global file
+until the download, and those added meanwhile are also kept in
+`device_state.json` until the home's own file has been saved with them.
 
 The join writes iCloud first, so a failure leaves the hold and this device's
 copy as they were and the next load starts over. A profile that iCloud hasn't
