@@ -297,15 +297,26 @@ final class UnloadedCloudChangesTests: XCTestCase {
     func testFilesFromBeforeSharingDoNotReplaceTheHomeWhenSharingEnds() async throws {
         let devices = try await devices(shared: true)
         await devices.mac.store.saveTasks([chore("Before sharing")], for: devices.home, mirror: .all)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)],
+                                              ofItemAtPath: devices.homeFile("tasks.json").path)
 
         await devices.phone.keepPrivateCopy(of: devices.home)
-        // Disregarding those files must not hide any other change.
-        await devices.mac.store.saveProfile(UserProfile(name: "Sam"))
-        let reloads = await needsReload(devices.phone)
-        XCTAssertTrue(reloads)
         try await complete("Laundry", on: devices.phone)
 
         XCTAssertEqual(names(devices.phone), ["Dishes", "Laundry"])
+    }
+
+    /// The files it disregards are that home's own. Anything else another
+    /// device saves while sharing changes still loads.
+    func testASharingChangeDoesNotHideOtherChanges() async throws {
+        let devices = try await devices(shared: true)
+        try await complete("Dishes", on: devices.mac)
+
+        await devices.phone.saveSharingChangeWhileSerialized(of: devices.home)
+        try await complete("Laundry", on: devices.phone)
+
+        XCTAssertEqual(completed(devices.phone), ["Dishes", "Laundry"])
+        XCTAssertEqual(devices.phone.profile.totalXP, 900 + earnedXP(devices.phone))
     }
 
     func testATapInAHomeTheOtherDeviceRemovedIsNotAppliedElsewhere() async throws {
@@ -337,7 +348,7 @@ final class UnloadedCloudChangesTests: XCTestCase {
 
     func testAnEditFormOpenedBeforeACompletionKeepsIt() async throws {
         let devices = try await devices()
-        // Moved to today, so completing it uses that date up.
+        // Moved once, so completing it uses that date up.
         let laundry = try task("Laundry", in: devices.mac)
         await devices.mac.rescheduleTask(laundry, to: Date().addingTimeInterval(86_400))
         await devices.phone.load()
@@ -357,6 +368,26 @@ final class UnloadedCloudChangesTests: XCTestCase {
             XCTAssertNil(saved.scheduledOverrideDate, "The date the completion used up must not make it due again")
             XCTAssertEqual(completed(app), ["Laundry"])
         }
+    }
+
+    func testAnEditFormOpenedBeforeAnUndoKeepsTheRestoredDate() async throws {
+        let devices = try await devices()
+        await devices.mac.rescheduleTask(try task("Laundry", in: devices.mac), to: Date().addingTimeInterval(86_400))
+        let date = try XCTUnwrap(task("Laundry", in: devices.mac).scheduledOverrideDate)
+        try await complete("Laundry", on: devices.mac)
+        await devices.phone.load()
+        var form = try task("Laundry", in: devices.phone)
+        XCTAssertNil(form.scheduledOverrideDate)
+        await devices.mac.uncompleteTask(try XCTUnwrap(devices.mac.completions.first))
+
+        form.description = "Whites only"
+        await devices.phone.updateTask(form)
+
+        let saved = try task("Laundry", in: devices.phone)
+        XCTAssertEqual(saved.description, "Whites only")
+        XCTAssertNil(saved.lastCompleted)
+        // Saved as a day, so the time may differ.
+        XCTAssertTrue(Calendar.current.isDate(try XCTUnwrap(saved.scheduledOverrideDate), inSameDayAs: date))
     }
 
     func testAnEditFormKeepsADueDateChosenInIt() async throws {

@@ -393,7 +393,8 @@ extension DataStore {
         // replace the index or personal records another device just wrote.
         var target = target
         if await loadCloudChangesWhileSerialized() {
-            guard activeHousehold.id == target.id, activeHousehold.isCloudBacked else { return false }
+            guard activeHousehold.id == target.id, activeHousehold.isCloudBacked,
+                  activeHousehold.zoneName == target.zoneName else { return false }
             target = activeHousehold
         }
         // Snapshot before merge for change detection

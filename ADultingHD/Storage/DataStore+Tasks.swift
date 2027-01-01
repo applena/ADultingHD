@@ -386,10 +386,16 @@ extension DataStore {
 
     /// An edit form saves the whole task it was opened with. Only completing
     /// and undoing change `lastCompleted`, so one that happened meanwhile
-    /// stays, and so does its effect on the one-off date it used up.
+    /// stays, and so does its effect on the one-off date it used up or
+    /// restored. A date chosen in the form wins.
     private func keepCompletionProgress(of current: HouseholdTask, in edited: inout HouseholdTask) {
         guard edited.lastCompleted != current.lastCompleted else { return }
+        let wasUndone = (edited.lastCompleted ?? .distantPast) > (current.lastCompleted ?? .distantPast)
         edited.lastCompleted = current.lastCompleted
+        if wasUndone {
+            edited.scheduledOverrideDate = edited.scheduledOverrideDate ?? current.scheduledOverrideDate
+            return
+        }
         guard let date = edited.scheduledOverrideDate,
               let completion = completions.first(where: {
                   $0.taskId == current.id && $0.completedAt == current.lastCompleted

@@ -388,7 +388,7 @@ runs on the result. Otherwise the check costs a few `stat` calls.
   it as `.recovery-<id>`.
 - Nothing is checked while iCloud Drive is stalled.
 - An edit form saves the whole task it was opened with, except `lastCompleted`
-  and a one-off date that a completion used up meanwhile.
+  and a one-off date that a completion used up, or an undo restored, meanwhile.
 
 This works only for copies that have reached this device. Edits made on two
 devices that were both offline still resolve to the newest file.
