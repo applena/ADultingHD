@@ -17,8 +17,6 @@ household data to the test.
 | Account 1 (household owner) | Test Apple ID 1 | Simulator A (iPhone 15 Pro) |
 | Account 2 (household member) | Test Apple ID 2 | Simulator B (iPhone 17 Pro) |
 
-The two accounts must be different Apple IDs, both with iCloud enabled.
-
 ## Signing into the simulators (one-time per account)
 
 1. In Xcode → **Window → Devices and Simulators**, confirm both simulators are booted.
