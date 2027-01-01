@@ -34,18 +34,12 @@ final class UnloadedCloudChangesTests: XCTestCase {
         func homeFile(_ name: String) -> URL { cloud.appendingPathComponent("households/\(home.uuidString)/\(name)") }
     }
 
-    private func offlineSync() -> CloudKitSync {
-        let sync = CloudKitSync(owned: FakeRecordDatabase(), joined: FakeRecordDatabase(), zoneCacheDirectory: nil)
-        sync.isAvailable = false
-        return sync
-    }
-
     private func device(
         _ folder: URL, cloud: URL, probe: CloudPathProbe? = nil, invitations: HouseholdInvitationClient = .live
     ) async throws -> DataStore {
         let app = DataStore(
             store: TaskStore(directory: folder, cloudDirectory: cloud, cloudProbe: probe), invitationClient: invitations,
-            defaults: try freshPreferences(), widgetDefaults: nil, ckSync: offlineSync()
+            defaults: try freshPreferences(), widgetDefaults: nil, ckSync: .makeOfflineFixture()
         )
         await app.load()
         return app
@@ -352,13 +346,17 @@ final class UnloadedCloudChangesTests: XCTestCase {
         let laundry = try task("Laundry", in: devices.mac)
         await devices.mac.rescheduleTask(laundry, to: Date().addingTimeInterval(86_400))
         await devices.phone.load()
-        var form = try task("Laundry", in: devices.phone)
-        XCTAssertNotNil(form.scheduledOverrideDate)
+        let opened = try task("Laundry", in: devices.phone)
+        XCTAssertNotNil(opened.scheduledOverrideDate)
+        // The second completion is the newest, and used up no date.
         try await complete("Laundry", on: devices.mac)
-        let completedAt = try XCTUnwrap(devices.mac.completions.first?.completedAt)
+        let start = Date()
+        await devices.mac.completeTask(try task("Laundry", in: devices.mac), at: start.addingTimeInterval(5))
+        let completedAt = try XCTUnwrap(devices.mac.completions.map(\.completedAt).max())
 
+        var form = opened
         form.description = "Whites only"
-        await devices.phone.updateTask(form)
+        await devices.phone.updateTask(form, from: opened)
 
         await devices.mac.load()
         for app in [devices.phone, devices.mac] {
@@ -366,8 +364,32 @@ final class UnloadedCloudChangesTests: XCTestCase {
             XCTAssertEqual(saved.description, "Whites only")
             XCTAssertEqual(try XCTUnwrap(saved.lastCompleted).timeIntervalSince(completedAt), 0, accuracy: 1)
             XCTAssertNil(saved.scheduledOverrideDate, "The date the completion used up must not make it due again")
-            XCTAssertEqual(completed(app), ["Laundry"])
+            XCTAssertEqual(completed(app), ["Laundry", "Laundry"])
         }
+    }
+
+    func testAnEditFormChangesOnlyWhatWasEditedInIt() async throws {
+        let devices = try await devices()
+        let opened = try task("Laundry", in: devices.phone)
+        let before = try task("Laundry", in: devices.mac)
+        var elsewhere = before
+        elsewhere.isPersonal = true
+        elsewhere.isActive = false
+        elsewhere.frequency = .daily
+        elsewhere.supplies = ["Bleach"]
+        await devices.mac.updateTask(elsewhere, from: before)
+
+        var form = opened
+        form.description = "Whites only"
+        form.supplies = ["Soap"]
+        await devices.phone.updateTask(form, from: opened)
+
+        let saved = try task("Laundry", in: devices.phone)
+        XCTAssertEqual(saved.description, "Whites only")
+        XCTAssertEqual(saved.supplies, ["Soap"], "An edit wins over a change to the same field")
+        XCTAssertTrue(saved.isPersonal, "The form must not share a chore made personal meanwhile")
+        XCTAssertFalse(saved.isActive)
+        XCTAssertEqual(saved.frequency, .daily)
     }
 
     func testAnEditFormOpenedBeforeAnUndoKeepsTheRestoredDate() async throws {
@@ -376,12 +398,13 @@ final class UnloadedCloudChangesTests: XCTestCase {
         let date = try XCTUnwrap(task("Laundry", in: devices.mac).scheduledOverrideDate)
         try await complete("Laundry", on: devices.mac)
         await devices.phone.load()
-        var form = try task("Laundry", in: devices.phone)
-        XCTAssertNil(form.scheduledOverrideDate)
+        let opened = try task("Laundry", in: devices.phone)
+        XCTAssertNil(opened.scheduledOverrideDate)
         await devices.mac.uncompleteTask(try XCTUnwrap(devices.mac.completions.first))
 
+        var form = opened
         form.description = "Whites only"
-        await devices.phone.updateTask(form)
+        await devices.phone.updateTask(form, from: opened)
 
         let saved = try task("Laundry", in: devices.phone)
         XCTAssertEqual(saved.description, "Whites only")
@@ -392,13 +415,14 @@ final class UnloadedCloudChangesTests: XCTestCase {
 
     func testAnEditFormKeepsADueDateChosenInIt() async throws {
         let devices = try await devices()
-        var form = try task("Laundry", in: devices.phone)
+        let opened = try task("Laundry", in: devices.phone)
         try await complete("Laundry", on: devices.phone)
         let chosen = Calendar.current.startOfDay(for: Date().addingTimeInterval(5 * 86_400))
+        var form = opened
         form.frequency = .unscheduled
         form.scheduledOverrideDate = chosen
 
-        await devices.phone.updateTask(form)
+        await devices.phone.updateTask(form, from: opened)
 
         let saved = try task("Laundry", in: devices.phone)
         XCTAssertNotNil(saved.lastCompleted)

@@ -42,7 +42,7 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     func testLoadAndReloadPublishPersistedTasksOnlyWhenSnapshotChanges() async throws {
-        let (_, defaults) = TestFixtures.scratchPreferences()
+        let defaults = try freshPreferences()
         var reloadCount = 0
         let dataStore = try makeStore(widgetDefaults: defaults) { reloadCount += 1 }
         let index = TestFixtures.householdIndex(named: "Kitchen")
@@ -67,7 +67,7 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     func testOnboardingAndTaskEditsRefreshOnlyWidgetVisibleChanges() async throws {
-        let (_, defaults) = TestFixtures.scratchPreferences()
+        let defaults = try freshPreferences()
         var reloadCount = 0
         let dataStore = try makeStore(widgetDefaults: defaults) { reloadCount += 1 }
         await dataStore.load()
@@ -112,7 +112,7 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     func testCompletionHouseholdSwitchAndResetPublishCurrentWorkspace() async throws {
-        let (_, defaults) = TestFixtures.scratchPreferences()
+        let defaults = try freshPreferences()
         var reloadCount = 0
         let dataStore = try makeStore(widgetDefaults: defaults) { reloadCount += 1 }
         await dataStore.load()

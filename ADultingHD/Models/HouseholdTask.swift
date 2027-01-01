@@ -288,6 +288,37 @@ struct HouseholdTask: Codable, Identifiable, Hashable {
         RecurrenceRule(frequency: frequency, scheduledWeekdays: scheduledWeekdays, scheduledDayOfMonth: scheduledDayOfMonth, scheduledMonth: scheduledMonth)
     }
 
+    /// This task with the changes that turned `original` into `edited`, so an
+    /// edit made on an older copy keeps what has changed since. The schedule,
+    /// with its one-off date, is one field. Completion progress and local-only
+    /// fields never come from an edit.
+    func applyingEdit(from original: HouseholdTask, to edited: HouseholdTask) -> HouseholdTask {
+        var task = self
+        func apply<Value: Equatable>(_ field: WritableKeyPath<HouseholdTask, Value>) {
+            guard edited[keyPath: field] != original[keyPath: field] else { return }
+            task[keyPath: field] = edited[keyPath: field]
+        }
+        apply(\.name)
+        apply(\.description)
+        apply(\.room)
+        apply(\.estimatedMinutes)
+        apply(\.difficulty)
+        apply(\.supplies)
+        apply(\.isActive)
+        apply(\.isPersonal)
+        apply(\.defaultAssigneeId)
+        apply(\.checklist)
+        if edited.recurrenceRule != original.recurrenceRule
+            || edited.scheduledOverrideDate != original.scheduledOverrideDate {
+            task.frequency = edited.frequency
+            task.scheduledWeekdays = edited.scheduledWeekdays
+            task.scheduledDayOfMonth = edited.scheduledDayOfMonth
+            task.scheduledMonth = edited.scheduledMonth
+            task.scheduledOverrideDate = edited.scheduledOverrideDate
+        }
+        return task
+    }
+
     /// Applies the concrete defaults used when a catalog or starter task is
     /// added without an explicit schedule. This keeps weekly tasks anchored to
     /// a real day instead of silently falling back to "due immediately, then

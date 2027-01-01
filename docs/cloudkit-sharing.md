@@ -389,8 +389,9 @@ runs on the result. Otherwise the check costs a few `stat` calls.
   older local copy. A newer copy the action then has to replace is kept beside
   it as `.recovery-<id>`.
 - Nothing is checked while iCloud Drive is stalled.
-- An edit form saves the whole task it was opened with, except `lastCompleted`
-  and a one-off date that a completion used up, or an undo restored, meanwhile.
+- Saving an edit form applies only the fields changed in it
+  (`HouseholdTask.applyingEdit`), so a completion, undo or other edit that
+  arrived while it was open stays. The schedule counts as one field.
 
 This works only for copies that have reached this device. Edits made on two
 devices that were both offline still resolve to the newest file.
@@ -692,7 +693,7 @@ The block is only on the recipient's "accept" step.
 
 `ADultingHDTests/CloudKitIntegrationTests.swift` covers the owner side:
 zone setup, share creation, idempotency, and recipient-side metadata fetch.
-Enable with an env var so CI skips them. Run `xcodegen generate` first.
+Enable with an env var so CI skips them.
 To set the variable in Xcode, use Edit Scheme → Test → Arguments → Environment
 Variables. On the command line, `xcodebuild` passes a variable to the test
 process only if its name starts with `TEST_RUNNER_`, so use the prefix:

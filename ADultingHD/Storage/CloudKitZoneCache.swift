@@ -21,10 +21,10 @@ struct CloudKitZoneChanges {
 /// participants) are kept, not the root record. Losing the cache only costs
 /// one full fetch.
 ///
-/// The bookkeeping stays on the main actor. Reading, unarchiving, archiving,
-/// encoding and writing run off it, since they cover the whole zone.
-@MainActor
-final class CloudKitZoneCache {
+/// Reading, unarchiving, archiving and writing cover the whole zone, so they
+/// run on this actor rather than the main one. None of its methods suspends:
+/// a removal runs wholly before or after a read or a save, never during one.
+actor CloudKitZoneCache {
     struct Zone: Sendable {
         var token: Data?
         fileprivate(set) var records: [String: CKRecord] = [:]
@@ -65,19 +65,11 @@ final class CloudKitZoneCache {
 
     /// Nil keeps the cache in memory only (tests).
     private let directory: URL?
-    /// Tests only: awaited after each disk read and write, before its result
-    /// takes effect, and told whether that work was on the main thread.
-    private let diskWorkHook: (@Sendable (_ onMainThread: Bool) async -> Void)?
     private var zones: [String: Zone] = [:]
-    /// How many times each zone was removed. Every key asked for has an
-    /// entry, so `removeAll` also reaches a copy that is still being read.
     private var removals: [String: Int] = [:]
-    /// How many saves of each zone started, so only the latest reaches disk.
-    private var saves: [String: Int] = [:]
 
-    init(directory: URL?, diskWorkHook: (@Sendable (_ onMainThread: Bool) async -> Void)? = nil) {
+    init(directory: URL?) {
         self.directory = directory
-        self.diskWorkHook = diskWorkHook
     }
 
     /// The default on-device location: Application Support, never iCloud.
@@ -86,70 +78,44 @@ final class CloudKitZoneCache {
             .appendingPathComponent("ADultingHD/CloudKitZones", isDirectory: true)
     }
 
-    func zone(_ key: String) async -> Zone {
-        let generation = removals[key, default: 0]
-        removals[key] = generation
-        var found = zones[key]
-        if found == nil, let directory {
-            let loaded = await Self.read(fileURL(key, in: directory), hook: diskWorkHook)
-            // Removed meanwhile: an empty copy from before the removal, so
-            // its save is dropped.
-            guard removals[key] == generation else { return Zone(generation: generation) }
-            // A newer copy may have been stored meanwhile.
-            found = zones[key] ?? loaded
-        }
-        var zone = found ?? Zone()
-        zone.generation = generation
+    func zone(_ key: String) -> Zone {
+        var zone = zones[key] ?? load(key) ?? Zone()
+        zone.generation = removals[key, default: 0]
         zones[key] = zone
         return zone
     }
 
-    /// Keeps `zone` in memory at once, and returns once it is also on disk,
-    /// unless a removal or a newer save overtook it.
-    ///
-    /// The file is staged beside its destination off the main actor, then
-    /// renamed into place on it, where no removal can come between the check
-    /// and the rename. A removed zone never reaches the path a load reads.
-    func store(_ zone: Zone, for key: String) async {
-        guard isCurrent(zone, for: key) else { return }
+    func store(_ zone: Zone, for key: String) {
+        guard zone.generation == removals[key, default: 0] else { return }
+        var zone = zone
+        guard let directory, let token = zone.token else { zones[key] = zone; return }
+        do {
+            for (name, record) in zone.records where zone.archived[name] == nil {
+                zone.archived[name] = try NSKeyedArchiver.archivedData(withRootObject: record, requiringSecureCoding: true)
+            }
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try encoder.encode(Stored(token: token, records: Array(zone.archived.values)))
+                .write(to: fileURL(key, in: directory), options: .atomic)
+        } catch {
+            // The in-memory copy still serves this launch; the next launch
+            // fetches the zone in full.
+            logger.error("☁️ Could not save zone cache: \(error.localizedDescription)")
+        }
         zones[key] = zone
-        guard let directory, let token = zone.token else { return }
-        let url = fileURL(key, in: directory)
-        let staged = url.appendingPathExtension(UUID().uuidString)
-        saves[key, default: 0] += 1
-        let save = saves[key]
-        let archived = await Self.write(zone, token: token, to: staged, hook: diskWorkHook)
-        guard let archived, isCurrent(zone, for: key), saves[key] == save else {
-            try? FileManager.default.removeItem(at: staged)
-            return
-        }
-        guard rename(staged.path, url.path) == 0 else {
-            logger.error("☁️ Could not save zone cache: error \(errno)")
-            try? FileManager.default.removeItem(at: staged)
-            return
-        }
-        // Keep the new bytes of records that haven't changed since.
-        for (name, data) in archived where zones[key]?.records[name] === zone.records[name] {
-            zones[key]?.archived[name] = data
-        }
     }
 
     func remove(_ key: String) {
         zones.removeValue(forKey: key)
         removals[key, default: 0] += 1
-        guard let directory,
-              let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        else { return }
-        // The zone's file, and any save of it still staged beside it.
-        let name = fileURL(key, in: directory).lastPathComponent
-        for file in files where file.lastPathComponent.hasPrefix(name) {
-            try? FileManager.default.removeItem(at: file)
-        }
+        guard let directory else { return }
+        try? FileManager.default.removeItem(at: fileURL(key, in: directory))
     }
 
     /// Drops every cached zone not in `keys`.
     func removeAll(except keys: Set<String>) {
-        for key in Set(removals.keys).subtracting(keys) { remove(key) }
+        for key in Set(zones.keys).subtracting(keys) { remove(key) }
         guard let directory,
               let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         else { return }
@@ -160,7 +126,7 @@ final class CloudKitZoneCache {
     }
 
     func removeAll() {
-        for key in removals.keys {
+        for key in Set(zones.keys).union(removals.keys) {
             removals[key, default: 0] += 1
         }
         zones.removeAll()
@@ -174,22 +140,9 @@ final class CloudKitZoneCache {
         }
     }
 
-    /// Whether `zone` was read after the last removal of `key`.
-    private func isCurrent(_ zone: Zone, for key: String) -> Bool {
-        zone.generation == removals[key, default: 0]
-    }
-
-    @concurrent
-    private nonisolated static func read(
-        _ url: URL, hook: (@Sendable (Bool) async -> Void)?
-    ) async -> Zone? {
-        let zone = load(url)
-        await hook?(pthread_main_np() != 0)
-        return zone
-    }
-
-    private nonisolated static func load(_ url: URL) -> Zone? {
-        guard let data = try? Data(contentsOf: url),
+    private func load(_ key: String) -> Zone? {
+        guard let directory,
+              let data = try? Data(contentsOf: fileURL(key, in: directory)),
               let stored = try? PropertyListDecoder().decode(Stored.self, from: data) else { return nil }
         var zone = Zone(token: stored.token)
         for archived in stored.records {
@@ -202,33 +155,6 @@ final class CloudKitZoneCache {
             zone.archived[record.recordID.recordName] = archived
         }
         return zone
-    }
-
-    /// Archives the records changed since the last save and writes the zone.
-    /// Returns those records' bytes, so the next save can reuse them, or nil
-    /// when the file wasn't written.
-    @concurrent
-    private nonisolated static func write(
-        _ zone: Zone, token: Data, to url: URL, hook: (@Sendable (Bool) async -> Void)?
-    ) async -> [String: Data]? {
-        do {
-            var archived: [String: Data] = [:]
-            for (name, record) in zone.records where zone.archived[name] == nil {
-                archived[name] = try NSKeyedArchiver.archivedData(withRootObject: record, requiringSecureCoding: true)
-            }
-            let encoder = PropertyListEncoder()
-            encoder.outputFormat = .binary
-            let data = try encoder.encode(Stored(token: token, records: Array(zone.archived.values) + archived.values))
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: url)
-            await hook?(pthread_main_np() != 0)
-            return archived
-        } catch {
-            // The in-memory copy still serves this launch; the next launch
-            // fetches what the file on disk lacks.
-            logger.error("☁️ Could not save zone cache: \(error.localizedDescription)")
-            return nil
-        }
     }
 
     private func fileURL(_ key: String, in directory: URL) -> URL {

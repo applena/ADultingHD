@@ -38,7 +38,7 @@ extension DataStore {
         }
         if let removed {
             if removesFlatFiles { await store.deleteMigratedFlatFiles() }
-            ckSync.forgetZoneCache(for: removed)
+            await ckSync.forgetZoneCache(for: removed)
             cloudSync.forget(householdID: removed.id)
             lostAccessHouseholdIDs.remove(removed.id)
             cloudSyncProblems[removed.id] = nil
@@ -78,7 +78,7 @@ extension DataStore {
         for id in removed where await store.deleteHouseholdDirectory(id) { erasedHouseholdIDs.insert(id) }
         // A joined household's zone can't be told from its id. Dropping the
         // cache of one that is merely missing costs only a full fetch.
-        ckSync.forgetZoneCaches(except: index.households)
+        await ckSync.forgetZoneCaches(except: index.households)
         for id in removed {
             cloudSync.forget(householdID: id)
             lostAccessHouseholdIDs.remove(id)
@@ -271,7 +271,7 @@ extension DataStore {
     func keepPrivateCopy(of id: UUID) async {
         await withCurrentWorkspace {
             guard let position = householdIndex.households.firstIndex(where: { $0.id == id }) else { return }
-            ckSync.forgetZoneCache(for: householdIndex.households[position])
+            await ckSync.forgetZoneCache(for: householdIndex.households[position])
             editHouseholdIndex { $0.households[position].detachFromCloud() }
             lostAccessHouseholdIDs.remove(id)
             cloudSyncProblems[id] = nil

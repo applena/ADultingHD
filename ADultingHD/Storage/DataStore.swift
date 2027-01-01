@@ -1024,7 +1024,7 @@ final class DataStore {
         guard await store.resetAllData() else {
             throw CocoaError(.fileWriteUnknown)
         }
-        ckSync.forgetAllZoneCaches()
+        await ckSync.forgetAllZoneCaches()
         cloudSync.resetAll()
         invitations.resetAll()
         // Pending and delivered local notifications reference the data being

@@ -301,7 +301,7 @@ final class CloudKitSync {
                 }
             }
             configuredSubscriptionZones.remove(Self.subscriptionID(for: household))
-            zoneCache.remove(zoneKey(for: household))
+            await zoneCache.remove(zoneKey(for: household))
         } catch let error as CloudKitSyncError {
             throw error
         } catch {
@@ -921,7 +921,7 @@ final class CloudKitSync {
             } catch {
                 // A zone that is gone (deleted, or access removed) leaves
                 // nothing worth keeping.
-                if Self.meansAccessLost(error) { zoneCache.remove(key) }
+                if Self.meansAccessLost(error) { await zoneCache.remove(key) }
                 throw error
             }
             zone.apply(page)
@@ -1092,18 +1092,18 @@ final class CloudKitSync {
 
     /// Drops the cached copy of `household`'s zone, for a household that
     /// stops being backed by it.
-    func forgetZoneCache(for household: Household) {
-        zoneCache.remove(zoneKey(for: household))
+    func forgetZoneCache(for household: Household) async {
+        await zoneCache.remove(zoneKey(for: household))
     }
 
     /// Drops the cached zones of every household not in `households`.
-    func forgetZoneCaches(except households: [Household]) {
-        zoneCache.removeAll(except: Set(households.map(zoneKey)))
+    func forgetZoneCaches(except households: [Household]) async {
+        await zoneCache.removeAll(except: Set(households.map(zoneKey)))
     }
 
     /// Drops every cached zone copy (in memory and on disk).
-    func forgetAllZoneCaches() {
-        zoneCache.removeAll()
+    func forgetAllZoneCaches() async {
+        await zoneCache.removeAll()
     }
 
     private func zoneKey(for household: Household) -> String {

@@ -316,7 +316,7 @@ final class StorageTests: XCTestCase {
         var inFlight = await cache.zone("owner|zone-a")
         inFlight.token = Data("token-2".utf8)
 
-        cache.removeAll()
+        await cache.removeAll()
 
         let remaining = try fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)
         XCTAssertTrue(remaining.isEmpty, "All persisted zone cache files should be removed")

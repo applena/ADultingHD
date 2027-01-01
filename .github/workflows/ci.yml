@@ -4,8 +4,7 @@ on:
   pull_request:
     # closed: a merged or closed PR's run supersedes and cancels its CI below.
     types: [opened, synchronize, reopened, closed]
-    # Keep this list in step with the push list below and with the pathspecs in
-    # "Require the current branch commit".
+    # Keep in step with the push list below.
     paths-ignore:
       - "**/*.md"
       - "docs/**"
@@ -13,9 +12,7 @@ on:
       - ".claude/**"
   push:
     branches: [main]
-    # Keep this list in step with the pathspecs in "Require the current branch
-    # commit": a push that touches only these paths starts no run, so the
-    # TestFlight job must deploy the head itself in that case.
+    # Keep in step with the pathspecs in "Require the current branch commit".
     paths-ignore:
       - "**/*.md"
       - "docs/**"

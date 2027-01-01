@@ -327,20 +327,24 @@ extension DataStore {
         await persistActiveTasksWhileSerialized()
     }
 
-    func updateTask(_ task: HouseholdTask) async {
+    /// Saves an edit of `original`, the copy the user started from. Whatever
+    /// changed on the task since then and the edit left alone is kept.
+    /// Without `original`, the edit is taken to be of the current task.
+    func updateTask(_ task: HouseholdTask, from original: HouseholdTask? = nil) async {
         let expectedHouseholdID = activeHouseholdId
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
-            await updateTaskWhileSerialized(task)
+            await updateTaskWhileSerialized(task, from: original)
         }
     }
 
-    private func updateTaskWhileSerialized(_ task: HouseholdTask) async {
+    private func updateTaskWhileSerialized(_ task: HouseholdTask, from original: HouseholdTask?) async {
         if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
             let previousTask = tasks[idx]
             let previousIsPersonal = previousTask.isPersonal
             let previousSupplies = previousTask.supplies
-            var updated = normalizePersonalAssignment(task)
-            keepCompletionProgress(of: previousTask, in: &updated)
+            var updated = normalizePersonalAssignment(
+                previousTask.applyingEdit(from: original ?? previousTask, to: task)
+            )
             if previousTask.recurrenceRule != updated.recurrenceRule {
                 // Editing the recurrence rule of a task that's never been
                 // completed gives it a fresh start instead of re-anchoring to
@@ -382,27 +386,6 @@ extension DataStore {
                 await persistActiveTasksWhileSerialized()
             }
         }
-    }
-
-    /// An edit form saves the whole task it was opened with. Only completing
-    /// and undoing change `lastCompleted`, so one that happened meanwhile
-    /// stays, and so does its effect on the one-off date it used up or
-    /// restored. A date chosen in the form wins.
-    private func keepCompletionProgress(of current: HouseholdTask, in edited: inout HouseholdTask) {
-        guard edited.lastCompleted != current.lastCompleted else { return }
-        let wasUndone = (edited.lastCompleted ?? .distantPast) > (current.lastCompleted ?? .distantPast)
-        edited.lastCompleted = current.lastCompleted
-        if wasUndone {
-            edited.scheduledOverrideDate = edited.scheduledOverrideDate ?? current.scheduledOverrideDate
-            return
-        }
-        guard let date = edited.scheduledOverrideDate,
-              let completion = completions.first(where: {
-                  $0.taskId == current.id && $0.completedAt == current.lastCompleted
-              }),
-              let usedDate = completion.oneTimeDueDate,
-              Calendar.current.isDate(date, inSameDayAs: usedDate) else { return }
-        edited.scheduledOverrideDate = current.scheduledOverrideDate
     }
 
     /// Moving a supply into or out of the shared set changes what the private
@@ -491,7 +474,7 @@ extension DataStore {
 
         var updated = task
         updated.scheduledOverrideDate = targetDay
-        await updateTaskWhileSerialized(updated)
+        await updateTaskWhileSerialized(updated, from: task)
         return true
     }
 

@@ -275,15 +275,16 @@ actor TaskStore {
 
     // MARK: - Changes from another device
 
+    /// What a load reads only for the open household.
+    private static let openHouseholdFilenames = ["tasks.json", "task_planning.json", supplyStockFilename]
+
     /// The iCloud files a workspace load reads, whether or not they exist:
     /// the shared ones, every household's history, and the active
     /// household's tasks and supplies. Empty while iCloud is stalled.
     private func workspaceCloudFiles(active: UUID, mirrors: [UUID: TaskMirror]) -> [URL] {
-        let activeMirror = mirrors[active] ?? .all
-        return Self.globalFilenames.compactMap { cloudURL(for: $0) }
+        Self.globalFilenames.compactMap { cloudURL(for: $0) }
             + mirrors.flatMap { householdCloudFiles([Self.completionsFilename], householdId: $0.key, mirror: $0.value) }
-            + householdCloudFiles(["tasks.json", "task_planning.json", Self.supplyStockFilename],
-                                  householdId: active, mirror: activeMirror)
+            + householdCloudFiles(Self.openHouseholdFilenames, householdId: active, mirror: mirrors[active] ?? .all)
     }
 
     private func householdCloudFiles(_ names: [String], householdId: UUID, mirror: TaskMirror) -> [URL] {
@@ -293,7 +294,7 @@ actor TaskStore {
     /// Counts a household's iCloud files under `mirror` as known where this
     /// device never read or wrote them, without loading them.
     func disregardUnreadCloudFiles(of householdId: UUID, mirror: TaskMirror) {
-        let names = [Self.completionsFilename, "tasks.json", "task_planning.json", Self.supplyStockFilename]
+        let names = [Self.completionsFilename] + Self.openHouseholdFilenames
         for url in householdCloudFiles(names, householdId: householdId, mirror: mirror)
             where knownDates[url] == nil && fileManager.fileExists(atPath: url.path) {
             knownDates[url] = modificationDate(of: url)
@@ -309,23 +310,22 @@ actor TaskStore {
     /// device's clock may be behind. A missing file is no change.
     func claimUnloadedCloudChanges(active: UUID, mirrors: [UUID: TaskMirror]) -> Bool {
         let files = workspaceCloudFiles(active: active, mirrors: mirrors)
-        let changed = files.compactMap { url -> (url: URL, date: Date)? in
-            guard fileManager.fileExists(atPath: url.path) else { return nil }
+        var changed: [URL: Date] = [:]
+        for url in files where fileManager.fileExists(atPath: url.path) {
             let date = modificationDate(of: url)
-            return date == knownDates[url] ? nil : (url, date)
+            if date != knownDates[url] { changed[url] = date }
         }
         guard !changed.isEmpty else { return false }
         // A reload takes every file again, so one loaded before that can't be
         // read now would come back stale or empty. Keep what is in memory,
         // ask again at the next change, and let a save that replaces an
         // unread copy keep it as a recovery file.
-        let changedFiles = Set(changed.map(\.url))
-        let lost = files.filter { knownDates[$0] != nil && !canReload($0, changed: changedFiles.contains($0)) }
+        let lost = files.filter { knownDates[$0] != nil && !canReload($0, changed: changed[$0] != nil) }
         guard lost.isEmpty else {
-            unreadableFiles.formUnion(changedFiles)
+            unreadableFiles.formUnion(changed.keys)
             return false
         }
-        for (url, date) in changed { knownDates[url] = date }
+        knownDates.merge(changed) { $1 }
         return true
     }
 
