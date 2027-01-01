@@ -180,9 +180,11 @@ ok "App launched on both simulators"
 step "Monitoring Simulator A logs for household share URL"
 
 LOGFILE=$(mktemp)
-# Stream CloudKit category logs from Simulator A to a temp file in background
+# Stream the DataStore category from Simulator A to a temp file in background.
+# The share URL is logged by prepareHouseholdShareWhileSerialized (DEBUG builds only)
+# in ADultingHD/Storage/DataStore+CloudSync.swift, which uses category "DataStore".
 xcrun simctl spawn "$UDID_A" log stream \
-    --predicate 'subsystem == "net.shadowpuppet.ADultingHD" AND category == "CloudKitSync"' \
+    --predicate 'subsystem == "net.shadowpuppet.ADultingHD" AND category == "DataStore"' \
     --level info > "$LOGFILE" 2>/dev/null &
 LOG_PID=$!
 trap 'kill "$LOG_PID" 2>/dev/null; rm -f "$LOGFILE"' EXIT

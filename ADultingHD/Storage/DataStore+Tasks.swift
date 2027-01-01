@@ -271,20 +271,11 @@ extension DataStore {
         var normalizedTask = normalizePersonalAssignment(task.withDefaultSchedule())
         normalizedTask.createdBy = normalizedTask.createdBy ?? profile.id
         tasks.append(normalizedTask)
-        let newSharedSupplies = Self.sharedSupplyNames(in: tasks)
         syncReminder(for: normalizedTask)
         if !normalizedTask.isPersonal {
             await cloudSync.cancelSupplyDeletion(of: Set(normalizedTask.supplies), in: activeHouseholdId)
         }
-        if activeHousehold.taskMirror == .privateOnly, newSharedSupplies != previousSharedSupplies {
-            await store.saveSupplyStock(
-                supplyStock,
-                for: activeHouseholdId,
-                mirror: activeHousehold.taskMirror,
-                sharedSupplies: newSharedSupplies,
-                forceMirrorUpdate: true
-            )
-        }
+        await mirrorPrivateSupplyStockIfSharedSuppliesChanged(from: previousSharedSupplies)
         await persistActiveTasksWhileSerialized(pendingEditTaskID: normalizedTask.isPersonal ? nil : normalizedTask.id)
     }
 
@@ -327,15 +318,7 @@ extension DataStore {
             let orphanedSupplies = Set(task.supplies).subtracting(newSharedSupplies)
             await queueCloudSupplyDeletion(of: orphanedSupplies, in: activeHouseholdId)
         }
-        if activeHousehold.taskMirror == .privateOnly, newSharedSupplies != previousSharedSupplies {
-            await store.saveSupplyStock(
-                supplyStock,
-                for: activeHouseholdId,
-                mirror: activeHousehold.taskMirror,
-                sharedSupplies: newSharedSupplies,
-                forceMirrorUpdate: true
-            )
-        }
+        await mirrorPrivateSupplyStockIfSharedSuppliesChanged(from: previousSharedSupplies)
         notificationManager?.cancelTaskReminder(for: task)
         await persistActiveTasksWhileSerialized()
     }
@@ -372,8 +355,8 @@ extension DataStore {
             }
             let previousSharedSupplies = Self.sharedSupplyNames(in: tasks)
             tasks[idx] = updated
-            let newSharedSupplies = Self.sharedSupplyNames(in: tasks)
             syncReminder(for: updated)
+            await mirrorPrivateSupplyStockIfSharedSuppliesChanged(from: previousSharedSupplies)
             switch (previousIsPersonal, updated.isPersonal) {
             case (false, true): await makePersonalWhileSerialized(updated, previousSupplies: previousSupplies)
             case (true, false):
@@ -381,35 +364,40 @@ extension DataStore {
                 // pushed like any changed shared task.
                 await cloudSync.cancelDeletion(of: updated.id, in: activeHouseholdId)
                 await cloudSync.cancelSupplyDeletion(of: Set(updated.supplies), in: activeHouseholdId)
-                if activeHousehold.taskMirror == .privateOnly, newSharedSupplies != previousSharedSupplies {
-                    await store.saveSupplyStock(
-                        supplyStock,
-                        for: activeHouseholdId,
-                        mirror: activeHousehold.taskMirror,
-                        sharedSupplies: newSharedSupplies
-                    )
-                }
                 await persistActiveTasksWhileSerialized(pendingEditTaskID: updated.id)
             case (false, false):
                 let orphanedSupplies = Set(previousSupplies)
                     .subtracting(updated.supplies)
-                    .subtracting(newSharedSupplies)
+                    .subtracting(Self.sharedSupplyNames(in: tasks))
                 await queueCloudSupplyDeletion(of: orphanedSupplies, in: activeHouseholdId)
                 await cloudSync.cancelSupplyDeletion(of: Set(updated.supplies), in: activeHouseholdId)
-                if activeHousehold.taskMirror == .privateOnly, newSharedSupplies != previousSharedSupplies {
-                    await store.saveSupplyStock(
-                        supplyStock,
-                        for: activeHouseholdId,
-                        mirror: activeHousehold.taskMirror,
-                        sharedSupplies: newSharedSupplies
-                    )
-                }
                 let sharedChanged = CloudMirror.fingerprint(of: previousTask) != CloudMirror.fingerprint(of: updated)
                 await persistActiveTasksWhileSerialized(pendingEditTaskID: sharedChanged ? updated.id : nil)
             case (true, true):
                 await persistActiveTasksWhileSerialized()
             }
         }
+    }
+
+    /// Moving a supply into or out of the shared set changes what the private
+    /// iCloud copy holds but not the local stock, so the write is forced.
+    /// Personal levels another device saved since the last load are taken
+    /// first, so that write can't replace them with stale ones.
+    private func mirrorPrivateSupplyStockIfSharedSuppliesChanged(from previousSharedSupplies: Set<String>) async {
+        guard activeHousehold.taskMirror == .privateOnly else { return }
+        let sharedSupplies = Self.sharedSupplyNames(in: tasks)
+        guard sharedSupplies != previousSharedSupplies else { return }
+        let saved = await store.loadSupplyStock(
+            for: activeHouseholdId, mirror: .privateOnly, sharedSupplies: previousSharedSupplies
+        )
+        supplyStock.merge(saved) { _, savedLevel in savedLevel }
+        await store.saveSupplyStock(
+            supplyStock,
+            for: activeHouseholdId,
+            mirror: .privateOnly,
+            sharedSupplies: sharedSupplies,
+            forceMirrorUpdate: true
+        )
     }
 
     /// A shared task made personal leaves the household's zone, with this
@@ -425,15 +413,6 @@ extension DataStore {
         let orphanedSupplies = Set(previousSupplies).union(task.supplies).subtracting(remainingSharedSupplies)
         await queueCloudDeletion(of: Set(marked).union([task.id]), in: householdID)
         await queueCloudSupplyDeletion(of: orphanedSupplies, in: householdID)
-        if !orphanedSupplies.isEmpty {
-            await store.saveSupplyStock(
-                supplyStock,
-                for: householdID,
-                mirror: activeHousehold.taskMirror,
-                sharedSupplies: remainingSharedSupplies,
-                forceMirrorUpdate: true
-            )
-        }
         await saveCurrentWorkspaceWhileSerialized(savesProfile: false)
     }
 

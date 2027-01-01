@@ -398,4 +398,154 @@ final class TaskMirrorTests: XCTestCase {
         XCTAssertEqual(dataStore.supplyStock["Dish soap"], .low)
         XCTAssertEqual(dataStore.supplyStock["Journal ink"], .inStock)
     }
+
+    // MARK: - Forced supply stock mirror
+
+    private func privateStock(in cloud: URL, household: UUID) throws -> [String: SupplyStock] {
+        try JSONDecoder().decode(
+            [String: SupplyStock].self,
+            from: Data(contentsOf: file("private_supply_stock.json", in: cloud, household: household))
+        )
+    }
+
+    /// Dates the local stock older than the private iCloud copy, as after
+    /// another device on this Apple ID wrote that copy.
+    private func makePrivateStockCopyNewer(local: URL, cloud: URL, household: UUID) throws {
+        try touch(file("supply_stock.json", in: local, household: household), secondsAgo: 200)
+        try touch(file("private_supply_stock.json", in: cloud, household: household), secondsAgo: 100)
+    }
+
+    @MainActor
+    private func sharedHousehold(
+        tasks: [HouseholdTask], stock: [String: SupplyStock]
+    ) async throws -> (DataStore, Household, local: URL, cloud: URL) {
+        let (store, local, cloud) = try stores()
+        let profile = UserProfile(name: "Alex")
+        var household = Household.newLocal(name: "Shared Home", members: [profile])
+        household.shareRecordName = "share-record"
+        await store.saveProfile(profile)
+        await store.saveHouseholdIndex(HouseholdIndex(
+            households: [household],
+            activeHouseholdId: household.id,
+            schemaVersion: HouseholdIndex.currentSchemaVersion
+        ))
+        await store.saveTasks(tasks, for: household.id, mirror: .privateOnly)
+        await store.saveSupplyStock(stock, for: household.id, mirror: .privateOnly,
+                                    sharedSupplies: DataStore.sharedSupplyNames(in: tasks))
+        let dataStore = DataStore(store: store, defaults: try freshPreferences(), widgetDefaults: nil)
+        await dataStore.load()
+        try makePrivateStockCopyNewer(local: local, cloud: cloud, household: household.id)
+        return (dataStore, household, local, cloud)
+    }
+
+    @MainActor
+    func testTaskChangesThatMoveSharedSuppliesReplaceANewerPrivateStockCopy() async throws {
+        let dishes = makeTask("Dishes", supplies: ["Dish soap"])
+        let journal = makeTask("Journal", personal: true, supplies: ["Journal ink"])
+        let stock: [String: SupplyStock] = ["Dish soap": .low, "Journal ink": .out]
+        var madePersonal = dishes
+        madePersonal.isPersonal = true
+        var suppliesRemoved = dishes
+        suppliesRemoved.supplies = []
+        var madeShared = journal
+        madeShared.isPersonal = false
+        let added = makeTask("Letters", supplies: ["Journal ink"])
+
+        let cases: [(name: String, change: @MainActor (DataStore) async -> Void, expected: [String: SupplyStock])] = [
+            ("make personal", { await $0.updateTask(madePersonal) }, stock),
+            ("edit shared supplies", { await $0.updateTask(suppliesRemoved) }, stock),
+            ("delete", { await $0.deleteTask(dishes) }, stock),
+            ("make shared", { await $0.updateTask(madeShared) }, [:]),
+            ("add", { await $0.addCustomTask(added) }, [:])
+        ]
+        for (name, change, expected) in cases {
+            let (dataStore, household, _, cloud) = try await sharedHousehold(tasks: [dishes, journal], stock: stock)
+
+            await change(dataStore)
+
+            XCTAssertEqual(try privateStock(in: cloud, household: household.id), expected, name)
+            await dataStore.load()
+            XCTAssertEqual(dataStore.supplyStock, stock, name)
+        }
+    }
+
+    @MainActor
+    func testATaskChangeKeepsPersonalLevelsAnotherDeviceSet() async throws {
+        let dishes = makeTask("Dishes", supplies: ["Dish soap"])
+        let journal = makeTask("Journal", personal: true, supplies: ["Journal ink"])
+        let (dataStore, household, _, cloud) = try await sharedHousehold(
+            tasks: [dishes, journal], stock: ["Dish soap": .low, "Journal ink": .inStock]
+        )
+        let privateURL = file("private_supply_stock.json", in: cloud, household: household.id)
+        try JSONEncoder().encode(["Journal ink": SupplyStock.out]).write(to: privateURL)
+        try touch(privateURL, secondsAgo: 100)
+        var madePersonal = dishes
+        madePersonal.isPersonal = true
+
+        await dataStore.updateTask(madePersonal)
+
+        var expected: [String: SupplyStock] = ["Dish soap": .low, "Journal ink": .out]
+        XCTAssertEqual(try privateStock(in: cloud, household: household.id), expected)
+
+        // A later save, before any reload, must not write the stale level back.
+        await dataStore.setSupplyStock("Dish soap", stock: .inStock)
+        expected["Dish soap"] = .inStock
+        XCTAssertEqual(try privateStock(in: cloud, household: household.id), expected)
+        await dataStore.load()
+        XCTAssertEqual(dataStore.supplyStock, expected)
+    }
+
+    func testImportingABackupReplacesANewerPrivateStockCopy() async throws {
+        let (store, local, cloud) = try stores()
+        let id = UUID()
+        let stock: [String: SupplyStock] = ["Journal ink": .low]
+        await store.saveSupplyStock(stock, for: id, mirror: .privateOnly)
+        try JSONEncoder().encode(["Journal ink": SupplyStock.out])
+            .write(to: file("private_supply_stock.json", in: cloud, household: id))
+        try makePrivateStockCopyNewer(local: local, cloud: cloud, household: id)
+        let backup = TaskStore.AppBackup(
+            version: TaskStore.AppBackup.currentVersion, exported: "2026-02-01T12:00:00Z",
+            tasks: [makeTask("Journal", personal: true, supplies: ["Journal ink"])],
+            profile: UserProfile(), completions: [], supplyStock: stock
+        )
+
+        try await store.importBackup(backup, householdId: id, mirrors: [id: .privateOnly])
+
+        XCTAssertEqual(try privateStock(in: cloud, household: id), stock)
+        let loaded = await store.loadSupplyStock(for: id, mirror: .privateOnly)
+        XCTAssertEqual(loaded, stock)
+    }
+
+    @MainActor
+    func testACloudKitPullKeepsANewerPrivateStockCopyAndCreatesAMissingOne() async throws {
+        let dishes = makeTask("Dishes", supplies: ["Dish soap"])
+        let journal = makeTask("Journal", personal: true, supplies: ["Journal ink"])
+        let (dataStore, household, _, cloud) = try await sharedHousehold(
+            tasks: [dishes, journal], stock: ["Dish soap": .inStock, "Journal ink": .inStock]
+        )
+        let privateURL = file("private_supply_stock.json", in: cloud, household: household.id)
+        try JSONEncoder().encode(["Journal ink": SupplyStock.out]).write(to: privateURL)
+        try touch(privateURL, secondsAgo: 100)
+        // Each pull changes a shared level and the set of shared supplies.
+        func pull(adding supply: String, level: SupplyStock) async {
+            let payload = CloudKitPayload(
+                tasks: [dishes, makeTask("Clean \(supply)", supplies: [supply])],
+                completions: [],
+                profiles: [dataStore.profile],
+                inviterName: nil,
+                supplyStock: ["Dish soap": level]
+            )
+            await dataStore.applyCloudKitPayloadWhileSerialized(payload, for: household)
+        }
+
+        await pull(adding: "Sponges", level: .low)
+
+        XCTAssertEqual(dataStore.supplyStock["Dish soap"], .low)
+        XCTAssertEqual(try privateStock(in: cloud, household: household.id), ["Journal ink": .out])
+
+        try FileManager.default.removeItem(at: privateURL)
+        await pull(adding: "Bleach", level: .out)
+
+        XCTAssertEqual(try privateStock(in: cloud, household: household.id), ["Journal ink": .inStock])
+    }
 }
