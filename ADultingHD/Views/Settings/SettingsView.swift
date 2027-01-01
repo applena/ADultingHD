@@ -220,7 +220,7 @@ struct SettingsView: View {
                         Label("Enable Notifications", systemImage: "bell.badge")
                     }
                     .disabled(LaunchArgument.usesFixture)
-                    Text("Get daily reminders about due tasks")
+                    Text("After you allow notifications, you can turn on Daily Reminder, Task Due Alerts, Streak Protection, or Household Activity.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -231,7 +231,7 @@ struct SettingsView: View {
                     Image(systemName: ICloudMonitor.shared.isICloud ? "icloud.fill" : "icloud.slash")
                         .foregroundStyle(ICloudMonitor.shared.isICloud ? Color.accentColor : .secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(ICloudMonitor.shared.isICloud ? "Syncing across devices" : "Sign in to iCloud to sync")
+                        Text(ICloudMonitor.shared.isICloud ? "Syncing across devices" : "To sync, sign in to iCloud and turn on iCloud Drive for ADultingHD.")
                             .font(.subheadline)
                         if isSyncing {
                             Text("Syncing…").font(.caption).foregroundStyle(.secondary)
