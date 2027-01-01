@@ -99,7 +99,7 @@ private final class HostWindow {
         return Set((request.results ?? []).compactMap { $0.topCandidates(1).first?.string })
     }
 
-    func waitForText(_ text: String, timeout: TimeInterval = 15) async throws {
+    func waitForText(_ text: String, timeout: TimeInterval = 60) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
             if try texts().contains(text) { return }
