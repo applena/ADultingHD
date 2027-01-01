@@ -276,9 +276,10 @@ extension DataStore {
             editHouseholdIndex { $0.households[position].detachFromCloud() }
             lostAccessHouseholdIDs.remove(id)
             cloudSyncProblems[id] = nil
+            let hadSharedRecords = await cloudSync.hasReceivedZone(of: id)
             await cloudSync.forgetMirror(of: id)
             await cloudSync.updateSyncState(for: id) { $0 = CloudSyncState() }
-            await saveSharingChangeWhileSerialized(of: id)
+            await saveSharingChangeWhileSerialized(of: id, hadSharedRecords: hadSharedRecords)
             logger.info("🏠 Kept a private copy of household \(id.uuidString, privacy: .public)")
         }
     }

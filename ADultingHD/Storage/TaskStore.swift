@@ -1061,14 +1061,16 @@ actor TaskStore {
     /// open household; any other one is read from its files. Replaces the
     /// full copies left from before it was shared, read or not: they are older.
     ///
-    /// Writes nothing if this device never had the shared records or can't
-    /// read them, so a partial list can't replace another device's full one.
+    /// Writes nothing if the home's personal records never reached this device
+    /// or its own copy is damaged, so a partial list can't replace another
+    /// device's full one.
     func saveFullCopy(
         of householdId: UUID,
         open: (tasks: [HouseholdTask], supplyStock: [String: SupplyStock])?,
         completions: [TaskCompletion]
     ) {
-        guard fileManager.fileExists(atPath: scopedLocal("tasks.json", householdId: householdId).path),
+        guard !missingCloudData(for: householdId, mirror: .privateOnly).household,
+              !defersCompletions(householdId, mirror: .privateOnly),
               let records = open ?? backupRecords(of: householdId, mirror: .privateOnly) else {
             logger.warning("☁️ No full copy of household \(householdId.uuidString, privacy: .public) on this device to save to iCloud")
             return
@@ -1263,6 +1265,14 @@ actor TaskStore {
         return isUndownloaded(cloud)
     }
 
+    /// A downloading history with no local file stays in the global one, so
+    /// a save can't replace it with a partial list. With a local file, the
+    /// save is held like any other unread copy (`cloudAccess`).
+    private func defersCompletions(_ householdId: UUID, mirror: TaskMirror) -> Bool {
+        isDownloadingCompletions(householdId, mirror: mirror)
+            && !fileManager.fileExists(atPath: scopedLocal(Self.completionsFilename, householdId: householdId).path)
+    }
+
     /// Every completion: each listed household's own file, plus the global
     /// file's history for households without one yet and for none, plus
     /// those still waiting for a download (`keepDeferredCompletions`).
@@ -1297,13 +1307,7 @@ actor TaskStore {
 
     @discardableResult
     func saveCompletions(_ completions: [TaskCompletion], mirrors: [UUID: TaskMirror], restoring: Bool = false) -> Bool {
-        // A downloading history with no local file stays in the global one, so
-        // a save can't replace it with a partial list. With a local file, the
-        // save is held like any other unread copy (`cloudAccess`).
-        let writable = mirrors.filter { id, mirror in
-            !isDownloadingCompletions(id, mirror: mirror)
-                || fileManager.fileExists(atPath: scopedLocal(Self.completionsFilename, householdId: id).path)
-        }
+        let writable = mirrors.filter { !defersCompletions($0.key, mirror: $0.value) }
         var failed = Set<UUID>()
         let byHousehold = Dictionary(grouping: completions.filter { $0.householdId.map { writable[$0] != nil } ?? false },
                                      by: { $0.householdId! })

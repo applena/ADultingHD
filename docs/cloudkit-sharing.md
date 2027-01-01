@@ -179,8 +179,9 @@ is saved, `saveSharingChangeWhileSerialized` writes its full tasks, history and
 supply levels to iCloud Documents (`TaskStore.saveFullCopy`). They replace full
 files left from before the home was shared, downloaded or not. **Keep a private
 copy** does the same, for the open home or another one. A device that never
-received the home's shared chores, or can't read its copy of them, writes no
-full files, so it can't replace another device's list with a partial one.
+received the home's zone or its personal records, or can't read its copy of
+them, writes no full files then, so it can't replace another device's list with
+a partial one.
 
 Preparing an invite for a household with no `shareRecordName` likewise deletes
 a leftover zone that nobody is in before creating the share, so records

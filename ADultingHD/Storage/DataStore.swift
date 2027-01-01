@@ -434,10 +434,13 @@ final class DataStore {
     ///
     /// Once sharing ends, iCloud must hold everything CloudKit carried. That
     /// is saved before the index, so no other device sees the home as
-    /// unshared while its files are missing or old.
-    func saveSharingChangeWhileSerialized(of householdID: UUID) async {
+    /// unshared while its files are missing or old. `hadSharedRecords` is
+    /// `HouseholdSyncCoordinator.hasReceivedZone` from before the home's sync
+    /// state was reset: without them this device has only part of the home,
+    /// which must not replace another device's full copy.
+    func saveSharingChangeWhileSerialized(of householdID: UUID, hadSharedRecords: Bool = false) async {
         let mirror = householdIndex.taskMirror(for: householdID)
-        if mirror == .all {
+        if mirror == .all, hadSharedRecords {
             await store.saveFullCopy(
                 of: householdID,
                 open: householdID == activeHouseholdId ? (tasks, supplyStock) : nil,

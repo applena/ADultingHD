@@ -57,12 +57,16 @@ final class SharingEndsTests: XCTestCase {
         await seed.saveProfile(player)
         await seed.saveTasks([chore("Chop wood")], for: cabin.id, mirror: .all)
 
+        owned.stored = [:]
+        joined.stored = [:]
         owned.zoneNames.insert(home.zoneName)
         owned.persistSavesToStored = true
         joined.persistSavesToStored = true
         let phone = try await device(
             root.appendingPathComponent("phone"), cloud: cloud, sync: CloudKitSync(owned: owned, joined: joined)
         )
+        let pulled = await phone.pullFromCloudKit()
+        XCTAssertTrue(pulled)
         await phone.addCustomTask(chore("Dishes", supplies: ["Soap"]))
         await phone.addCustomTask(chore("Journal", personal: true, supplies: ["Pen"]))
         for task in phone.tasks { await phone.completeTask(task) }
@@ -90,6 +94,13 @@ final class SharingEndsTests: XCTestCase {
         for name in fixture.fullFiles {
             try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(3600)],
                                                   ofItemAtPath: fixture.file(name).path)
+        }
+    }
+
+    /// Puts files back to not downloaded.
+    private func evict(_ names: [String], in fixture: Fixture) throws {
+        for name in names {
+            try FileManager.default.moveItem(at: fixture.file(name), to: fixture.file(".\(name).icloud"))
         }
     }
 
@@ -147,9 +158,7 @@ final class SharingEndsTests: XCTestCase {
     func testOldFilesThatAreNotDownloadedAreReplaced() async throws {
         let fixture = try await fixture()
         try await leaveOldFullFiles(fixture)
-        for name in fixture.fullFiles {
-            try FileManager.default.moveItem(at: fixture.file(name), to: fixture.file(".\(name).icloud"))
-        }
+        try evict(fixture.fullFiles, in: fixture)
 
         await fixture.phone.reconcileShareAfterInvite()
 
@@ -159,22 +168,47 @@ final class SharingEndsTests: XCTestCase {
         XCTAssertEqual(fixture.phone.tasks.map(\.name).sorted(), ["Dishes", "Journal"], "The old copy isn't joined later")
     }
 
-    /// A device that never opened the joined home has only its personal
-    /// chores. Saving those as the full list would hide the rest elsewhere.
+    /// A device that never received the joined home's zone has at most its
+    /// personal chores. Those must not replace another device's full copy.
     func testADeviceWithoutTheSharedChoresWritesNoFullFiles() async throws {
         let fixture = try await fixture(joinedHome: true)
-        let cabin = try XCTUnwrap(fixture.phone.listHouseholds().last)
         let tablet = try await device(fixture.root.appendingPathComponent("tablet"), cloud: fixture.cloud)
-        await tablet.switchHousehold(to: cabin.id)
-        try FileManager.default.removeItem(
-            at: fixture.root.appendingPathComponent("tablet/households/\(fixture.home.id.uuidString)")
-        )
+        await tablet.addCustomTask(chore("Sketch", personal: true))
+        XCTAssertEqual(tablet.tasks.map(\.name).sorted(), ["Journal", "Sketch"])
+        try await leaveOldFullFiles(fixture)
+        let before = try fixture.fullFiles.map { try Data(contentsOf: fixture.file($0)) }
 
         await tablet.keepPrivateCopy(of: fixture.home.id)
 
-        XCTAssertEqual(fixture.fullFiles, [])
-        await fixture.phone.load()
-        XCTAssertEqual(fixture.phone.tasks.map(\.name).sorted(), ["Dishes", "Journal"])
+        XCTAssertFalse(tablet.activeHousehold.isCloudBacked)
+        XCTAssertEqual(try fixture.fullFiles.map { try Data(contentsOf: fixture.file($0)) }, before)
+    }
+
+    /// It pulled the shared records, but iCloud is still downloading some of
+    /// the personal ones another device made.
+    func testADeviceMissingPersonalRecordsWritesNoFullFiles() async throws {
+        for name in ["private_tasks.json", "private_completions.json"] {
+            let fixture = try await fixture(joinedHome: true)
+            let missesHistory = name == "private_completions.json"
+            if !missesHistory { try evict([name], in: fixture) }
+            let tablet = try await device(
+                fixture.root.appendingPathComponent("tablet"), cloud: fixture.cloud, sync: CloudKitSync(owned: owned, joined: joined)
+            )
+            let pulled = await tablet.pullFromCloudKit()
+            XCTAssertTrue(pulled)
+            XCTAssertTrue(tablet.tasks.contains { $0.name == "Dishes" })
+            if missesHistory {
+                // As if nothing had been completed yet when it pulled.
+                try FileManager.default.removeItem(at: fixture.root.appendingPathComponent(
+                    "tablet/households/\(fixture.home.id.uuidString)/completions.json"
+                ))
+                try evict([name], in: fixture)
+            }
+
+            await tablet.keepPrivateCopy(of: fixture.home.id)
+
+            XCTAssertEqual(fixture.fullFiles, [], name)
+        }
     }
 
     /// The same history belongs in another file once the mirror changes.
