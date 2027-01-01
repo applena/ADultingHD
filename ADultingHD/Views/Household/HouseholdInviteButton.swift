@@ -15,6 +15,10 @@ struct HouseholdInviteButton: View {
         }
         .disabled(sharePresentation.isPreparing)
         .accessibilityIdentifier("household-invite")
+        Text("They'll see this household's chores and your past completions, including notes. Personal chores stay private.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         if let diagnostic = sharePresentation.diagnostic {
             HouseholdErrorDetails(diagnostic: diagnostic)
         }
