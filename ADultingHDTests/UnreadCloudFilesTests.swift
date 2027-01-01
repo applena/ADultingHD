@@ -413,6 +413,75 @@ final class UnreadCloudFilesTests: XCTestCase {
         XCTAssertEqual(joined.map(\.name).sorted(), ["Dishes", "Laundry", "Sweep"])
     }
 
+    /// The app is killed after recording the hold and before saving.
+    func testASaveThatNeverLandedIsNotJoinedAsDeletions() async throws {
+        for hadLocalCopy in [false, true] {
+            let fixture = try await fixture()
+            let tasks = fixture.path("tasks.json", in: fixture.home)
+            let local = fixture.phone.appendingPathComponent(tasks)
+            let store = TaskStore(directory: fixture.phone, cloudDirectory: fixture.cloud)
+            if hadLocalCopy {
+                // Older than iCloud's.
+                try FileManager.default.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("[]".utf8).write(to: local)
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: local.path)
+            }
+            let loaded = await store.loadTasks(for: fixture.home, mirror: .all)
+            XCTAssertEqual(loaded.count, 2)
+            try fixture.evict([tasks])
+            await store.saveTasks(loaded + [chore("Sweep")], for: fixture.home, mirror: .all)
+            try FileManager.default.removeItem(at: local)
+            if hadLocalCopy { try Data("[]".utf8).write(to: local) }
+
+            try fixture.download([tasks])
+            let next = TaskStore(directory: fixture.phone, cloudDirectory: fixture.cloud)
+            let joined = await next.loadTasks(for: fixture.home, mirror: .all)
+            XCTAssertEqual(joined.map(\.name).sorted(), ["Dishes", "Laundry"])
+        }
+    }
+
+    /// iCloud's copy can be read but not written, then changes again.
+    func testAJoinThatCouldNotReachICloudStartsOver() async throws {
+        let fixture = try await fixture()
+        let tasks = fixture.path("tasks.json", in: fixture.home)
+        let folder = fixture.file(tasks).deletingLastPathComponent().path
+        try fixture.evict([tasks])
+        let store = TaskStore(directory: fixture.phone, cloudDirectory: fixture.cloud)
+        _ = await store.loadTasks(for: fixture.home, mirror: .all)
+        await store.saveTasks([chore("Sweep")], for: fixture.home, mirror: .all)
+        try fixture.download([tasks])
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+        _ = await store.loadTasks(for: fixture.home, mirror: .all)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+
+        let mac = TaskStore(directory: fixture.root.appendingPathComponent("mac"), cloudDirectory: fixture.cloud)
+        let theirs = await mac.loadTasks(for: fixture.home, mirror: .all)
+        await mac.saveTasks(theirs.filter { $0.name != "Laundry" }, for: fixture.home, mirror: .all)
+
+        let joined = await store.loadTasks(for: fixture.home, mirror: .all)
+        XCTAssertEqual(joined.map(\.name).sorted(), ["Dishes", "Sweep"])
+    }
+
+    func testAnUnreadableHoldStillHolds() async throws {
+        let fixture = try await fixture()
+        let tasks = fixture.path("tasks.json", in: fixture.home)
+        try fixture.evict([tasks])
+        let store = TaskStore(directory: fixture.phone, cloudDirectory: fixture.cloud)
+        _ = await store.loadTasks(for: fixture.home, mirror: .all)
+        await store.saveTasks([chore("Sweep")], for: fixture.home, mirror: .all)
+        try fixture.download([tasks])
+        let before = try Data(contentsOf: fixture.file(tasks))
+        let hold = fixture.phone.appendingPathComponent(".cloud-pending/\(tasks)").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: hold)
+        let mine = await store.loadTasks(for: fixture.home, mirror: .all)
+        await store.saveTasks(mine + [chore("Mop")], for: fixture.home, mirror: .all)
+        XCTAssertEqual(try Data(contentsOf: fixture.file(tasks)), before)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: hold)
+        let joined = await store.loadTasks(for: fixture.home, mirror: .all)
+        XCTAssertEqual(joined.map(\.name).sorted(), ["Dishes", "Laundry", "Mop", "Sweep"])
+    }
+
     func testAnUnreadableLocalCopyIsNotJoinedAsEmpty() async throws {
         let fixture = try await fixture()
         let tasks = fixture.path("tasks.json", in: fixture.home)
@@ -597,6 +666,8 @@ final class UnreadCloudFilesTests: XCTestCase {
         let data = await phone.exportData()
         let exported = try XCTUnwrap(TaskStore.decodeBackup(try XCTUnwrap(data)))
         XCTAssertEqual(exported.tasks.map(\.name).sorted(), ["Dishes", "Laundry", "Sweep"])
+        XCTAssertEqual(exported.profile.id, fixture.player.id)
+        XCTAssertEqual(exported.tasks.first { $0.name == "Sweep" }?.createdBy, fixture.player.id)
         await phone.addCustomTask(chore("Mop"))
 
         try await assertOriginals(fixture, on: phone, chores: ["Dishes", "Laundry", "Mop", "Sweep"])

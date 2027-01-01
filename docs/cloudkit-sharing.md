@@ -441,7 +441,13 @@ or sent to CloudKit, and joining a home waits. A home whose files are still
 missing can't be shared and doesn't count as an unused first home. A restored
 backup or Reset All Data replaces unread copies and removes their holds.
 A restore still waits while any home's history is downloading. That history
-has its own rule: new completions stay in the global file until it arrives.
+has its own rule: new completions stay in the global file until it arrives
+([#275](https://github.com/applena/ADultingHD/issues/275) covers their loss then).
+
+The join writes iCloud first, so a failure leaves the hold and this device's
+copy as they were and the next load starts over. A profile that iCloud hasn't
+even listed yet can't be told from one that doesn't exist; the signed check
+below covers that order of arrival.
 
 When iCloud Drive stalls, `CloudPathProbe` limits the first folder probe
 to two seconds. The app uses local copies until the folder responds, then
