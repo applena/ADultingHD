@@ -326,16 +326,19 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   `private_supply_stock.json` is newer. The profile is still mirrored whole,
   newest copy wins. A save that
   changes nothing locally never replaces a newer iCloud copy, so switching
-  households or joining can't roll back XP earned on another device. The
+  households or joining can't roll back XP earned on another device; one that
+  changes something [loads the newer copy first](#loading-before-a-change). The
   exception is `private_supply_stock.json`. A local task edit that changes
   which supplies are shared first takes the personal levels from a newer copy,
   then rewrites it. A backup restore replaces it. A CloudKit pull does neither.
 - **Personal tasks across the user's devices.** Making a shared task personal
-  on device A deletes it from the zone, so device B (same Apple ID) pulls it as
-  deleted and removes it with its completions. B's next save changes its
-  local files but not its personal records, so it leaves A's newer
-  `private_*` iCloud files alone (and keeps its local files' old dates); B's
-  next load takes the task and its completions back from them, as personal.
+  on device A deletes it from the zone and writes it to the `private_*` iCloud
+  files. Device B (same Apple ID) loads those before it merges a pull, so the
+  task and its completions stay there as personal. If the files arrive after
+  the pull, B removes the task as deleted; its save changes its local files but
+  not its personal records, so it leaves A's newer `private_*` files alone (and
+  keeps its local files' old dates), and B's next load takes the task and its
+  completions back from them.
   A `.privateOnly` save mirrors only when its personal records changed or the
   iCloud copy is not newer.
 - **Migration from id sets.** Builds before #110 step 5 kept privacy in
@@ -364,6 +367,31 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   keep their local value until they land.
 - **Active household is per device**, stored in a local-only
   `device_state.json`, so switching homes on one device doesn't switch others.
+
+### Loading before a change
+
+Every save writes whole files from memory. Opening the app schedules a reload,
+but the user can act before it runs, so each user action first checks whether
+another device has saved something this one hasn't loaded
+(`DataStore.withCurrentWorkspace`). `TaskStore` remembers the modification date
+of each iCloud file when it reads or writes it, and compares the index, the
+profile, every home's history, and the open home's tasks, planning and supplies.
+If a date differs, the workspace reloads under the same lock and the action
+runs on the result. Otherwise the check costs a few `stat` calls.
+
+- Work that waits on the network while holding the lock (pulls, joining,
+  deleting a home, inviting) checks again before it saves.
+- A missing file is no change, and each copy asks for one reload only.
+- If a file loaded earlier can't be read now (not downloaded, or damaged), the
+  reload is skipped rather than treating it as empty or falling back to an
+  older local copy. A newer copy the action then has to replace is kept beside
+  it as `.recovery-<id>`.
+- Nothing is checked while iCloud Drive is stalled.
+- An edit form saves the whole task it was opened with, except `lastCompleted`
+  and a one-off date that a completion used up meanwhile.
+
+This works only for copies that have reached this device. Edits made on two
+devices that were both offline still resolve to the newest file.
 
 ### iCloud Documents recovery
 

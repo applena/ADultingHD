@@ -451,10 +451,10 @@ final class CloudKitPushTests: XCTestCase {
     }
 
     /// The hazard that gated #110 step 5. Devices A and B share an Apple ID.
-    /// A makes a shared task personal; B's pull sees the task deleted and
-    /// removes it and its completion. B's next save must not overwrite A's
-    /// newer private iCloud files, and B's next load brings the task and its
-    /// history back as personal.
+    /// A makes a shared task personal; B's pull sees its records deleted from
+    /// the zone. B takes in A's newer private iCloud files before it merges,
+    /// so the task and its history stay, as personal, and B's save must not
+    /// overwrite those files.
     func testTheUsersOtherDeviceGetsATaskMadePersonalBackAsPersonal() async throws {
         let root = try temporaryDirectory()
         let cloud = root.appendingPathComponent("cloud")
@@ -504,7 +504,8 @@ final class CloudKitPushTests: XCTestCase {
         owned.stored = [:]
 
         await deviceB.pullFromCloudKit()
-        XCTAssertTrue(deviceB.tasks.isEmpty, "B's pull removed the task as deleted")
+        XCTAssertEqual(deviceB.tasks.map(\.isPersonal), [true], "B's pull kept the task A made personal")
+        XCTAssertEqual(deviceB.completions.map(\.isPersonal), [true])
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let folder = cloud.appendingPathComponent("households/\(householdID.uuidString)")

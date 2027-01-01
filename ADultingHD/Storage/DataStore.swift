@@ -383,6 +383,41 @@ final class DataStore {
         }
     }
 
+    /// Runs a change to the workspace under the lock, on top of whatever the
+    /// user's other devices have saved to iCloud so far. Saves write whole
+    /// files from memory, so a change made on an older copy would erase
+    /// theirs. Every user action that saves goes through here.
+    func withCurrentWorkspace<Result>(
+        _ operation: @MainActor () async throws -> Result
+    ) async rethrows -> Result {
+        try await householdWorkspaceStore.withSerializedAccess {
+            await loadCloudChangesWhileSerialized()
+            return try await operation()
+        }
+    }
+
+    /// Reloads if iCloud holds a copy this device hasn't loaded, and returns
+    /// whether it did. Anything looked up before, including the active
+    /// household, may have changed then. An operation that waits on the
+    /// network while it holds the lock calls this again before it saves.
+    @discardableResult
+    func loadCloudChangesWhileSerialized() async -> Bool {
+        guard await store.claimUnloadedCloudChanges(
+            active: activeHouseholdId, mirrors: householdIndex.taskMirrors
+        ) else { return false }
+        logger.info("☁️ loading newer iCloud files before a change")
+        await loadSerializedWorkspace()
+        return true
+    }
+
+    /// Saves the index after a home starts or stops being shared. Its records
+    /// then belong in different iCloud files (`TaskMirror`). Any already
+    /// there predate the change, so they are no reason to reload.
+    func saveSharingChangeWhileSerialized() async {
+        await store.saveHouseholdIndex(householdIndex)
+        _ = await store.claimUnloadedCloudChanges(active: activeHouseholdId, mirrors: householdIndex.taskMirrors)
+    }
+
     private func loadSerializedWorkspace(appliesPendingProfileRemovals: Bool = true) async {
         defer { notificationManager?.reconcileTaskReminders() }
         #if DEBUG
@@ -814,7 +849,7 @@ final class DataStore {
     /// Recheck the destination and sharing warning the user saw after any
     /// queued household transitions, then publish before releasing the workspace.
     func importData(_ backup: TaskStore.AppBackup, into destination: Household) async throws {
-        try await householdWorkspaceStore.withSerializedAccess {
+        try await withCurrentWorkspace {
             guard let current = householdIndex.activeHousehold,
                   current.id == destination.id, current.name == destination.name,
                   current.isCloudBacked == destination.isCloudBacked else {
@@ -974,7 +1009,8 @@ final class DataStore {
     }
 
     func resetAll() async throws {
-        try await householdWorkspaceStore.withSerializedAccess {
+        // A home added on another device needs its share removed too.
+        try await withCurrentWorkspace {
             try await resetAllWhileSerialized()
         }
     }

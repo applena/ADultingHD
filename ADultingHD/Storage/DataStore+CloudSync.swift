@@ -154,10 +154,11 @@ extension DataStore {
                 logger.warning("☁️ Kept the unshared household's zone: \(error.localizedDescription, privacy: .private)")
                 return
             }
+            await loadCloudChangesWhileSerialized()
             guard let position = householdIndex.households.firstIndex(where: { $0.id == target.id }) else { return }
             editHouseholdIndex { $0.households[position].shareRecordName = nil }
             cloudSyncProblems[target.id] = nil
-            await store.saveHouseholdIndex(householdIndex)
+            await saveSharingChangeWhileSerialized()
         }
     }
 
@@ -280,19 +281,21 @@ extension DataStore {
         }
 
         try await ckSync.removeHouseholdCloudData(for: target)
+        await loadCloudChangesWhileSerialized()
         var isolated = target
         isolated.zoneName = ZoneName.uniqueHousehold(for: target.id)
         if let index = householdIndex.households.firstIndex(where: { $0.id == target.id }) {
-            editHouseholdIndex { $0.households[index] = isolated }
+            editHouseholdIndex { $0.households[index].zoneName = isolated.zoneName }
             await store.saveHouseholdIndex(householdIndex)
         }
         return isolated
     }
 
     private func recordShareWhileSerialized(_ share: CKShare, for householdID: UUID) async {
+        await loadCloudChangesWhileSerialized()
         guard let index = householdIndex.households.firstIndex(where: { $0.id == householdID }) else { return }
         editHouseholdIndex { $0.households[index].shareRecordName = share.recordID.recordName }
-        await store.saveHouseholdIndex(householdIndex)
+        await saveSharingChangeWhileSerialized()
     }
 
     /// Pull latest from CloudKit and merge, preferring higher XP / more recent completions.
@@ -386,6 +389,13 @@ extension DataStore {
         for target: Household,
         enqueuesCloudPush: Bool = true
     ) async -> Bool {
+        // The zone took a while to fetch. Without this, the save below could
+        // replace the index or personal records another device just wrote.
+        var target = target
+        if await loadCloudChangesWhileSerialized() {
+            guard activeHousehold.id == target.id, activeHousehold.isCloudBacked else { return false }
+            target = activeHousehold
+        }
         // Snapshot before merge for change detection
         let activityBefore = activitySnapshot
 
@@ -549,7 +559,7 @@ extension DataStore {
 
     func prepareHouseholdShare() async throws -> PreparedHouseholdShare {
         let expectedHouseholdID = activeHouseholdId
-        return try await householdWorkspaceStore.withSerializedAccess {
+        return try await withCurrentWorkspace {
             guard activeHouseholdId == expectedHouseholdID else {
                 throw CloudKitSyncError.shareCreationFailed(detail: "active household changed; try again")
             }
@@ -576,7 +586,12 @@ extension DataStore {
         await recordShareWhileSerialized(share, for: target.id)
         defaults.set(true, forKey: PrefKey.householdSharingEnabled)
         await ckSync.setupSubscriptions(for: target)
-        let sharedTarget = householdIndex.households.first(where: { $0.id == target.id }) ?? target
+        // Recording the share may have loaded another device's changes. The
+        // upload sends the open home's chores, so it must still be this one.
+        guard activeHouseholdId == target.id else {
+            throw CloudKitSyncError.shareCreationFailed(detail: "active household changed; try again")
+        }
+        let sharedTarget = activeHousehold
         try await uploadInitialShareSnapshotWhileSerialized(for: sharedTarget)
         return PreparedHouseholdShare(
             share: share,

@@ -55,6 +55,9 @@ actor TaskStore {
     private let usesSystemICloud: Bool
     private let cloudProbe: CloudPathProbe?
     private var unreadableFiles: Set<URL> = []
+    /// Each file's modification date when this device last read or wrote it.
+    /// A different date in iCloud means another device has written since.
+    private var knownDates: [URL: Date] = [:]
 
     /// Unit tests, including DataStore's internal TaskStore, must never reach
     /// application Documents or iCloud. Explicit roots also make recovery tests
@@ -147,9 +150,13 @@ actor TaskStore {
     ) -> (value: Value, data: Data, recovered: Bool, url: URL)? {
         let candidates = ([local] + (cloud.map { [$0] } ?? []))
             .filter { fileManager.fileExists(atPath: $0.path) }
-            .sorted { modificationDate(of: $0) > modificationDate(of: $1) }
+            .map { (url: $0, date: modificationDate(of: $0)) }
+            .sorted { $0.date > $1.date }
+        // Dated before the reads, so a copy arriving during one still counts
+        // as new. The copies passed over count as read too.
+        for candidate in candidates { knownDates[candidate.url] = candidate.date }
         var recovered = false
-        for url in candidates {
+        for (url, _) in candidates {
             do {
                 let data = try Data(contentsOf: url)
                 let value = try decoder.decode(type, from: data)
@@ -166,7 +173,10 @@ actor TaskStore {
     }
 
     private func modificationDate(of url: URL) -> Date {
-        (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        // A URL caches what it read, which a write since has made stale.
+        var url = url
+        url.removeAllCachedResourceValues()
+        return (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
     }
 
     private enum StorageError: LocalizedError {
@@ -192,9 +202,7 @@ actor TaskStore {
     /// iCloud upload.
     @discardableResult
     private func writeLocal(_ data: Data, to url: URL) throws -> Bool {
-        if !unreadableFiles.contains(url),
-           (try? fileManager.attributesOfItem(atPath: url.path)[.size] as? Int) == data.count,
-           (try? Data(contentsOf: url)) == data { return false }
+        if !unreadableFiles.contains(url), holds(data, at: url) { return false }
         try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if unreadableFiles.contains(url), fileManager.fileExists(atPath: url.path) {
             let recoveryURL = url.appendingPathExtension("recovery-\(UUID().uuidString)")
@@ -202,7 +210,17 @@ actor TaskStore {
             unreadableFiles.remove(url)
         }
         try data.write(to: url, options: .atomic)
-        guard try Data(contentsOf: url) == data else { throw StorageError.verificationFailed }
+        guard holds(data, at: url) else { throw StorageError.verificationFailed }
+        return true
+    }
+
+    /// Whether `url` holds exactly `data`, which then counts as known. Dated
+    /// before the read, like a load.
+    private func holds(_ data: Data, at url: URL) -> Bool {
+        let date = modificationDate(of: url)
+        guard (try? fileManager.attributesOfItem(atPath: url.path)[.size] as? Int) == data.count,
+              (try? Data(contentsOf: url)) == data else { return false }
+        knownDates[url] = date
         return true
     }
 
@@ -246,6 +264,69 @@ actor TaskStore {
     @discardableResult
     private func dualWrite(_ data: Data, local: URL, filename: String) -> Bool {
         dualWriteAt(data, local: local, cloud: isAwaitingCloudReconciliation ? nil : cloudURL(for: filename))
+    }
+
+    // MARK: - Changes from another device
+
+    /// The iCloud files a workspace load reads, whether or not they exist:
+    /// the shared ones, every household's history, and the active
+    /// household's tasks and supplies. Empty while iCloud is stalled.
+    private func workspaceCloudFiles(active: UUID, mirrors: [UUID: TaskMirror]) -> [URL] {
+        let activeMirror = mirrors[active] ?? .all
+        return Self.globalFilenames.compactMap { cloudURL(for: $0) }
+            + mirrors.compactMap { id, mirror in
+                scopedCloud(Self.cloudFilename(Self.completionsFilename, mirror: mirror), householdId: id)
+            }
+            + ["tasks.json", "task_planning.json", Self.supplyStockFilename].compactMap {
+                scopedCloud(Self.cloudFilename($0, mirror: activeMirror), householdId: active)
+            }
+    }
+
+    /// Whether the caller must reload before changing the workspace, because
+    /// iCloud holds a copy this device has neither read nor written. Each
+    /// copy is claimed once: one the reload skips or can't decode doesn't ask
+    /// for another reload on every later change.
+    ///
+    /// Compares dates for any difference, not for newer ones: the other
+    /// device's clock may be behind. A missing file is no change.
+    func claimUnloadedCloudChanges(active: UUID, mirrors: [UUID: TaskMirror]) -> Bool {
+        let files = workspaceCloudFiles(active: active, mirrors: mirrors)
+        let changed = files.compactMap { url -> (url: URL, date: Date)? in
+            guard fileManager.fileExists(atPath: url.path) else { return nil }
+            let date = modificationDate(of: url)
+            return date == knownDates[url] ? nil : (url, date)
+        }
+        guard !changed.isEmpty else { return false }
+        // A reload takes every file again, so one loaded before that can't be
+        // read now would come back stale or empty. Keep what is in memory,
+        // ask again at the next change, and let a save that replaces an
+        // unread copy keep it as a recovery file.
+        let changedFiles = Set(changed.map(\.url))
+        let lost = files.filter { knownDates[$0] != nil && !canReload($0, changed: changedFiles.contains($0)) }
+        guard lost.isEmpty else {
+            unreadableFiles.formUnion(changedFiles)
+            return false
+        }
+        for (url, date) in changed { knownDates[url] = date }
+        return true
+    }
+
+    /// Whether a reload could read `url`. A placeholder's download is only
+    /// requested; an evicted file that kept its name downloads when read.
+    private func canReload(_ url: URL, changed: Bool) -> Bool {
+        guard fileManager.fileExists(atPath: url.path) else {
+            return !isUndownloaded(url.lastPathComponent, in: url.deletingLastPathComponent())
+        }
+        guard changed || !Self.isDownloaded(url) else { return true }
+        let date = modificationDate(of: url)
+        guard let data = try? Data(contentsOf: url) else {
+            unreadableFiles.insert(url)
+            return false
+        }
+        if (try? JSONSerialization.jsonObject(with: data)) != nil { return true }
+        // Damaged, and it may stay so: hold back this reload only.
+        knownDates[url] = date
+        return false
     }
 
     // MARK: - Fresh-install bootstrap reconciliation
@@ -1100,6 +1181,10 @@ actor TaskStore {
     }
 
     func exportBackup(householdId: UUID, mirrors: [UUID: TaskMirror]) -> Data? {
+        // Nothing read here reaches the open workspace, so it still has to
+        // load any newer iCloud copy.
+        let known = knownDates
+        defer { knownDates = known }
         let mirror = mirrors[householdId] ?? .all
         let exportedTasks = loadTasks(for: householdId, mirror: mirror)
         let sharedSupplies = DataStore.sharedSupplyNames(in: exportedTasks)
@@ -1183,6 +1268,7 @@ actor TaskStore {
         let localCleared = removeAllItems(in: documentsURL)
         let cloudCleared = iCloudURL.map { removeAllItems(in: $0) } ?? (configuredICloudURL == nil)
         unreadableFiles.removeAll()
+        knownDates = [:]
         writtenCompletions = [:]
         lastSavedActiveHouseholdId = nil
         reconciliationMarkerExists = false
