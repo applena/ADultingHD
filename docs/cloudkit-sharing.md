@@ -173,6 +173,15 @@ resets the household's `CloudSyncState` and zone cache, and only then
 clears `shareRecordName`. Local data stays. If CloudKit can't be read or the
 deletion fails, the name stays so a later invite sheet, deletion or reset can
 clean up.
+
+CloudKit then no longer carries the home's shared records, so before the index
+is saved, `saveSharingChangeWhileSerialized` writes its full tasks, history and
+supply levels to iCloud Documents (`TaskStore.saveFullCopy`). They replace full
+files left from before the home was shared, downloaded or not. **Keep a private
+copy** does the same, for the open home or another one. A device that never
+received the home's shared chores, or can't read its copy of them, writes no
+full files, so it can't replace another device's list with a partial one.
+
 Preparing an invite for a household with no `shareRecordName` likewise deletes
 a leftover zone that nobody is in before creating the share, so records
 deleted while unshared are never uploaded to a new invitee.

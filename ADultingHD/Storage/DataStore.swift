@@ -431,9 +431,21 @@ final class DataStore {
     /// Saves the index after a home starts or stops being shared. Its records
     /// then belong in different iCloud files (`TaskMirror`). Any already
     /// there predate the change, so they are no reason to reload.
+    ///
+    /// Once sharing ends, iCloud must hold everything CloudKit carried. That
+    /// is saved before the index, so no other device sees the home as
+    /// unshared while its files are missing or old.
     func saveSharingChangeWhileSerialized(of householdID: UUID) async {
+        let mirror = householdIndex.taskMirror(for: householdID)
+        if mirror == .all {
+            await store.saveFullCopy(
+                of: householdID,
+                open: householdID == activeHouseholdId ? (tasks, supplyStock) : nil,
+                completions: completions
+            )
+        }
         await store.saveHouseholdIndex(householdIndex)
-        await store.disregardUnreadCloudFiles(of: householdID, mirror: householdIndex.taskMirror(for: householdID))
+        await store.disregardUnreadCloudFiles(of: householdID, mirror: mirror)
     }
 
     private func loadSerializedWorkspace(appliesPendingProfileRemovals: Bool = true) async {

@@ -1054,6 +1054,35 @@ actor TaskStore {
         )
     }
 
+    /// Writes all of a household's records to iCloud once CloudKit no longer
+    /// carries its shared ones. `open` is what the app has in memory for the
+    /// open household; any other one is read from its files. Replaces the
+    /// full copies left from before it was shared, read or not: they are older.
+    ///
+    /// Writes nothing if this device never had the shared records or can't
+    /// read them, so a partial list can't replace another device's full one.
+    func saveFullCopy(
+        of householdId: UUID,
+        open: (tasks: [HouseholdTask], supplyStock: [String: SupplyStock])?,
+        completions: [TaskCompletion]
+    ) {
+        guard fileManager.fileExists(atPath: scopedLocal("tasks.json", householdId: householdId).path),
+              let records = open ?? backupRecords(of: householdId, mirror: .privateOnly) else {
+            logger.warning("☁️ No full copy of household \(householdId.uuidString, privacy: .public) on this device to save to iCloud")
+            return
+        }
+        do {
+            try writeTaskFiles(records.tasks, for: householdId, mirror: .all, replacing: true)
+            try writeSupplyStock(records.supplyStock, for: householdId, mirror: .all, sharedSupplies: [], replacing: true)
+            let file = householdFile(Self.completionsFilename, householdId: householdId, mirror: .all)
+            let write = try completionsWrite(completions.filter { $0.householdId == householdId }, to: file, mirror: .all)
+            try writeFiles([write], mirror: .all, replacing: true) { false }
+            writtenCompletions[householdId] = WrittenCompletions(data: write.local, mirror: .all)
+        } catch {
+            logger.error("Could not save all of household \(householdId.uuidString, privacy: .public) to iCloud: \(error.localizedDescription)")
+        }
+    }
+
     static func restoringPlanningMetadata(
         _ tasks: [HouseholdTask],
         sourceFields: [StoredTaskPlanningFields],
@@ -1181,9 +1210,14 @@ actor TaskStore {
     private static let completionsFilename = "completions.json"
     private static func uniqueIDs<Value: Identifiable>(_ values: [Value]) -> Bool { Set(values.map(\.id)).count == values.count }
 
-    /// Bytes last written per household history file, so an unchanged
-    /// household costs no disk read on save.
-    private var writtenCompletions: [UUID: Data] = [:]
+    /// Bytes last written per household history file, and the iCloud copy they
+    /// went with, so an unchanged household costs no disk read on save.
+    private var writtenCompletions: [UUID: WrittenCompletions] = [:]
+
+    private struct WrittenCompletions: Equatable {
+        let data: Data
+        let mirror: TaskMirror
+    }
 
     /// The ids in the global history as last loaded, which may be an old copy.
     /// Anything else a deferred household holds was added here.
@@ -1278,10 +1312,11 @@ actor TaskStore {
             let file = householdFile(Self.completionsFilename, householdId: householdId, mirror: mirror)
             do {
                 let data = try compactEncoder.encode(own)
+                let written = WrittenCompletions(data: data, mirror: mirror)
                 // A restore must verify even a cached file and explicitly
                 // replace history that exists only in iCloud with an empty list.
                 if !restoring {
-                    guard writtenCompletions[householdId] != data else { continue }
+                    guard writtenCompletions[householdId] != written else { continue }
                     if own.isEmpty, !fileManager.fileExists(atPath: file.local.path) { continue }
                 }
                 let cloud = mirror == .all ? data : try compactEncoder.encode(own.filter(mirror.carries))
@@ -1289,7 +1324,7 @@ actor TaskStore {
                     samePrivateRecords(own.filter(mirror.carries),
                                        asIn: loadValid([TaskCompletion].self, local: file.local, cloud: nil)?.value.filter(mirror.carries))
                 }
-                writtenCompletions[householdId] = data
+                writtenCompletions[householdId] = written
             } catch {
                 logger.error("Could not save completions for household \(householdId.uuidString, privacy: .public): \(error.localizedDescription)")
                 failed.insert(householdId)
