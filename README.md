@@ -100,7 +100,8 @@ merging a PR cancels its CI; pushes that only touch Markdown, `docs/`,
 `main` push is serialized with any other deployment and uploaded to both the
 iOS and macOS TestFlight trains; the two platforms' Apple processing waits run
 concurrently. A superseded push is skipped so an older queued workflow cannot
-deploy after newer code, and an in-flight deploy is never cancelled.
+deploy after newer code, unless only those ignored paths changed since, in which
+case the current head deploys. An in-flight deploy is never cancelled.
 
 GitHub sometimes assigns no runner to a job and cancels it in the queue.
 [`rerun-unacquired.yml`](.github/workflows/rerun-unacquired.yml) retries such a

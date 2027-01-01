@@ -4,6 +4,8 @@ on:
   pull_request:
     # closed: a merged or closed PR's run supersedes and cancels its CI below.
     types: [opened, synchronize, reopened, closed]
+    # Keep this list in step with the push list below and with the pathspecs in
+    # "Require the current branch commit".
     paths-ignore:
       - "**/*.md"
       - "docs/**"
@@ -11,6 +13,9 @@ on:
       - ".claude/**"
   push:
     branches: [main]
+    # Keep this list in step with the pathspecs in "Require the current branch
+    # commit": a push that touches only these paths starts no run, so the
+    # TestFlight job must deploy the head itself in that case.
     paths-ignore:
       - "**/*.md"
       - "docs/**"
@@ -44,9 +49,9 @@ jobs:
     name: Unit tests (ios)
     timeout-minutes: 45
     # A newer push to the same PR or to main supersedes this run. The deploy
-    # job skips superseded main commits anyway, so finishing their tests only
-    # holds xcode-27 runners that other PRs are queued for. The newest main
-    # commit is still always tested before it deploys.
+    # job skips main commits that newer code supersedes anyway, so finishing
+    # their tests only holds xcode-27 runners that other PRs are queued for.
+    # The newest main commit is still always tested before it deploys.
     concurrency:
       group: ci-${{ github.workflow }}-${{ github.ref }}-ios
       cancel-in-progress: true
@@ -190,14 +195,36 @@ jobs:
           set -euo pipefail
           git fetch --quiet origin "$BRANCH"
           remote_sha=$(git rev-parse "origin/$BRANCH")
+          deploy_sha=$EVENT_SHA
 
           if [ "$EVENT_SHA" != "$remote_sha" ]; then
-            echo "Skipping superseded commit $EVENT_SHA; current $BRANCH is $remote_sha."
-            echo "deploy=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            # Compare trees, not history: after a force push EVENT_SHA may not
+            # be an ancestor of the head, and only the tree is what gets built.
+            # Keep these pathspecs in step with paths-ignore in the push trigger:
+            # a push that touches only those paths starts no run of its own.
+            # --no-renames makes a source file renamed into docs show as deleted.
+            status=0
+            git diff --quiet --no-renames "$EVENT_SHA" "$remote_sha" -- . \
+              ':(exclude)*.md' ':(exclude)docs' ':(exclude)LICENSE' ':(exclude).claude' \
+              || status=$?
+            case $status in
+              0)
+                echo "Only ignored paths changed since $EVENT_SHA, which has no run of its own; deploying current $BRANCH $remote_sha."
+                deploy_sha=$remote_sha
+                ;;
+              1)
+                echo "Skipping superseded commit $EVENT_SHA; current $BRANCH is $remote_sha."
+                echo "deploy=false" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              *)
+                echo "::error::git diff $EVENT_SHA $remote_sha failed with status $status"
+                exit "$status"
+                ;;
+            esac
           fi
 
-          git checkout -B "$BRANCH" "$EVENT_SHA"
+          git checkout -B "$BRANCH" "$deploy_sha"
           echo "deploy=true" >> "$GITHUB_OUTPUT"
 
       - name: Setup Xcode

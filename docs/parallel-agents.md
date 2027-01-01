@@ -76,8 +76,9 @@ The `xcode-27` runner pool is the bottleneck: jobs often wait 15 to 30
 minutes for a runner. The workflows spend as little of it as they can:
 
 - A newer push to a PR **or to `main`** cancels the older run's tests. The
-  deploy job skips superseded `main` commits anyway, so merging several PRs in
-  a row tests and deploys only the newest `main`.
+  deploy job skips `main` commits that newer code supersedes, so merging several
+  PRs in a row tests and deploys only the newest `main`. A docs-only commit
+  that follows a code commit deploys the current head, since it starts no run.
 - Merging or closing a PR cancels its queued and running CI: the close event
   starts a run that supersedes it and needs no runner itself. `main`'s own run
   tests the merge.
