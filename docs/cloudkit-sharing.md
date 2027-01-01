@@ -433,10 +433,14 @@ copy joins the two (`UnreadCloudMerge`), writes both and ends the hold:
   relaunch without the file it can't tell, and keeps it.
 - **The profile** from iCloud replaces one made up on a new device, which is kept
   as `profile.json.bootstrap-<id>`. XP earned on the stand-in isn't added; its
-  chores and completions become the user's. If both sides changed the same
+  chores and completions become the user's. A real profile replaced on another
+  device is kept the same way, but its chores and completions stay its own. If both sides changed the same
   user's profile, the one with more XP wins.
 - **A damaged copy** is kept as `.recovery-<id>` and this device's copy is used.
-- **Shared homes** hold and join only their `private_*.json` records.
+- **Shared homes** hold and join only their `private_*.json` records, with one
+  exception: until `private_supply_stock.json` exists, supply levels join with
+  the older `supply_stock.json`. The result goes to the private file, which
+  gets personal supplies only.
 
 Until the user's own profile arrives, the stand-in isn't added to existing homes
 or sent to CloudKit, and joining a home waits. A home whose files are still

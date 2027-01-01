@@ -374,6 +374,10 @@ actor TaskStore {
         /// Stands for a hold whose file can't be read now: it stays.
         var isUnreadable = false
 
+        /// This device had no copy of its own before the hold, so for the
+        /// profile it is holding a stand-in rather than the user's.
+        var hadNoCopy: Bool { base == nil && !replaces && !isUnreadable }
+
         enum CodingKeys: CodingKey { case base, baseWasSynced, localBefore, replaces }
     }
 
@@ -461,7 +465,7 @@ actor TaskStore {
     private func loadHeld<Value>(
         _ files: [SyncedFile], sources: [SyncedFile]? = nil, read: (_ urls: [URL]) -> Value?,
         join: (_ hold: Hold, _ mine: Value?, _ cloud: Value) -> Value,
-        willSave: (_ joined: Value, _ mine: Value?) throws -> Void = { _, _ in },
+        willSave: (_ hold: Hold, _ joined: Value, _ mine: Value?) throws -> Void = { _, _, _ in },
         writes: (Value) throws -> [FileWrite]
     ) -> Value?? {
         guard let lead = files.first, var hold = hold(on: lead.path) else { return nil }
@@ -497,7 +501,7 @@ actor TaskStore {
                 // must stay comparable with the hold's base.
                 let writes = try writes(joined)
                 for write in writes { try writeCloud(write.cloud, to: write.file) }
-                try willSave(joined, mine)
+                try willSave(hold, joined, mine)
                 for write in writes { try writeLocal(write.local, to: write.file.local) }
             }
             unreadPaths.subtract(sources.map(\.path))
@@ -742,11 +746,14 @@ actor TaskStore {
     /// A remote index wins over an unmirrored bootstrap regardless of file
     /// dates. The bootstrap's shared files are kept as recovery copies so the
     /// remote profile and completions load instead. Its profile stays in use,
-    /// held, until the user's own can be read. If that can't be recorded, the
-    /// bootstrap stays unreconciled and the next load tries again.
-    private func adoptRemoteIndexOverBootstrap() {
+    /// held, until the user's own can be read.
+    ///
+    /// False when that couldn't all be recorded: the bootstrap then stays in
+    /// use, unreconciled, and the next load tries again. The index moves last,
+    /// so a failure never leaves the bootstrap without one.
+    private func adoptRemoteIndexOverBootstrap() -> Bool {
         do {
-            for name in Self.globalFilenames {
+            for name in [Self.profileFilename, Self.completionsFilename, Self.indexFilename] {
                 let file = globalFile(name)
                 guard fileManager.fileExists(atPath: file.local.path), let root = iCloudURL else { continue }
                 let remote = cloudEntry(name, in: root)
@@ -759,10 +766,11 @@ actor TaskStore {
             }
         } catch {
             logger.error("Could not set the first-launch files aside: \(error.localizedDescription)")
-            return
+            return false
         }
         clearReconciliationMarker()
         logger.info("☁️ Adopted the synced household index over a fresh-install bootstrap")
+        return true
     }
 
     private func setAside(_ local: URL) throws {
@@ -1079,9 +1087,11 @@ actor TaskStore {
             join: { hold, mine, cloud in
                 mine.map { UnreadCloudMerge.profile(base: base(UserProfile.self, of: hold), mine: $0, cloud: cloud) } ?? cloud
             },
-            willSave: { profile, mine in
+            willSave: { hold, profile, mine in
                 guard let mine, mine.id != profile.id else { return }
-                try recordReplacedProfile(mine.id, by: profile.id)
+                // A real profile replaced elsewhere (a restored backup) keeps
+                // its own chores and history.
+                if hold.hadNoCopy { try recordReplacedProfile(mine.id, by: profile.id) }
                 try setAside(file.local)
             },
             writes: { [fullWrite(try encoder.encode($0), to: file)] }
@@ -1463,13 +1473,13 @@ actor TaskStore {
                 && Set(index.households.map(\.id)).count == index.households.count
                 && index.households.allSatisfy { Set($0.members.map(\.id)).count == $0.members.count }
         }
-        if isAwaitingCloudReconciliation,
-           let cloud = cloudURL(for: Self.indexFilename),
-           let remote = loadValid(HouseholdIndex.self, local: cloud, cloud: nil, validate: validate) {
-            adoptRemoteIndexOverBootstrap()
-            return remote.value
-        }
         let file = globalFile(Self.indexFilename)
+        if isAwaitingCloudReconciliation,
+           let cloud = file.cloud,
+           let remote = loadValid(HouseholdIndex.self, local: cloud, cloud: nil, validate: validate) {
+            if adoptRemoteIndexOverBootstrap() { return remote.value }
+            return read(HouseholdIndex.self, at: file.local, validate: validate)?.value ?? remote.value
+        }
         // While the bootstrap waits, its own rules keep it off iCloud.
         let held = isAwaitingCloudReconciliation ? nil : loadHeld(
             [file],
@@ -1706,7 +1716,8 @@ actor TaskStore {
             exportedProfileIDs = nil
         }
         let profileFile = globalFile(Self.profileFilename)
-        let standIn = isHeld(profileFile.path) ? read(UserProfile.self, at: profileFile.local)?.value.id : nil
+        let standIn = hold(on: profileFile.path)?.hadNoCopy == true
+            ? read(UserProfile.self, at: profileFile.local)?.value.id : nil
         let profile = loadProfile()
         if let standIn, standIn != profile.id {
             exportedProfileIDs = (loadDeviceState().replacedProfileIDs ?? [:]).merging([standIn: profile.id]) { $1 }

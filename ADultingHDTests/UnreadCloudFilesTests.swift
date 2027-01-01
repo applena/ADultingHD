@@ -450,9 +450,12 @@ final class UnreadCloudFilesTests: XCTestCase {
         _ = await store.loadTasks(for: fixture.home, mirror: .all)
         await store.saveTasks([chore("Sweep")], for: fixture.home, mirror: .all)
         try fixture.download([tasks])
+        let before = try Data(contentsOf: fixture.file(tasks))
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
         _ = await store.loadTasks(for: fixture.home, mirror: .all)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+        XCTAssertEqual(try Data(contentsOf: fixture.file(tasks)), before, "The join must fail for this test to mean anything")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.phone.appendingPathComponent(".cloud-pending/\(tasks)").path))
 
         let mac = TaskStore(directory: fixture.root.appendingPathComponent("mac"), cloudDirectory: fixture.cloud)
         let theirs = await mac.loadTasks(for: fixture.home, mirror: .all)
@@ -460,6 +463,53 @@ final class UnreadCloudFilesTests: XCTestCase {
 
         let joined = await store.loadTasks(for: fixture.home, mirror: .all)
         XCTAssertEqual(joined.map(\.name).sorted(), ["Dishes", "Sweep"])
+    }
+
+    /// A backup restored on the Mac brings another profile. The phone's was
+    /// real, so its chores and history aren't handed over.
+    func testAProfileReplacedElsewhereDoesNotTakeOverThisUsersChores() async throws {
+        let fixture = try await fixture()
+        let phone = try await launch(fixture)
+        await phone.addCustomTask(chore("Sweep"))
+        try fixture.evict(["profile.json"])
+        await phone.renameActiveProfile(to: "Alexis")
+        let restored = UserProfile(name: "Restored")
+        try FileManager.default.removeItem(at: fixture.placeholder("profile.json"))
+        try CloudMirror.encoder.encode(restored).write(to: fixture.file("profile.json"))
+
+        let exported = await phone.store.exportBackup(householdId: fixture.home, mirrors: [fixture.home: .all])
+        let backup = try XCTUnwrap(TaskStore.decodeBackup(XCTUnwrap(exported)))
+        XCTAssertEqual(backup.tasks.first { $0.name == "Sweep" }?.createdBy, fixture.player.id)
+
+        await phone.load()
+        XCTAssertEqual(phone.profile.id, restored.id)
+        XCTAssertEqual(phone.tasks.first { $0.name == "Sweep" }?.createdBy, fixture.player.id)
+        let removed = await phone.store.loadPendingRemovedProfileIDs()
+        XCTAssertFalse(removed.contains(fixture.player.id))
+        XCTAssertTrue(phone.activeHousehold.members.contains { $0.id == fixture.player.id })
+    }
+
+    /// The hold on the temporary profile can't be saved.
+    func testATemporaryHomeStaysInUseUntilTheSyncedOneCanBeAdopted() async throws {
+        let fixture = try await fixture()
+        let index = fixture.root.appendingPathComponent("index.json")
+        try FileManager.default.moveItem(at: fixture.file("households.json"), to: index)
+        let store = TaskStore(directory: fixture.phone, cloudDirectory: fixture.cloud)
+        let temporary = Household.newLocal(name: "Temporary", members: [])
+        await store.saveBootstrapHouseholdIndex(HouseholdIndex(
+            households: [temporary], activeHouseholdId: temporary.id, schemaVersion: HouseholdIndex.currentSchemaVersion
+        ))
+        await store.saveProfile(UserProfile(name: "New"))
+        let holds = fixture.phone.appendingPathComponent(".cloud-pending")
+        try Data().write(to: holds)
+        try FileManager.default.moveItem(at: index, to: fixture.file("households.json"))
+
+        let blocked = await store.loadHouseholdIndex()
+        XCTAssertEqual(blocked?.households.map(\.id), [temporary.id])
+
+        try FileManager.default.removeItem(at: holds)
+        let adopted = await store.loadHouseholdIndex()
+        XCTAssertEqual(adopted?.households.map(\.id), [fixture.home, fixture.cabin])
     }
 
     func testAnUnreadableHoldStillHolds() async throws {
