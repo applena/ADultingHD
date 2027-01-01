@@ -87,9 +87,15 @@ struct CompleteTaskSheet: View {
                     }
                 }
 
-                Section("Notes (optional)") {
+                Section {
                     TextField("How did it go?", text: $notes, axis: .vertical)
                         .lineLimit(2...4)
+                } header: {
+                    Text("Notes (optional)")
+                } footer: {
+                    if Self.notesAreVisibleToHousemates(task, in: dataStore.activeHousehold) {
+                        Text("Everyone in this household can read this.")
+                    }
                 }
             }
             .navigationTitle("Complete Task")
@@ -107,6 +113,11 @@ struct CompleteTaskSheet: View {
                 }
             }
         }
+    }
+
+    /// Notes on a shared household's chore are readable by housemates; personal chores are never shared with them.
+    static func notesAreVisibleToHousemates(_ task: HouseholdTask, in household: Household) -> Bool {
+        household.isCloudBacked && !task.isPersonal
     }
 
     private func checklistRow(_ step: ChecklistItem) -> some View {

@@ -66,12 +66,15 @@ struct ADultingHDApp: App {
                     // before the data is there.
                     await dataStore.reloads.waitUntilIdle()
                     await dataStore.load()
+                    // Household activity alerts are one-shot and are dropped
+                    // while permission is unknown, so resolve it before the
+                    // CloudKit pulls below can detect activity.
+                    await notificationManager.checkAuthorizationStatus()
                     ICloudMonitor.shared.start()
                     dataStore.startSyncObserver()
                     await processIncomingHouseholdShares()
                     await dataStore.resumeHouseholdSharing()
                     dataStore.startDayRolloverObserver()
-                    await notificationManager.checkAuthorizationStatus()
                     await storeManager.loadProducts()
                 }
                 // Upgrading unlocks what was already earned.
@@ -104,15 +107,17 @@ struct ADultingHDApp: App {
                     if newPhase == .active {
                         Task { await dataStore.refreshForCurrentDay() }
                         guard !LaunchArgument.usesFixture else { return }
-                        Task {
-                            guard dataStore.isLoaded else { return }
-                            await dataStore.resumeHouseholdSharing()
-                        }
                         // Notification permission may have been granted or
                         // revoked in system Settings while backgrounded;
                         // an actual flip re-plans reminders via the
-                        // isAuthorized didSet.
-                        Task { await notificationManager.checkAuthorizationStatus() }
+                        // isAuthorized didSet. Resolve it before the pull so
+                        // household alerts see the current permission.
+                        Task {
+                            await notificationManager.checkAuthorizationStatus()
+                            if dataStore.isLoaded {
+                                await dataStore.resumeHouseholdSharing()
+                            }
+                        }
                     }
                 }
         }

@@ -139,7 +139,7 @@ struct HouseholdScreen: View {
             }
         } footer: {
             if household.ownerIsCurrentUser {
-                Text("They'll see \(household.name) and can join it, or bring chores from a household they own.")
+                Text("Anyone you invite can join \(household.name), or bring chores from a household they own.")
             }
         }
     }

@@ -218,6 +218,32 @@ final class NotificationPlanTests: XCTestCase {
         XCTAssertNotNil(center.pending["streak_reminder"])
     }
 
+    @MainActor
+    func testHouseholdActivityNeedsKnownAuthorizationAndOptIn() throws {
+        let defaults = try freshPreferences()
+        let center = FakeCenter()
+        let manager = NotificationManager(defaults: defaults, center: center)
+        let activity = HouseholdActivity(
+            profileId: UUID(), profileName: "Alex", avatarState: AvatarState(),
+            event: .completedTask(name: "Dishes", xp: 10), timestamp: Date()
+        )
+
+        // Permission unknown at launch: the one-shot alert would be lost.
+        manager.householdActivityEnabled = true
+        manager.notifyHouseholdActivity(activity)
+        XCTAssertTrue(center.pending.isEmpty)
+
+        manager.updateAuthorizationStatus(.authorized)
+        manager.householdActivityEnabled = false
+        manager.notifyHouseholdActivity(activity)
+        XCTAssertTrue(center.pending.isEmpty)
+
+        manager.householdActivityEnabled = true
+        manager.notifyHouseholdActivity(activity)
+        let request = try XCTUnwrap(center.pending["household_\(activity.id.uuidString)"])
+        XCTAssertNil(request.trigger)
+    }
+
     // MARK: - Delivery
 
     func testForegroundNotificationsShowABannerListEntryAndSound() {
