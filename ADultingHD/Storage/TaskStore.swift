@@ -444,15 +444,19 @@ actor TaskStore {
     /// would replace the other device's private records with stale ones.
     /// The local copy then keeps its old date, so the next load still takes
     /// the newer iCloud private records.
+    ///
+    /// `forceCloudMirror` replaces the iCloud copy whatever its date: the
+    /// caller changed what belongs in it without necessarily changing the
+    /// local bytes.
     private func writeHouseholdFiles(
         _ files: [(name: String, local: Data, cloud: Data)],
-        householdId: UUID, mirror: TaskMirror, samePrivate: () -> Bool
+        householdId: UUID, mirror: TaskMirror, forceCloudMirror: Bool = false, samePrivate: () -> Bool
     ) throws {
         let urls = files.map {
             (local: scopedLocal($0.name, householdId: householdId),
              cloud: scopedCloud(Self.cloudFilename($0.name, mirror: mirror), householdId: householdId))
         }
-        let defersToCloud = mirror == .privateOnly && urls.first.map { first in
+        let defersToCloud = !forceCloudMirror && mirror == .privateOnly && urls.first.map { first in
             first.cloud.map { modificationDate(of: $0) > modificationDate(of: first.local) } ?? false
         } == true && samePrivate()
         for (file, url) in zip(files, urls) {
@@ -463,7 +467,7 @@ actor TaskStore {
                 }
             } else {
                 let changed = try writeLocal(file.local, to: url.local)
-                mirrorToCloud(file.cloud, at: url.cloud, after: url.local, changed: changed)
+                mirrorToCloud(file.cloud, at: url.cloud, after: url.local, changed: changed || forceCloudMirror)
             }
         }
     }
@@ -788,9 +792,8 @@ actor TaskStore {
         let cloudData = mirror == .all ? localData : try encoder.encode(privateStock)
         let localURL = scopedLocal(Self.supplyStockFilename, householdId: householdId)
         try writeHouseholdFiles([(Self.supplyStockFilename, localData, cloudData)],
-                                householdId: householdId, mirror: mirror) {
-            guard !forceMirrorUpdate,
-                  let previous = loadValid([String: SupplyStock].self, local: localURL, cloud: nil)?.value else {
+                                householdId: householdId, mirror: mirror, forceCloudMirror: forceMirrorUpdate) {
+            guard let previous = loadValid([String: SupplyStock].self, local: localURL, cloud: nil)?.value else {
                 return false
             }
             return previous.filter { !sharedSupplies.contains($0.key) } == privateStock
