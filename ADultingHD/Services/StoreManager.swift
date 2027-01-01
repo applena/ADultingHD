@@ -203,7 +203,7 @@ enum ProFeature: CaseIterable {
         case .achievements: "Free players can earn \(StoreManager.freeAchievementIDs.count); Pro opens the rest"
         case .heroAvatars: "\(avatarShopItems.filter { $0.tier == .hero }.count) hero characters to buy with your coins"
         case .customTasks: "Free players can add \(StoreManager.freeCustomTaskLimit) of their own tasks"
-        case .seasonal: "Seasonal chore ideas on your dashboard throughout the year"
+        case .seasonal: "Chore ideas for the current season on your dashboard. Turn on Seasonal Task Suggestions in Settings."
         case .shoppingList: "Share your supply shopping list"
         case .backup: "Back up and restore your progress"
         }

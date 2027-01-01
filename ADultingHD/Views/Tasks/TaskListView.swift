@@ -172,7 +172,7 @@ struct TaskListView: View {
                 ContentUnavailableView {
                     Label(dataStore.tasks.isEmpty ? "No Tasks Yet" : "No Matching Tasks", systemImage: "checklist")
                 } description: {
-                    Text(dataStore.tasks.isEmpty ? "Browse the catalog to add tasks to your household." : "Try another assignee, room, or search.")
+                    Text(dataStore.tasks.isEmpty ? "Create your own with the button below, or choose a ready-made one on the Add Task tab above." : "Try another assignee, room, or search.")
                 } actions: {
                     if dataStore.tasks.isEmpty {
                         Button("Add a Task") {
