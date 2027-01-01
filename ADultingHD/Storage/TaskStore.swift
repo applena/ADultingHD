@@ -1189,6 +1189,10 @@ actor TaskStore {
     /// Anything else a deferred household holds was added here.
     private var loadedGlobalCompletionIDs: Set<UUID> = []
 
+    /// `DeviceState.deferredCompletions`, held here too so that a failed write
+    /// neither loses one nor brings back one since undone.
+    private lazy var deferredCompletions = loadDeviceState().deferredCompletions ?? []
+
     private func loadHouseholdCompletions(_ householdId: UUID, mirror: TaskMirror) -> [TaskCompletion]? {
         let file = householdFile(Self.completionsFilename, householdId: householdId, mirror: mirror)
         if let held = loadHeldCompletions(file, mirror: mirror) { return held }
@@ -1248,7 +1252,7 @@ actor TaskStore {
         }
         var all = loaded + fromGlobal
         let allIDs = Set(all.map(\.id))
-        all += (loadDeviceState().deferredCompletions ?? []).filter { !allIDs.contains($0.id) }
+        all += deferredCompletions.filter { !allIDs.contains($0.id) }
         guard let adopted = adoptingReplacedProfile(all) else { return all }
         if !isExporting { saveCompletions(adopted, mirrors: mirrors) }
         return adopted
@@ -1290,27 +1294,33 @@ actor TaskStore {
             }
         }
         let deferred = Set(mirrors.keys).subtracting(writable.keys)
-        keepDeferredCompletions(completions, deferred: deferred, saved: Set(writable.keys).subtracting(failed))
+        let recorded = keepDeferredCompletions(completions, deferred: deferred, saved: Set(writable.keys).subtracting(failed))
         let global = completions.filter { $0.householdId.map { writable[$0] == nil } ?? true }
         guard let data = try? compactEncoder.encode(global) else { return false }
-        return saveGlobal(data, Self.completionsFilename, replacing: restoring) && deferred.isEmpty && failed.isEmpty
+        return saveGlobal(data, Self.completionsFilename, replacing: restoring) && recorded && deferred.isEmpty && failed.isEmpty
     }
 
     /// A deferred household's own file, once downloaded, takes precedence over
     /// the global one. So what was added while waiting is also kept in the
     /// device state, until that file has been saved with it.
-    private func keepDeferredCompletions(_ completions: [TaskCompletion], deferred: Set<UUID>, saved: Set<UUID>) {
-        var state = loadDeviceState()
-        let kept = Set((state.deferredCompletions ?? []).map(\.id))
-        let waiting = completions.filter { completion in
+    private func keepDeferredCompletions(_ completions: [TaskCompletion], deferred: Set<UUID>, saved: Set<UUID>) -> Bool {
+        let kept = Set(deferredCompletions.map(\.id))
+        return saveDeferredCompletions(completions.filter { completion in
             guard let id = completion.householdId, !saved.contains(id) else { return false }
             return kept.contains(completion.id)
                 || (deferred.contains(id) && !loadedGlobalCompletionIDs.contains(completion.id))
-        }
-        guard !waiting.isEmpty || !kept.isEmpty else { return }
-        state.deferredCompletions = waiting.isEmpty ? nil : waiting
+        })
+    }
+
+    private func saveDeferredCompletions(_ completions: [TaskCompletion]) -> Bool {
+        deferredCompletions = completions
+        var state = loadDeviceState()
+        guard !completions.isEmpty || state.deferredCompletions != nil else { return true }
+        state.deferredCompletions = completions.isEmpty ? nil : completions
         // On failure, the next save tries again.
-        if !writeDeviceState(state) { logger.error("Could not keep completions waiting for a download") }
+        if writeDeviceState(state) { return true }
+        logger.error("Could not record completions waiting for a download")
+        return false
     }
 
     // MARK: - Supply Stock (legacy flat — migration only)
@@ -1590,12 +1600,8 @@ actor TaskStore {
         for folder in folders { try? fileManager.removeItem(at: folder) }
         try? fileManager.removeItem(at: Self.householdDir(householdId, in: holdsURL))
         let foldersErased = !folders.contains { fileManager.fileExists(atPath: $0.path) }
-        var copiesErased = eraseFromKeptCompletions(householdId)
-        var state = loadDeviceState()
-        if state.deferredCompletions?.contains(where: { $0.householdId == householdId }) == true {
-            state.deferredCompletions?.removeAll { $0.householdId == householdId }
-            copiesErased = writeDeviceState(state) && copiesErased
-        }
+        let waitingErased = saveDeferredCompletions(deferredCompletions.filter { $0.householdId != householdId })
+        let copiesErased = eraseFromKeptCompletions(householdId) && waitingErased
         let erased = reachesICloud && foldersErased && copiesErased
         if erased {
             logger.info("Deleted household directory \(householdId.uuidString, privacy: .public)")
@@ -1969,6 +1975,7 @@ actor TaskStore {
         syncedData = [:]
         writtenCompletions = [:]
         loadedGlobalCompletionIDs = []
+        deferredCompletions = []
         lastSavedActiveHouseholdId = nil
         reconciliationMarkerExists = false
         let allCleared = localCleared && cloudCleared
