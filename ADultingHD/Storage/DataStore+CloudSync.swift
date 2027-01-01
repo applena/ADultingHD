@@ -347,10 +347,12 @@ extension DataStore {
             // be, then says nothing about the home that is open.
             let current = activeHousehold
             guard current.id == target.id, current.isCloudBacked, current.zoneName == target.zoneName else { return true }
-            guard cloudSync.revision(of: target.id) == revision else { return nil }
             // Only saves made under the lock queue pushes, so without one now
-            // none can land during the merge.
-            if case .success = fetched, cloudSync.hasPushInProgress(for: target.id) { return nil }
+            // none can land during the merge. A failed fetch merges nothing.
+            if case .success = fetched,
+               cloudSync.revision(of: target.id) != revision || cloudSync.hasPushInProgress(for: target.id) {
+                return nil
+            }
             return await finishPullWhileSerialized(fetched, for: current, hadBaseline: hadBaseline)
         }
     }

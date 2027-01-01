@@ -894,7 +894,7 @@ final class DataStore {
 
     private func homePlan(for backup: TaskStore.AppBackup) -> BackupHomePlan {
         BackupHomePlan(
-            backup.otherHouseholds ?? [],
+            backup.otherHouseholds ?? [], open: backup.householdId,
             listed: Set(householdIndex.households.map(\.id)),
             removed: householdIndex.removedHouseholdIDs
         )

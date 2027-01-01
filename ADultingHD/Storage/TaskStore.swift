@@ -1745,7 +1745,7 @@ actor TaskStore {
         let pending = ([householdId] + others.map(\.id)).filter {
             isAwaitingDownload($0, mirror: mirrors[$0] ?? .all, isOpen: $0 == householdId)
         }
-        guard !isAwaitingCloudReconciliation, pending.isEmpty else { return nil }
+        guard !isAwaitingCloudReconciliation, pending.isEmpty, !isHistoryIncomplete(mirrors: mirrors) else { return nil }
         // First: a stand-in replaced by the user's own profile hands over its
         // chores as they are read below.
         let profileFile = globalFile(Self.profileFilename)
@@ -1781,9 +1781,10 @@ actor TaskStore {
     private func backupRecords(
         of householdId: UUID, mirror: TaskMirror
     ) -> (tasks: [HouseholdTask], supplyStock: [String: SupplyStock])? {
-        guard !isDamaged([HouseholdTask].self, "tasks.json", householdId: householdId, mirror: mirror),
-              !isDamaged([String: SupplyStock].self, Self.supplyStockFilename, householdId: householdId, mirror: mirror)
-        else { return nil }
+        let tasksFile = householdFile("tasks.json", householdId: householdId, mirror: mirror)
+        let stockFile = householdFile(Self.supplyStockFilename, householdId: householdId, mirror: mirror)
+        guard !isDamaged([HouseholdTask].self, tasksFile, mirror: mirror, validate: Self.uniqueIDs),
+              !isDamaged([String: SupplyStock].self, stockFile, mirror: mirror) else { return nil }
         let tasks = loadTasks(for: householdId, mirror: mirror)
         let stock = loadSupplyStock(
             for: householdId, mirror: mirror, sharedSupplies: DataStore.sharedSupplyNames(in: tasks)
@@ -1791,17 +1792,26 @@ actor TaskStore {
         return (tasks, stock)
     }
 
-    /// Whether a home's file is saved but no copy of it decodes. A shared
-    /// home's chores come from the local copy alone, so only that one counts.
+    /// Whether `file` is saved but no copy of it can be used. A shared home's
+    /// records come from the local copy alone, so only that one counts.
     private func isDamaged<Value: Decodable>(
-        _ type: Value.Type, _ name: String, householdId: UUID, mirror: TaskMirror
+        _ type: Value.Type, _ file: SyncedFile, mirror: TaskMirror, validate: (Value) -> Bool = { _ in true }
     ) -> Bool {
-        let cloud = mirror == .all ? scopedCloud(name, householdId: householdId) : nil
-        let copies = [scopedLocal(name, householdId: householdId), cloud].compactMap { $0 }
-            .filter { fileManager.fileExists(atPath: $0.path) }
-        return !copies.isEmpty && copies.allSatisfy { url in
-            (try? Data(contentsOf: url)).flatMap { try? decoder.decode(type, from: $0) } == nil
-        }
+        let cloud = mirror == .all ? file.cloud : nil
+        return [file.local, cloud].contains { $0.map { fileManager.fileExists(atPath: $0.path) } ?? false }
+            && loadValid(type, local: file.local, cloud: cloud, validate: validate) == nil
+    }
+
+    /// Whether `loadCompletions` would leave out history that is still
+    /// downloading or damaged. A restore replaces every home's.
+    private func isHistoryIncomplete(mirrors: [UUID: TaskMirror]) -> Bool {
+        isDamaged([TaskCompletion].self, globalFile(Self.completionsFilename), mirror: .all, validate: Self.uniqueIDs)
+            || mirrors.contains { id, mirror in
+                isDownloadingCompletions(id, mirror: mirror) || isDamaged(
+                    [TaskCompletion].self, householdFile(Self.completionsFilename, householdId: id, mirror: mirror),
+                    mirror: mirror, validate: Self.uniqueIDs
+                )
+            }
     }
 
     /// Whether some of a home's records haven't reached this device. A home

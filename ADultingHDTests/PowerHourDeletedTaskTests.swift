@@ -11,14 +11,9 @@ final class PowerHourDeletedTaskTests: XCTestCase {
         return (PowerHourSession(taskIDs: ids, startedAt: start), ids)
     }
 
-    /// Mirrors the view: the session's current task is checked against the live set.
-    private func skipDeleted(_ s: inout PowerHourSession, live: Set<UUID>) {
-        s.skipDeletedRun(isLive: { live.contains($0) }, at: start)
-    }
-
     func testDeletingTheChoreOnScreenMovesToTheNext() {
         var (s, ids) = session(3)
-        skipDeleted(&s, live: [ids[1], ids[2]])
+        s.skipDeletedRun(isLive: [ids[1], ids[2]].contains, at: start)
         XCTAssertEqual(s.currentID, ids[1])
         XCTAssertEqual(s.skippedIDs, [ids[0]])
     }
@@ -26,19 +21,10 @@ final class PowerHourDeletedTaskTests: XCTestCase {
     func testDeletingTheLastChoreReachesTheSummary() {
         var (s, ids) = session(2)
         s.complete(ids[0], at: start)
-        skipDeleted(&s, live: [ids[0]])
+        s.skipDeletedRun(isLive: [ids[0]].contains, at: start)
         XCTAssertTrue(s.isFinished)
         XCTAssertEqual(s.completedIDs, [ids[0]])
         XCTAssertEqual(s.skippedIDs, [ids[1]])
-    }
-
-    func testTwoDeletedChoresInARowAreBothSkipped() {
-        var (s, ids) = session(3)
-        let live: Set<UUID> = [ids[2]]
-        skipDeleted(&s, live: live)
-        skipDeleted(&s, live: live)
-        XCTAssertEqual(s.currentID, ids[2])
-        XCTAssertEqual(s.skippedIDs, [ids[0], ids[1]])
     }
 
     func testLongRunOfDeletedChoresIsSkippedInOneCall() {
@@ -50,18 +36,18 @@ final class PowerHourDeletedTaskTests: XCTestCase {
 
     func testLaterDeletedChoreIsSkippedWhenItsTurnComes() {
         var (s, ids) = session(3)
-        let live: Set<UUID> = [ids[0], ids[2]]
-        skipDeleted(&s, live: live)
+        let live = Set([ids[0], ids[2]])
+        s.skipDeletedRun(isLive: live.contains, at: start)
         XCTAssertEqual(s.currentID, ids[0], "a live chore is not skipped")
         s.complete(ids[0], at: start)
-        skipDeleted(&s, live: live)
+        s.skipDeletedRun(isLive: live.contains, at: start)
         XCTAssertEqual(s.currentID, ids[2])
         XCTAssertEqual(s.skippedIDs, [ids[1]])
     }
 
     func testLiveChoreIsNeverSkipped() {
         var (s, ids) = session(2)
-        skipDeleted(&s, live: Set(ids))
+        s.skipDeletedRun(isLive: Set(ids).contains, at: start)
         XCTAssertEqual(s.currentID, ids[0])
         XCTAssertTrue(s.skippedIDs.isEmpty)
     }
@@ -69,7 +55,7 @@ final class PowerHourDeletedTaskTests: XCTestCase {
     func testFinishedSessionIgnoresDeletion() {
         var (s, _) = session(1)
         s.end(at: start)
-        skipDeleted(&s, live: [])
+        s.skipDeletedRun(isLive: [].contains, at: start)
         XCTAssertTrue(s.skippedIDs.isEmpty)
         XCTAssertTrue(s.isFinished)
     }

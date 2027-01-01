@@ -221,7 +221,7 @@ final class BackupHomesTests: XCTestCase {
             do {
                 try await store.importBackup(
                     backup, householdId: UUID(), mirrors: [:],
-                    homes: BackupHomePlan(others, listed: [], removed: [])
+                    homes: BackupHomePlan(others, open: nil, listed: [], removed: [])
                 )
                 XCTFail("Duplicate ids must be rejected")
             } catch BackupImportError.invalidFile {}
@@ -235,10 +235,10 @@ final class BackupHomesTests: XCTestCase {
         let first = BackupHomePlan.restoredID(for: source)
         let second = BackupHomePlan.restoredID(for: first)
 
-        XCTAssertTrue(BackupHomePlan([home], listed: [source], removed: []).added.isEmpty)
-        XCTAssertEqual(BackupHomePlan([home], listed: [], removed: []).added.map(\.id), [first])
-        XCTAssertEqual(BackupHomePlan([home], listed: [], removed: [source, first]).added.map(\.id), [second])
-        let again = BackupHomePlan([home], listed: [second], removed: [source, first])
+        XCTAssertTrue(BackupHomePlan([home], open: nil, listed: [source], removed: []).added.isEmpty)
+        XCTAssertEqual(BackupHomePlan([home], open: nil, listed: [], removed: []).added.map(\.id), [first])
+        XCTAssertEqual(BackupHomePlan([home], open: nil, listed: [], removed: [source, first]).added.map(\.id), [second])
+        let again = BackupHomePlan([home], open: nil, listed: [second], removed: [source, first])
         XCTAssertTrue(again.added.isEmpty)
         XCTAssertEqual(again.completionHomeIDs, [source: second])
     }
@@ -252,12 +252,54 @@ final class BackupHomesTests: XCTestCase {
             TaskStore.HouseholdBackup(id: $0, name: "Cabin", tasks: [], supplyStock: [:])
         }
 
-        let plan = BackupHomePlan(homes, listed: [], removed: [first])
+        let plan = BackupHomePlan(homes, open: nil, listed: [], removed: [first])
 
         XCTAssertEqual(Set(plan.added.map(\.id)).count, 2)
-        let again = BackupHomePlan(homes, listed: Set(plan.added.map(\.id)), removed: [first])
+        let again = BackupHomePlan(homes, open: nil, listed: Set(plan.added.map(\.id)), removed: [first])
         XCTAssertTrue(again.added.isEmpty)
         XCTAssertEqual(again.completionHomeIDs, plan.completionHomeIDs)
+    }
+
+    /// The home open at export may be an earlier restore of another home in
+    /// the file, whose id that one would otherwise take.
+    func testPlanKeepsAHomeApartFromItsOpenRestore() {
+        let source = UUID()
+        let open = BackupHomePlan.restoredID(for: source)
+        let home = TaskStore.HouseholdBackup(id: source, name: "Cabin", tasks: [], supplyStock: [:])
+
+        let plan = BackupHomePlan([home], open: open, listed: [open], removed: [])
+
+        let id = BackupHomePlan.restoredID(for: open)
+        XCTAssertEqual(plan.added.map(\.id), [id])
+        XCTAssertEqual(plan.completionHomeIDs, [source: id])
+    }
+
+    func testDamagedHistoryStopsTheExport() async throws {
+        let local = try temporaryDirectory()
+        let cloud = try temporaryDirectory()
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        let home = Household.newLocal(name: "Flat", members: [])
+        await store.saveTasks([task("Dishes")], for: home.id, mirror: .all)
+        await store.saveCompletions(
+            [TestFixtures.completion(householdId: home.id), TestFixtures.completion()], mirrors: [home.id: .all]
+        )
+        func export() async -> Data? {
+            await store.exportBackup(householdId: home.id, mirrors: [home.id: .all], households: [home])
+        }
+
+        for file in ["households/\(home.id)/completions.json", "completions.json"] {
+            let copies = [local, cloud].map { $0.appendingPathComponent(file) }
+            let saved = try Data(contentsOf: copies[0])
+            try Data("not json".utf8).write(to: copies[0])
+            let readable = await export()
+            XCTAssertNotNil(readable, "\(file) is still readable in iCloud")
+            try Data("not json".utf8).write(to: copies[1])
+            let damaged = await export()
+            XCTAssertNil(damaged, "\(file) has no readable copy")
+            for copy in copies { try saved.write(to: copy) }
+        }
+        let restored = await export()
+        XCTAssertNotNil(restored)
     }
 
     // MARK: - Helpers

@@ -15,6 +15,14 @@ final class PowerHourViewTests: XCTestCase {
     }
 
     func testDeletingTheChoreOnScreenShowsTheNextOneThenTheSummary() async throws {
+        let control = HostWindow(Text("Sweep porch").font(.title.bold()))
+        defer { control.close() }
+        do {
+            try await control.waitForText("Sweep porch", timeout: 5)
+        } catch is TextNotFound {
+            throw XCTSkip("This machine can't read text off a hosted view")
+        }
+
         let store = DataStore.isolated(store: TaskStore(directory: try temporaryDirectory()))
         let first = chore("Sweep porch")
         let second = chore("Wipe counters")
@@ -22,11 +30,7 @@ final class PowerHourViewTests: XCTestCase {
         let window = HostWindow(PowerHourView(tasks: [first, second]).environment(store))
         defer { window.close() }
 
-        do {
-            try await window.waitForText("Sweep porch")
-        } catch is TextNotFound {
-            throw XCTSkip("This machine can't read text off a hosted view")
-        }
+        try await window.waitForText("Sweep porch")
 
         store.tasks = [second]
         try await window.waitForText("Wipe counters")
@@ -95,8 +99,8 @@ private final class HostWindow {
         return Set((request.results ?? []).compactMap { $0.topCandidates(1).first?.string })
     }
 
-    func waitForText(_ text: String) async throws {
-        let deadline = Date().addingTimeInterval(15)
+    func waitForText(_ text: String, timeout: TimeInterval = 15) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
         repeat {
             if try texts().contains(text) { return }
             try await Task.sleep(for: .milliseconds(100))

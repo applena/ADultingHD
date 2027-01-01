@@ -28,9 +28,10 @@ struct BackupHomePlan {
     /// new id derived from the old one, so importing the same file again finds
     /// that home instead of adding a second. A new id the user has since
     /// removed is passed over for the next one, because every device erases a
-    /// removed home. So is one that belongs to another home in the file.
-    init(_ homes: [TaskStore.HouseholdBackup], listed: Set<UUID>, removed: Set<UUID>) {
-        var claimed = Set(homes.map(\.id))
+    /// removed home. So is one that belongs to another home in the file,
+    /// including `open`, the home open at export.
+    init(_ homes: [TaskStore.HouseholdBackup], open: UUID?, listed: Set<UUID>, removed: Set<UUID>) {
+        var claimed = Set(homes.map(\.id) + [open].compactMap { $0 })
         for home in homes where !listed.contains(home.id) {
             var id = Self.restoredID(for: home.id)
             while claimed.contains(id) || removed.contains(id) && !listed.contains(id) { id = Self.restoredID(for: id) }
