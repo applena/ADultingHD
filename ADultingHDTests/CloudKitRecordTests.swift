@@ -32,6 +32,15 @@ final class CloudKitRecordTests: XCTestCase {
         XCTAssertNil(SupplyStockRecord.decode(record), "An unknown level is ignored")
     }
 
+    /// Pinned from the pre-helper implementation (SHA-256 of the UTF-8 name,
+    /// `%02x` per byte). A different name would duplicate the CloudKit record.
+    func testSupplyRecordNameIsPinned() {
+        XCTAssertEqual(
+            SupplyStockRecord.recordID(for: "Paper towels", zoneID: zone.zoneID).recordName,
+            "supply-4e12fbcfae7b25a1c416bd148a4fe092c5ef1f4d164b819a60acca06c7f4e210"
+        )
+    }
+
     func testHouseholdShareDiagnosticNamesRejectedSchemaField() {
         let error = CloudKitSyncError.shareCreationFailed(
             detail: "Cannot create or modify field 'room' in production schema | recordName=private-id"
