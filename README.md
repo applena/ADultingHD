@@ -75,7 +75,8 @@ scheme for explicit UI validation. The script then seeds each platform's
 archive with a production entitlements dict (necessary because the API key is
 Upload-scope only — see [`docs/cloudkit-sharing.md`](docs/cloudkit-sharing.md)),
 exports and verifies every selected platform, then uploads via altool. Uploads
-run only from `main`; `--export-only` can validate signing from any branch.
+run only from `main`; `--export-only` can validate signing from any branch, with a clean worktree
+that is pushed and identical to its remote branch.
 `--no-bump` is still accepted and does nothing.
 
 Requires a `.env` file at the repo root with:

@@ -662,14 +662,21 @@ The block is only on the recipient's "accept" step.
 
 `ADultingHDTests/CloudKitIntegrationTests.swift` covers the owner side:
 zone setup, share creation, idempotency, and recipient-side metadata fetch.
-Enable with an env var so CI skips them:
+Enable with an env var so CI skips them. Run `xcodegen generate` first.
+To set the variable in Xcode, use Edit Scheme → Test → Arguments → Environment
+Variables. On the command line, `xcodebuild` passes a variable to the test
+process only if its name starts with `TEST_RUNNER_`, so use the prefix:
 
 ```bash
-CLOUDKIT_INTEGRATION_TESTS=1 xcodebuild test \
+xcodegen generate
+TEST_RUNNER_CLOUDKIT_INTEGRATION_TESTS=1 xcodebuild test \
     -scheme ADultingHD_iOS \
-    -destination 'platform=iOS Simulator,name=iPhone 15 Pro' \
+    -destination 'platform=iOS Simulator,name=<installed simulator signed in to iCloud>' \
     -only-testing ADultingHDTests_iOS/CloudKitIntegrationTests
 ```
+
+All four tests must report Passed. If they report Skipped with "CloudKit
+integration tests disabled", the variable did not reach the test process.
 
 `testShareURL_metadataFetchable` is the key regression test — it calls
 `CKFetchShareMetadataOperation` with the live share URL, which is exactly
@@ -722,8 +729,9 @@ the signed two-account acceptance pass above.
 
 ## Completion privacy and test isolation
 
-Completion history is kept globally for personal progress, but each completion
-now carries local `householdId` provenance. New completions use the current
+Completion history is split per household (see the storage section above). The
+global `completions.json` keeps only history that belongs to no listed
+household. Each completion now carries local `householdId` provenance. New completions use the current
 household; records fetched from CloudKit use the receiving zone's local home.
 Legacy history is attributed only when its task belongs to exactly one known
 home. Ambiguous history stays local. Both normal uploads and initial invitation
@@ -740,7 +748,9 @@ Unsigned tests never initialize CKContainer. `project.yml` generates
 phase in `deploy.sh` explicitly overrides it because that archive is signed
 later. The export gate verifies the final flag and actual CloudKit container
 entitlements. macOS additionally checks runtime entitlements with SecTask.
-Signed simulator integration tests still require `CLOUDKIT_INTEGRATION_TESTS=1`.
+Signed simulator integration tests still require `CLOUDKIT_INTEGRATION_TESTS=1`
+in the Xcode scheme, or `TEST_RUNNER_CLOUDKIT_INTEGRATION_TESTS=1` on the
+`xcodebuild` command line.
 
 TaskStore defaults to an isolated temporary directory with no system iCloud
 when XCTest is loaded. Storage recovery and invitation transaction tests also

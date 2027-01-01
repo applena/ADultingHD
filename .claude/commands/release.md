@@ -27,7 +27,7 @@ Only needed when CI cannot deploy. Run from a clean `main` that matches
 - `./deploy.sh --skip-tests` — skip test run
 - `./deploy.sh --macos` — build macOS only
 - `./deploy.sh --all` — build both iOS and macOS
-- `./deploy.sh --all --export-only` — archive, sign, and verify without uploading (any branch)
+- `./deploy.sh --all --export-only` — archive, sign, and verify without uploading (any branch, with a clean worktree that is pushed and identical to its remote)
 - `--no-bump` — accepted as a no-op
 
 ## Prerequisites

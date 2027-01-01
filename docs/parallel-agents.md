@@ -67,7 +67,8 @@ scripts/xc.sh clean    # deletes this checkout's simulator and DerivedData
 Merging to `main` is the release; CI uploads to TestFlight. Agents don't run
 `./deploy.sh` to upload: a local upload races CI for the next build number
 (App Store Connect's highest plus one). `./deploy.sh --export-only` to check
-signing is fine; it keeps its output in `build/deploy`.
+signing is fine; it works in `build/deploy`. The script deletes that folder on
+success and leaves it in place after a failure.
 
 ## In GitHub Actions
 

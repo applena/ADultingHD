@@ -68,11 +68,16 @@ The Development CloudKit schema is missing the `cloudkit.share` system type, or
 the Production schema hasn't been deployed. Run the integration tests:
 
 ```bash
-CLOUDKIT_INTEGRATION_TESTS=1 xcodebuild test \
+xcodegen generate
+TEST_RUNNER_CLOUDKIT_INTEGRATION_TESTS=1 xcodebuild test \
     -scheme ADultingHD_iOS \
-    -destination 'platform=iOS Simulator,name=iPhone 15 Pro' \
+    -destination 'platform=iOS Simulator,name=<installed simulator signed in to iCloud>' \
     -only-testing ADultingHDTests_iOS/CloudKitIntegrationTests
 ```
+
+All four tests must report Passed, not Skipped. The `TEST_RUNNER_` prefix is
+required on the command line; without it the tests skip and the run still
+passes.
 
 The `testShareURL_metadataFetchable` test is the one that would fail here.
 
