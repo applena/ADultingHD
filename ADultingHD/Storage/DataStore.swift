@@ -270,13 +270,27 @@ final class DataStore {
     /// completions without a household count when their task is here).
     var activeHouseholdCompletions: [TaskCompletion] {
         let taskIDs = Set(tasks.map(\.id))
+        return completions.filter { isInActiveHousehold($0, taskIDs: taskIDs) }
+    }
+
+    /// Same set as `activeHouseholdCompletions`, limited to today. The day
+    /// range is checked first because it is the cheapest test.
+    var todayCompletions: [TaskCompletion] {
+        completions(onDayOf: Date())
+    }
+
+    func completions(onDayOf day: Date, calendar: Calendar = .current) -> [TaskCompletion] {
+        guard let interval = calendar.dateInterval(of: .day, for: day) else { return [] }
+        let taskIDs = Set(tasks.map(\.id))
         return completions.filter {
-            $0.householdId == activeHouseholdId || ($0.householdId == nil && taskIDs.contains($0.taskId))
+            $0.completedAt >= interval.start && $0.completedAt < interval.end
+                && isInActiveHousehold($0, taskIDs: taskIDs)
         }
     }
 
-    var todayCompletions: [TaskCompletion] {
-        activeHouseholdCompletions.filter { Calendar.current.isDateInToday($0.completedAt) }
+    private func isInActiveHousehold(_ completion: TaskCompletion, taskIDs: Set<UUID>) -> Bool {
+        completion.householdId == activeHouseholdId
+            || (completion.householdId == nil && taskIDs.contains(completion.taskId))
     }
 
     /// This user's own completions; achievements and their progress bars

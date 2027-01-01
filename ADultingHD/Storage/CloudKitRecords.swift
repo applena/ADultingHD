@@ -8,6 +8,21 @@ import CloudKit
 private let sharedJSONEncoder = JSONEncoder()
 private let sharedJSONDecoder = JSONDecoder()
 
+/// Lowercase hex of a digest. Fingerprints and record names are stored or
+/// compared as strings, so this output must never change.
+enum LowercaseHex {
+    private static let digits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    static func string<Bytes: Sequence>(_ bytes: Bytes) -> String where Bytes.Element == UInt8 {
+        var out: [UInt8] = []
+        for byte in bytes {
+            out.append(digits[Int(byte >> 4)])
+            out.append(digits[Int(byte & 0x0F)])
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+}
+
 // MARK: - CKRecord conversions
 
 /// One supply's stock level in a shared household. The record name is a hash
@@ -15,7 +30,7 @@ private let sharedJSONDecoder = JSONDecoder()
 /// any name (spaces, emoji, any length) makes a valid record name.
 enum SupplyStockRecord {
     static func recordID(for supply: String, zoneID: CKRecordZone.ID) -> CKRecord.ID {
-        let digest = SHA256.hash(data: Data(supply.utf8)).map { String(format: "%02x", $0) }.joined()
+        let digest = LowercaseHex.string(SHA256.hash(data: Data(supply.utf8)))
         return CKRecord.ID(recordName: "supply-" + digest, zoneID: zoneID)
     }
 
