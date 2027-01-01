@@ -14,14 +14,14 @@ final class CompletionFilesTests: XCTestCase {
         return (root.appendingPathComponent("local"), root.appendingPathComponent("cloud"))
     }
 
-    private func decoded(_ url: URL) throws -> [TaskCompletion] {
+    private func decoded<Value: Decodable>(_ url: URL, as type: Value.Type = [TaskCompletion].self) throws -> Value {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode([TaskCompletion].self, from: Data(contentsOf: url))
+        return try decoder.decode(type, from: Data(contentsOf: url))
     }
 
-    private func householdFile(_ name: String, in root: URL) -> URL {
-        root.appendingPathComponent("households/\(home.uuidString)/\(name)")
+    private func householdFile(_ name: String, in root: URL, of household: UUID? = nil) -> URL {
+        root.appendingPathComponent("households/\((household ?? home).uuidString)/\(name)")
     }
 
     func testTheFirstSaveMovesAHouseholdsHistoryOutOfTheGlobalFile() async throws {
@@ -131,6 +131,279 @@ final class CompletionFilesTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: householdFile("completions.json", in: local).path),
                        "An empty file must not replace history that hasn't downloaded")
         XCTAssertEqual(try decoded(local.appendingPathComponent("completions.json")).map(\.id), [dishes.id])
+    }
+
+    // MARK: - Completed while history was downloading (#275)
+
+    private func encoded(_ completions: [TaskCompletion], to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try encoder.encode(completions).write(to: url)
+    }
+
+    /// Leaves only a placeholder for a home's iCloud history. The returned
+    /// closure downloads it, holding `history`.
+    private func pendingDownload(
+        of history: [TaskCompletion], in cloud: URL, named name: String = "completions.json", for household: UUID? = nil
+    ) throws -> () throws -> Void {
+        let placeholder = householdFile(".\(name).icloud", in: cloud, of: household)
+        try FileManager.default.createDirectory(at: placeholder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: placeholder)
+        return {
+            try FileManager.default.removeItem(at: placeholder)
+            try self.encoded(history, to: self.householdFile(name, in: cloud, of: household))
+        }
+    }
+
+    /// Loads, applies `change` and saves, as the app does for a tap.
+    private func edit(
+        _ store: TaskStore, mirrors: [UUID: TaskMirror], _ change: (inout [TaskCompletion]) -> Void
+    ) async {
+        var completions = await store.loadCompletions(mirrors: mirrors)
+        change(&completions)
+        await store.saveCompletions(completions, mirrors: mirrors)
+    }
+
+    private func names(_ store: TaskStore, mirrors: [UUID: TaskMirror]) async -> [String] {
+        await store.loadCompletions(mirrors: mirrors).map(\.taskName).sorted()
+    }
+
+    private func assertDeferredCompletionSurvives(relaunching: Bool, line: UInt = #line) async throws {
+        let (local, cloud) = try roots()
+        let mirrors: [UUID: TaskMirror] = [home: .all]
+        let download = try pendingDownload(of: [completion("Older", household: home)], in: cloud)
+        var store = TaskStore(directory: local, cloudDirectory: cloud)
+        await edit(store, mirrors: mirrors) { $0.append(completion("Dishes", household: home)) }
+
+        if relaunching { store = TaskStore(directory: local, cloudDirectory: cloud) }
+        try download()
+
+        var loaded = await names(store, mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Dishes", "Older"], line: line)
+        await edit(store, mirrors: mirrors) { _ in }
+        loaded = await names(TaskStore(directory: local, cloudDirectory: cloud), mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Dishes", "Older"], line: line)
+        XCTAssertEqual(try decoded(householdFile("completions.json", in: cloud)).count, 2, line: line)
+    }
+
+    func testACompletionMadeWhileHistoryDownloadsSurvivesTheDownload() async throws {
+        try await assertDeferredCompletionSurvives(relaunching: false)
+    }
+
+    func testADeferredCompletionSurvivesARelaunchBeforeTheDownload() async throws {
+        try await assertDeferredCompletionSurvives(relaunching: true)
+    }
+
+    /// The save is based on a load that didn't have the history yet.
+    func testADownloadBetweenALoadAndASaveLosesNothing() async throws {
+        let (local, cloud) = try roots()
+        let mirrors: [UUID: TaskMirror] = [home: .all]
+        let download = try pendingDownload(of: [completion("Older", household: home)], in: cloud)
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        var completions = await store.loadCompletions(mirrors: mirrors)
+        try download()
+
+        completions.append(completion("Dishes", household: home))
+        await store.saveCompletions(completions, mirrors: mirrors)
+
+        XCTAssertEqual(try decoded(householdFile("completions.json", in: cloud)).map(\.taskName), ["Older"])
+        let loaded = await names(TaskStore(directory: local, cloudDirectory: cloud), mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Dishes", "Older"])
+    }
+
+    /// Another device that has the history rewrites the global file without
+    /// this one's deferred completions.
+    func testADeferredCompletionSurvivesAnotherDeviceRewritingTheGlobalFile() async throws {
+        let (local, cloud) = try roots()
+        let mirrors: [UUID: TaskMirror] = [home: .all]
+        let download = try pendingDownload(of: [completion("Older", household: home)], in: cloud)
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        await edit(store, mirrors: mirrors) { $0.append(completion("Dishes", household: home)) }
+
+        try encoded([], to: cloud.appendingPathComponent("completions.json"))
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)],
+                                              ofItemAtPath: cloud.appendingPathComponent("completions.json").path)
+        try download()
+
+        let loaded = await names(store, mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Dishes", "Older"])
+    }
+
+    func testACompletionUndoneWhileHistoryDownloadsStaysUndone() async throws {
+        let (local, cloud) = try roots()
+        let mirrors: [UUID: TaskMirror] = [home: .all]
+        let download = try pendingDownload(of: [completion("Older", household: home)], in: cloud)
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        await edit(store, mirrors: mirrors) {
+            $0 += [completion("Dishes", household: home), completion("Laundry", household: home)]
+        }
+        await edit(store, mirrors: mirrors) { $0.removeAll { $0.taskName == "Laundry" } }
+
+        let relaunched = TaskStore(directory: local, cloudDirectory: cloud)
+        try download()
+        await edit(relaunched, mirrors: mirrors) { _ in }
+
+        let loaded = await names(relaunched, mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Dishes", "Older"])
+    }
+
+    /// Only what was added while waiting is kept: an old global copy may
+    /// hold completions the downloading history has since undone.
+    func testADownloadDoesNotBringBackAnOldGlobalCopysCompletions() async throws {
+        let (local, cloud) = try roots()
+        let mirrors: [UUID: TaskMirror] = [home: .all]
+        try encoded([completion("Undone", household: home)], to: cloud.appendingPathComponent("completions.json"))
+        let download = try pendingDownload(of: [completion("Older", household: home)], in: cloud)
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        await edit(store, mirrors: mirrors) { $0.append(completion("Dishes", household: home)) }
+
+        try download()
+
+        let loaded = await names(store, mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Dishes", "Older"])
+    }
+
+    func testAFailedSaveKeepsADeferredCompletion() async throws {
+        let (local, cloud) = try roots()
+        let mirrors: [UUID: TaskMirror] = [home: .all]
+        let download = try pendingDownload(of: [completion("Older", household: home)], in: cloud)
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        await edit(store, mirrors: mirrors) { $0.append(completion("Dishes", household: home)) }
+        try download()
+
+        let folder = householdFile("", in: local)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func setPermissions(_ mode: Int) throws {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: folder.path)
+        }
+        try setPermissions(0o500)
+        defer { try? setPermissions(0o700) }
+        var completions = await store.loadCompletions(mirrors: mirrors)
+        let saved = await store.saveCompletions(completions, mirrors: mirrors)
+        XCTAssertFalse(saved)
+        completions = await TaskStore(directory: local, cloudDirectory: cloud).loadCompletions(mirrors: mirrors)
+        XCTAssertEqual(completions.map(\.taskName).sorted(), ["Dishes", "Older"])
+
+        try setPermissions(0o700)
+        await edit(store, mirrors: mirrors) { _ in }
+        let loaded = await names(TaskStore(directory: local, cloudDirectory: cloud), mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Dishes", "Older"])
+    }
+
+    func testOnlyTheDownloadingHouseholdsCompletionsAreDeferred() async throws {
+        let (local, cloud) = try roots()
+        let cabin = UUID()
+        let mirrors: [UUID: TaskMirror] = [home: .privateOnly, cabin: .all]
+        var older = completion("Older", household: home)
+        older.isPersonal = true
+        let download = try pendingDownload(of: [older], in: cloud, named: "private_completions.json")
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        var journal = completion("Journal", household: home)
+        journal.isPersonal = true
+        await edit(store, mirrors: mirrors) {
+            $0 += [journal, completion("Dishes", household: home), completion("Firewood", household: cabin)]
+        }
+        await edit(store, mirrors: mirrors) { $0.removeAll { $0.taskName == "Firewood" } }
+
+        try download()
+        await edit(store, mirrors: mirrors) { _ in }
+
+        let loaded = await names(TaskStore(directory: local, cloudDirectory: cloud), mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Dishes", "Journal", "Older"])
+    }
+
+    /// An evicted iCloud copy of history this device already has.
+    func testEditsWhileAnEvictedHistoryDownloadsAreKept() async throws {
+        let (local, cloud) = try roots()
+        let mirrors: [UUID: TaskMirror] = [home: .all]
+        let older = completion("Older", household: home)
+        let undone = completion("Laundry", household: home)
+        var store = TaskStore(directory: local, cloudDirectory: cloud)
+        await store.saveCompletions([older, undone], mirrors: mirrors)
+        try FileManager.default.removeItem(at: householdFile("completions.json", in: cloud))
+        let download = try pendingDownload(of: [older, undone], in: cloud)
+        store = TaskStore(directory: local, cloudDirectory: cloud)
+        await edit(store, mirrors: mirrors) {
+            $0.removeAll { $0.id == undone.id }
+            $0.append(completion("Dishes", household: home))
+        }
+
+        var loaded = await names(store, mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Dishes", "Older"])
+        try download()
+        loaded = await names(store, mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Dishes", "Older"])
+    }
+
+    func testRemovingAHouseholdErasesOnlyItsDeferredCompletions() async throws {
+        struct DeviceState: Decodable { let deferredCompletions: [TaskCompletion]? }
+        let (local, cloud) = try roots()
+        let cabin = UUID()
+        let mirrors: [UUID: TaskMirror] = [home: .all, cabin: .all]
+        _ = try pendingDownload(of: [], in: cloud)
+        _ = try pendingDownload(of: [], in: cloud, for: cabin)
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        await edit(store, mirrors: mirrors) {
+            $0 += [completion("Dishes", household: home), completion("Firewood", household: cabin)]
+        }
+
+        await store.deleteHouseholdDirectory(home)
+
+        let state = try decoded(local.appendingPathComponent("device_state.json"), as: DeviceState.self)
+        XCTAssertEqual(state.deferredCompletions?.map(\.taskName), ["Firewood"])
+    }
+
+    /// Makes `device_state.json` refuse writes while it stays readable.
+    private func setDeviceStateLocked(_ locked: Bool, in local: URL) throws {
+        let url = local.appendingPathComponent("device_state.json")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: url)
+        }
+        try FileManager.default.setAttributes([.immutable: locked], ofItemAtPath: url.path)
+    }
+
+    func testAFailedDeviceStateWriteIsRetried() async throws {
+        let (local, cloud) = try roots()
+        let mirrors: [UUID: TaskMirror] = [home: .all]
+        let download = try pendingDownload(of: [completion("Older", household: home)], in: cloud)
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        try setDeviceStateLocked(true, in: local)
+        defer { try? setDeviceStateLocked(false, in: local) }
+        await edit(store, mirrors: mirrors) { $0.append(completion("Dishes", household: home)) }
+        // A reload reads it back from the global file.
+        await edit(store, mirrors: mirrors) { _ in }
+
+        try setDeviceStateLocked(false, in: local)
+        await edit(store, mirrors: mirrors) { _ in }
+        try download()
+
+        let loaded = await names(TaskStore(directory: local, cloudDirectory: cloud), mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Dishes", "Older"])
+    }
+
+    func testAnUndoSurvivesAFailedDeviceStateWrite() async throws {
+        let (local, cloud) = try roots()
+        let mirrors: [UUID: TaskMirror] = [home: .all]
+        let download = try pendingDownload(of: [completion("Older", household: home)], in: cloud)
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        await edit(store, mirrors: mirrors) { $0.append(completion("Dishes", household: home)) }
+        try download()
+        try setDeviceStateLocked(true, in: local)
+        defer { try? setDeviceStateLocked(false, in: local) }
+
+        var completions = await store.loadCompletions(mirrors: mirrors)
+        completions.removeAll { $0.taskName == "Dishes" }
+        let saved = await store.saveCompletions(completions, mirrors: mirrors)
+        XCTAssertFalse(saved, "The stale entry is still on disk")
+        var loaded = await names(store, mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Older"])
+
+        try setDeviceStateLocked(false, in: local)
+        await edit(store, mirrors: mirrors) { _ in }
+        loaded = await names(TaskStore(directory: local, cloudDirectory: cloud), mirrors: mirrors)
+        XCTAssertEqual(loaded, ["Older"])
     }
 
     // MARK: - Removing a household (#205)

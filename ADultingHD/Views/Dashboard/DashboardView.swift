@@ -231,6 +231,9 @@ struct DashboardView: View {
                     }
                     .pickerStyle(.segmented)
                     .fixedSize()
+                    // Home is always navy, so keep the system segmented control
+                    // in its dark look even when the device is in light mode.
+                    .environment(\.colorScheme, .dark)
                 }
             }
             ScrollView(.horizontal, showsIndicators: false) {
