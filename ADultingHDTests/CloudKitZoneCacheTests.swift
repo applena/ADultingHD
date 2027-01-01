@@ -8,17 +8,14 @@ import XCTest
 private final class DiskGate: Sendable {
     private let armed = OSAllocatedUnfairLock(initialState: false)
     private let threads = OSAllocatedUnfairLock(initialState: [Bool]())
-    private let arrival = AsyncStream.makeStream(of: Void.self)
+    /// Fulfilled when the held operation starts.
+    let arrived = XCTestExpectation(description: "disk work started")
     private let releasing = AsyncStream.makeStream(of: Void.self)
 
     var onMainThread: [Bool] { threads.withLock { $0 } }
 
     func hold() { armed.withLock { $0 = true } }
     func release() { releasing.continuation.yield() }
-
-    func arrived() async {
-        for await _ in arrival.stream { break }
-    }
 
     var hook: @Sendable (Bool) async -> Void {
         { [self] isMain in
@@ -28,7 +25,7 @@ private final class DiskGate: Sendable {
                 return armed
             }
             guard holds else { return }
-            arrival.continuation.yield()
+            arrived.fulfill()
             for await _ in releasing.stream { break }
         }
     }
@@ -86,8 +83,10 @@ final class CloudKitZoneCacheTests: XCTestCase {
 
             gate.hold()
             let saving = Task { [zone] in await cache.store(zone, for: key) }
-            await gate.arrived()
+            await fulfillment(of: [gate.arrived], timeout: 5)
             removal.run(cache)
+            // Nothing a relaunch would read, even before the save finishes.
+            XCTAssertEqual(try files().filter { $0.hasSuffix(".plist") }, [], removal.name)
             gate.release()
             await saving.value
 
@@ -105,7 +104,7 @@ final class CloudKitZoneCacheTests: XCTestCase {
 
             gate.hold()
             let loading = Task { await cache.zone(key) }
-            await gate.arrived()
+            await fulfillment(of: [gate.arrived], timeout: 5)
             removal.run(cache)
             gate.release()
             var loaded = await loading.value
@@ -127,7 +126,7 @@ final class CloudKitZoneCacheTests: XCTestCase {
 
         gate.hold()
         let first = Task { await cache.zone(key) }
-        await gate.arrived()
+        await fulfillment(of: [gate.arrived], timeout: 5)
         await save(token: "newer", in: cache, for: key)
         gate.release()
         let read = await first.value
@@ -145,7 +144,7 @@ final class CloudKitZoneCacheTests: XCTestCase {
 
         gate.hold()
         let older = Task { [zone] in await cache.store(zone, for: key) }
-        await gate.arrived()
+        await fulfillment(of: [gate.arrived], timeout: 5)
         let newer = Task { await save(token: "newer", in: cache, for: key) }
         // Another zone's whole save fits in meanwhile.
         await save(token: "other", in: cache, for: "owner|zone-b")
@@ -155,6 +154,7 @@ final class CloudKitZoneCacheTests: XCTestCase {
 
         let token = await savedToken()
         XCTAssertEqual(token, "newer")
+        XCTAssertEqual(try files().count, 2, "The older save's staged file is discarded")
     }
 
     func testARemovedZonesSaveDoesNotTakeTheNextOnesFileWithIt() async throws {
@@ -165,7 +165,7 @@ final class CloudKitZoneCacheTests: XCTestCase {
 
         gate.hold()
         let stale = Task { [zone] in await cache.store(zone, for: key) }
-        await gate.arrived()
+        await fulfillment(of: [gate.arrived], timeout: 5)
         cache.remove(key)
         let recreated = Task { await save(token: "recreated", in: cache, for: key) }
         await save(token: "other", in: cache, for: "owner|zone-b")
