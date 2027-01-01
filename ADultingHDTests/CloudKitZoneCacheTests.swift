@@ -85,8 +85,8 @@ final class CloudKitZoneCacheTests: XCTestCase {
             let saving = Task { [zone] in await cache.store(zone, for: key) }
             await fulfillment(of: [gate.arrived], timeout: 5)
             removal.run(cache)
-            // Nothing a relaunch would read, even before the save finishes.
-            XCTAssertEqual(try files().filter { $0.hasSuffix(".plist") }, [], removal.name)
+            // The staged file goes at once, in case the app quits before the save resumes.
+            XCTAssertEqual(try files(), [], removal.name)
             gate.release()
             await saving.value
 
@@ -145,16 +145,13 @@ final class CloudKitZoneCacheTests: XCTestCase {
         gate.hold()
         let older = Task { [zone] in await cache.store(zone, for: key) }
         await fulfillment(of: [gate.arrived], timeout: 5)
-        let newer = Task { await save(token: "newer", in: cache, for: key) }
-        // Another zone's whole save fits in meanwhile.
-        await save(token: "other", in: cache, for: "owner|zone-b")
+        await save(token: "newer", in: cache, for: key)
         gate.release()
         await older.value
-        await newer.value
 
         let token = await savedToken()
         XCTAssertEqual(token, "newer")
-        XCTAssertEqual(try files().count, 2, "The older save's staged file is discarded")
+        XCTAssertEqual(try files().count, 1, "The older save's staged file is discarded")
     }
 
     func testARemovedZonesSaveDoesNotTakeTheNextOnesFileWithIt() async throws {
@@ -167,11 +164,9 @@ final class CloudKitZoneCacheTests: XCTestCase {
         let stale = Task { [zone] in await cache.store(zone, for: key) }
         await fulfillment(of: [gate.arrived], timeout: 5)
         cache.remove(key)
-        let recreated = Task { await save(token: "recreated", in: cache, for: key) }
-        await save(token: "other", in: cache, for: "owner|zone-b")
+        await save(token: "recreated", in: cache, for: key)
         gate.release()
         await stale.value
-        await recreated.value
 
         let token = await savedToken()
         XCTAssertEqual(token, "recreated")

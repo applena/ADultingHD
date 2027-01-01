@@ -109,7 +109,7 @@ final class CloudKitZoneCache {
     ///
     /// The file is staged beside its destination off the main actor, then
     /// renamed into place on it, where no removal can come between the check
-    /// and the rename. A removed zone is never on disk, even briefly.
+    /// and the rename. A removed zone never reaches the path a load reads.
     func store(_ zone: Zone, for key: String) async {
         guard isCurrent(zone, for: key) else { return }
         zones[key] = zone
@@ -137,8 +137,14 @@ final class CloudKitZoneCache {
     func remove(_ key: String) {
         zones.removeValue(forKey: key)
         removals[key, default: 0] += 1
-        guard let directory else { return }
-        try? FileManager.default.removeItem(at: fileURL(key, in: directory))
+        guard let directory,
+              let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        else { return }
+        // The zone's file, and any save of it still staged beside it.
+        let name = fileURL(key, in: directory).lastPathComponent
+        for file in files where file.lastPathComponent.hasPrefix(name) {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     /// Drops every cached zone not in `keys`.
