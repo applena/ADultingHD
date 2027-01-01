@@ -4,13 +4,14 @@ import os
 private let logger = Logger(subsystem: "net.shadowpuppet.ADultingHD", category: "TaskStore")
 
 enum BackupImportError: LocalizedError {
-    case invalidFile, staleHousehold, downloadingHistory, saveFailed
+    case invalidFile, staleHousehold, downloadingHistory, awaitingHouseholdIndex, saveFailed
 
     var errorDescription: String? {
         switch self {
         case .invalidFile: "That backup is invalid or unsupported. Nothing was changed."
         case .staleHousehold: "The household changed. Nothing was imported. Select the intended household and try again."
         case .downloadingHistory: "iCloud is downloading completion history. Nothing was imported. Try again when it finishes."
+        case .awaitingHouseholdIndex: "iCloud is still checking for your households. Nothing was imported. Try again when they finish loading."
         case .saveFailed: "Couldn’t save the entire backup on this device. Some data may have changed. Check available storage and try again."
         }
     }
@@ -1105,6 +1106,9 @@ actor TaskStore {
         let completions: [TaskCompletion]
         let householdId: UUID?
         let supplyStock: [String: SupplyStock]?
+        /// The open home's name; nil for a joined home, which isn't restored.
+        let householdName: String?
+        let otherHouseholds: [HouseholdBackup]?
 
         init(
             version: Int,
@@ -1113,7 +1117,9 @@ actor TaskStore {
             profile: UserProfile,
             completions: [TaskCompletion],
             householdId: UUID? = nil,
-            supplyStock: [String: SupplyStock]? = nil
+            supplyStock: [String: SupplyStock]? = nil,
+            householdName: String? = nil,
+            otherHouseholds: [HouseholdBackup]? = nil
         ) {
             self.version = version
             self.exported = exported
@@ -1122,12 +1128,19 @@ actor TaskStore {
             self.completions = completions
             self.householdId = householdId
             self.supplyStock = supplyStock
+            self.householdName = householdName
+            self.otherHouseholds = otherHouseholds
         }
 
         var exportedAt: Date? { ISO8601DateFormatter().date(from: exported) }
 
+        /// Task ids are unique within a home only: importing one home's
+        /// backup into another leaves both with the same ids.
         var isValid: Bool {
-            version == Self.currentVersion && Set(tasks.map(\.id)).count == tasks.count
+            let others = otherHouseholds ?? []
+            let homeIDs = others.map(\.id) + (householdId.map { [$0] } ?? [])
+            return version == Self.currentVersion && Set(homeIDs).count == homeIDs.count
+                && ([tasks] + others.map(\.tasks)).allSatisfy { Set($0.map(\.id)).count == $0.count }
                 && TaskStore.uniqueIDs(completions)
         }
 
@@ -1139,7 +1152,9 @@ actor TaskStore {
                 profile: profile.sanitized(),
                 completions: completions.map { $0.sanitized() },
                 householdId: householdId,
-                supplyStock: supplyStock
+                supplyStock: supplyStock,
+                householdName: householdName,
+                otherHouseholds: otherHouseholds?.map { $0.sanitized() }
             )
         }
     }
@@ -1198,24 +1213,86 @@ actor TaskStore {
         }
     }
 
-    func exportBackup(householdId: UUID, mirrors: [UUID: TaskMirror]) -> Data? {
+    /// The open home plus every other home of `households` this user owns.
+    /// Nil if one of them can't be read in full on this device, rather than a
+    /// backup that silently leaves its chores out.
+    func exportBackup(householdId: UUID, mirrors: [UUID: TaskMirror], households: [Household] = []) -> Data? {
         // Nothing read here reaches the open workspace, so it still has to
         // load any newer iCloud copy.
         let known = knownDates
         defer { knownDates = known }
-        let mirror = mirrors[householdId] ?? .all
-        let exportedTasks = loadTasks(for: householdId, mirror: mirror)
-        let sharedSupplies = DataStore.sharedSupplyNames(in: exportedTasks)
+        let owned = households.filter(\.ownerIsCurrentUser)
+        let others = owned.filter { $0.id != householdId }
+        // Checks every home, so that each pending download gets started.
+        let pending = ([householdId] + others.map(\.id)).filter {
+            isAwaitingDownload($0, mirror: mirrors[$0] ?? .all, isOpen: $0 == householdId)
+        }
+        guard pending.isEmpty, let open = backupRecords(of: householdId, mirror: mirrors[householdId] ?? .all) else {
+            return nil
+        }
+        var otherHouseholds: [HouseholdBackup] = []
+        for home in others {
+            guard let records = backupRecords(of: home.id, mirror: mirrors[home.id] ?? .all) else { return nil }
+            otherHouseholds.append(HouseholdBackup(
+                id: home.id, name: home.name, tasks: records.tasks, supplyStock: records.supplyStock
+            ))
+        }
         let backup = AppBackup(
             version: AppBackup.currentVersion,
             exported: ISO8601DateFormatter().string(from: Date()),
-            tasks: exportedTasks,
+            tasks: open.tasks,
             profile: loadProfile(),
             completions: loadCompletions(mirrors: mirrors),
             householdId: householdId,
-            supplyStock: loadSupplyStock(for: householdId, mirror: mirror, sharedSupplies: sharedSupplies)
+            supplyStock: open.supplyStock,
+            householdName: owned.first { $0.id == householdId }?.name,
+            otherHouseholds: otherHouseholds
         )
         return try? encoder.encode(backup)
+    }
+
+    /// Nil when a saved file is damaged and nothing could stand in for it.
+    private func backupRecords(
+        of householdId: UUID, mirror: TaskMirror
+    ) -> (tasks: [HouseholdTask], supplyStock: [String: SupplyStock])? {
+        let tasks = loadTasks(for: householdId, mirror: mirror)
+        if tasks.isEmpty, hasDamagedCopy([HouseholdTask].self, "tasks.json", householdId: householdId, mirror: mirror) {
+            return nil
+        }
+        let stock = loadSupplyStock(
+            for: householdId, mirror: mirror, sharedSupplies: DataStore.sharedSupplyNames(in: tasks)
+        )
+        if stock.isEmpty, hasDamagedCopy(
+            [String: SupplyStock].self, Self.supplyStockFilename, householdId: householdId, mirror: mirror
+        ) {
+            return nil
+        }
+        return (tasks, stock)
+    }
+
+    private func hasDamagedCopy<Value: Decodable>(
+        _ type: Value.Type, _ name: String, householdId: UUID, mirror: TaskMirror
+    ) -> Bool {
+        let cloud = scopedCloud(Self.cloudFilename(name, mirror: mirror), householdId: householdId)
+        return [scopedLocal(name, householdId: householdId), cloud].compactMap { $0 }.contains { url in
+            fileManager.fileExists(atPath: url.path)
+                && (try? Data(contentsOf: url)).flatMap { try? decoder.decode(type, from: $0) } == nil
+        }
+    }
+
+    /// Whether some of a home's records haven't reached this device. A home
+    /// that isn't open may have no local copy at all, and a shared one's
+    /// chores arrive only by CloudKit once it has been opened.
+    private func isAwaitingDownload(_ householdId: UUID, mirror: TaskMirror, isOpen: Bool) -> Bool {
+        let names = [Self.completionsFilename] + Self.openHouseholdFilenames
+        let undownloaded = householdCloudFiles(names, householdId: householdId, mirror: mirror)
+            .filter { isUndownloaded($0.lastPathComponent, in: $0.deletingLastPathComponent()) }
+        guard undownloaded.isEmpty else { return true }
+        guard !fileManager.fileExists(atPath: localTaskFiles(householdId).tasks.path) else { return false }
+        if mirror == .privateOnly || isICloudStalled { return true }
+        guard !isOpen, configuredICloudURL != nil else { return false }
+        return scopedCloud("tasks.json", householdId: householdId)
+            .map { !fileManager.fileExists(atPath: $0.path) } ?? true
     }
 
     /// Decodes, validates, and sanitizes a backup without touching storage.
@@ -1242,8 +1319,14 @@ actor TaskStore {
         return (try? importBackup(backup, householdId: householdId, mirrors: mirrors)) != nil
     }
 
-    func importBackup(_ backup: AppBackup, householdId: UUID, mirrors: [UUID: TaskMirror]) throws {
+    /// `homes` are written under their new ids. The caller lists them in the
+    /// household index once this succeeds.
+    func importBackup(
+        _ backup: AppBackup, householdId: UUID, mirrors: [UUID: TaskMirror], homes: BackupHomePlan = BackupHomePlan()
+    ) throws {
         guard backup.isValid else { throw BackupImportError.invalidFile }
+        let knownHouseholdIds = Set(mirrors.keys)
+        let mirrors = mirrors.merging(homes.added.map { ($0.id, TaskMirror.all) }) { current, _ in current }
         // Ordinary saves defer pending history to the global file, but the
         // downloaded file would later take precedence over a restore.
         guard !mirrors.contains(where: { isDownloadingCompletions($0.key, mirror: $0.value) }) else {
@@ -1253,11 +1336,23 @@ actor TaskStore {
         let rescopedCompletions = Self.rescopingCompletions(
             from: sanitized,
             destinationHouseholdId: householdId,
-            knownHouseholdIds: Set(mirrors.keys)
-        )
+            knownHouseholdIds: knownHouseholdIds
+        ).map { completion in
+            guard let id = completion.householdId.flatMap({ homes.completionHomeIDs[$0] }) else { return completion }
+            var moved = completion
+            moved.householdId = id
+            return moved
+        }
         let destinationMirror = mirrors[householdId] ?? .all
         let destinationSharedSupplies = DataStore.sharedSupplyNames(in: sanitized.tasks)
         do {
+            // Unlisted homes come first: failing here replaces nothing.
+            for home in homes.added {
+                try saveWorkspaceReliably(
+                    tasks: home.tasks.map { $0.sanitized() }, supplyStock: home.supplyStock,
+                    for: home.id, mirror: .all
+                )
+            }
             try writeTaskFiles(sanitized.tasks, for: householdId, mirror: destinationMirror)
         } catch {
             logger.error("Could not restore tasks: \(error.localizedDescription)")

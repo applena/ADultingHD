@@ -512,7 +512,7 @@ struct SettingsView: View {
         Task {
             defer { isExporting = false }
             guard let data = await dataStore.exportData() else {
-                exportError = "Your backup could not be prepared. Try again."
+                exportError = "Your backup couldn’t be prepared because some of a home’s data isn’t on this device yet. Wait for iCloud to finish, or open each home once, then try again."
                 return
             }
             let timestamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
@@ -604,6 +604,10 @@ struct SettingsView: View {
             message += ", saved on \(date.formatted(date: .abbreviated, time: .shortened))"
         }
         message += ". This replaces the tasks in “\(household.name)” and your profile, XP, and completion history across all households."
+        let added = dataStore.homesAdded(by: backup)
+        if !added.isEmpty {
+            message += " It also adds \(added.map { "“\($0)”" }.formatted(.list(type: .and)))."
+        }
         if household.isCloudBacked {
             message += " Changes to shared tasks affect everyone in this household."
         }
