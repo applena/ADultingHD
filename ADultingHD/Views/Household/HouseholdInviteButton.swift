@@ -26,12 +26,15 @@ struct HouseholdInviteButton: View {
 }
 
 /// Creates a household, or offers Pro when this would be a second one.
+/// The caller owns the bindings and attaches `.createHouseholdSheets(...)`
+/// outside any `Menu`: a menu's content is torn down on tap, which takes
+/// sheets declared inside it with it.
 struct CreateHouseholdButton: View {
     @Environment(StoreManager.self) private var storeManager
     let title: String
     var systemImage = "plus"
-    @State private var showCreateSheet = false
-    @State private var showProUpgrade = false
+    @Binding var showCreateSheet: Bool
+    @Binding var showProUpgrade: Bool
 
     var body: some View {
         Button {
@@ -43,10 +46,16 @@ struct CreateHouseholdButton: View {
                 Label("\(title) (Pro)", systemImage: "crown.fill")
             }
         }
-        .sheet(isPresented: $showCreateSheet) {
-            CreateHouseholdSheet(isPresented: $showCreateSheet)
+    }
+}
+
+extension View {
+    /// The sheets `CreateHouseholdButton` opens. Attach once per caller.
+    func createHouseholdSheets(showCreateSheet: Binding<Bool>, showProUpgrade: Binding<Bool>) -> some View {
+        sheet(isPresented: showCreateSheet) {
+            CreateHouseholdSheet(isPresented: showCreateSheet)
         }
-        .sheet(isPresented: $showProUpgrade) {
+        .sheet(isPresented: showProUpgrade) {
             ProUpgradeView()
         }
     }
