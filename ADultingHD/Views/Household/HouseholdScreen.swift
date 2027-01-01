@@ -102,7 +102,7 @@ struct HouseholdScreen: View {
             if target.ownerIsCurrentUser {
                 Text("This permanently deletes the household's data and removes everyone from it. Your XP, level, and streak are unaffected.\(fresh)")
             } else {
-                Text("This removes your access to the shared household and deletes its data on this device. The owner's household is unchanged.\(fresh)")
+                Text("This removes your access to the shared household and deletes its data, including your personal chores in it, from all your devices. The owner's household is unchanged.\(fresh)")
             }
         }
         .alert(deleteFailure?.title ?? "", isPresented: Binding(isPresent: $deleteFailure)) {
