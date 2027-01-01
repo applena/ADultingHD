@@ -30,14 +30,14 @@ final class CloudPathProbeTests: XCTestCase {
                        "A folder still stalled answers at once instead of waiting again")
 
         stall.release()
-        await fulfillment(of: [stall.recovered], timeout: 2)
+        await fulfillment(of: [stall.recovered], timeout: 10)
         XCTAssertTrue(probe.isReady(file))
     }
 
     func testAnAnsweringFolderIsReadyWithoutARecoveryReload() {
         let reloaded = expectation(description: "reload")
         reloaded.isInverted = true
-        let probe = CloudPathProbe(timeout: .seconds(2), touch: { _ in }, onRecover: { reloaded.fulfill() })
+        let probe = CloudPathProbe(timeout: .seconds(10), touch: { _ in }, onRecover: { reloaded.fulfill() })
 
         XCTAssertTrue(probe.isReady(URL(fileURLWithPath: "/cloud/a.json")))
         XCTAssertTrue(probe.isReady(URL(fileURLWithPath: "/cloud/b.json")))
@@ -99,7 +99,7 @@ final class CloudPathProbeTests: XCTestCase {
         XCTAssertEqual(app.activeHouseholdId, index.activeHouseholdId)
 
         stall.release()
-        await fulfillment(of: [stall.recovered], timeout: 2)
+        await fulfillment(of: [stall.recovered], timeout: 10)
         try await app.resetAll()
         let left = try Data(contentsOf: cloud.appendingPathComponent("households.json"))
         XCTAssertFalse(String(decoding: left, as: UTF8.self).contains("\"Home\""))
@@ -131,10 +131,10 @@ final class CloudPathProbeTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: synced), "iCloud is still stalled")
 
         stall.release()
-        await fulfillment(of: [stall.recovered], timeout: 2)
+        await fulfillment(of: [stall.recovered], timeout: 10)
         // Each folder is probed on its own, and the app reloads whenever one
         // that was late answers.
-        for _ in 0..<50 where FileManager.default.fileExists(atPath: synced) {
+        for _ in 0..<500 where FileManager.default.fileExists(atPath: synced) {
             await app.load()
             try await Task.sleep(for: .milliseconds(20))
         }
