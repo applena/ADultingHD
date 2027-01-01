@@ -391,7 +391,8 @@ final class UnreadCloudFilesTests: XCTestCase {
 
         XCTAssertEqual(merged.householdIDsToErase, [home.id, cabin.id])
         XCTAssertEqual(merged.households.count, 1)
-        XCTAssertNotNil(merged.activeHousehold)
+        XCTAssertFalse(merged.householdIDsToErase.contains(merged.households[0].id))
+        XCTAssertEqual(merged.activeHouseholdId, merged.households[0].id)
     }
 
     /// Listed only after the load that looked for it, and not reloaded since.
@@ -487,6 +488,33 @@ final class UnreadCloudFilesTests: XCTestCase {
         let removed = await phone.store.loadPendingRemovedProfileIDs()
         XCTAssertFalse(removed.contains(fixture.player.id))
         XCTAssertTrue(phone.activeHousehold.members.contains { $0.id == fixture.player.id })
+    }
+
+    /// The profile arrived before the index, so it was never a stand-in.
+    func testAProfileReadBeforeTheIndexIsNotTakenForAStandIn() async throws {
+        let fixture = try await fixture()
+        let index = fixture.root.appendingPathComponent("index.json")
+        try FileManager.default.moveItem(at: fixture.file("households.json"), to: index)
+        let store = TaskStore(directory: fixture.phone, cloudDirectory: fixture.cloud)
+        let temporary = Household.newLocal(name: "Temporary", members: [fixture.player])
+        await store.saveBootstrapHouseholdIndex(HouseholdIndex(
+            households: [temporary], activeHouseholdId: temporary.id, schemaVersion: HouseholdIndex.currentSchemaVersion
+        ))
+        var profile = await store.loadProfile()
+        XCTAssertEqual(profile.id, fixture.player.id)
+        profile.name = "Alexis"
+        await store.saveProfile(profile)
+        try fixture.evict(["profile.json"])
+        try FileManager.default.moveItem(at: index, to: fixture.file("households.json"))
+        _ = await store.loadHouseholdIndex()
+
+        let restored = UserProfile(name: "Restored")
+        try FileManager.default.removeItem(at: fixture.placeholder("profile.json"))
+        try CloudMirror.encoder.encode(restored).write(to: fixture.file("profile.json"))
+        let loaded = await store.loadProfile()
+        XCTAssertEqual(loaded.id, restored.id)
+        let removed = await store.loadPendingRemovedProfileIDs()
+        XCTAssertFalse(removed.contains(fixture.player.id))
     }
 
     /// The hold on the temporary profile can't be saved.

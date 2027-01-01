@@ -731,7 +731,7 @@ actor TaskStore {
             } ?? true
         }
         do {
-            for file in unread { try setHold(Hold(), on: file) }
+            for file in unread { try setHold(bootstrapHold(on: file), on: file) }
         } catch {
             logger.error("Could not finish iCloud reconciliation: \(error.localizedDescription)")
             return
@@ -759,7 +759,7 @@ actor TaskStore {
                 let remote = cloudEntry(name, in: root)
                 guard remote.file || remote.placeholder else { continue }
                 if name == Self.profileFilename {
-                    try setHold(Hold(), on: file)
+                    try setHold(bootstrapHold(on: file), on: file)
                 } else {
                     try setAside(file.local)
                 }
@@ -771,6 +771,12 @@ actor TaskStore {
         clearReconciliationMarker()
         logger.info("☁️ Adopted the synced household index over a fresh-install bootstrap")
         return true
+    }
+
+    /// A first launch can read a shared file, such as the user's own profile,
+    /// before the index. That copy is the base, so it isn't taken for a stand-in.
+    private func bootstrapHold(on file: SyncedFile) -> Hold {
+        Hold(base: syncedData[file.path], baseWasSynced: syncedData[file.path] != nil)
     }
 
     private func setAside(_ local: URL) throws {
