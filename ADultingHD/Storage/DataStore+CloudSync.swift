@@ -402,28 +402,22 @@ extension DataStore {
         var stockSaved = true
         let sharedSuppliesAfterMerge = Self.sharedSupplyNames(in: tasks)
         let sharedSuppliesChanged = sharedSuppliesAfterMerge != previousSharedSupplies
-        if let mergedStock = merge.supplyStock {
-            supplyStock = mergedStock
+        if let mergedStock = merge.supplyStock { supplyStock = mergedStock }
+        var needsStockSave = merge.supplyStock != nil
+        if !needsStockSave, target.taskMirror == .privateOnly {
+            needsStockSave = sharedSuppliesChanged
+                ? true
+                : !(await store.hasPrivateSupplyStockMirror(for: target.id))
+        }
+        if needsStockSave {
+            // Never forced: a pull changes no personal supply, so a newer
+            // private iCloud copy from another device stays.
             stockSaved = await store.saveSupplyStock(
                 supplyStock,
                 for: target.id,
                 mirror: target.taskMirror,
-                sharedSupplies: sharedSuppliesAfterMerge,
-                forceMirrorUpdate: sharedSuppliesChanged
+                sharedSupplies: sharedSuppliesAfterMerge
             )
-        } else if target.taskMirror == .privateOnly {
-            let needsMirrorSave = sharedSuppliesChanged
-                ? true
-                : !(await store.hasPrivateSupplyStockMirror(for: target.id))
-            if needsMirrorSave {
-                stockSaved = await store.saveSupplyStock(
-                    supplyStock,
-                    for: target.id,
-                    mirror: target.taskMirror,
-                    sharedSupplies: sharedSuppliesAfterMerge,
-                    forceMirrorUpdate: true
-                )
-            }
         }
 
         // Refresh other members from their latest shared profile. The device
