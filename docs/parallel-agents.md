@@ -82,7 +82,10 @@ minutes for a runner. The workflows spend as little of it as they can:
 - Merging or closing a PR cancels its queued and running CI: the close event
   starts a run that supersedes it and needs no runner itself. `main`'s own run
   tests the merge.
-- Pushes that only touch Markdown, `docs/`, `LICENSE`, or `.claude/` run nothing.
+- Pushes that only touch Markdown, `docs/`, `LICENSE`, `.claude/`, or
+  `.quality.json` run nothing.
+- The nightly UI tests skip a commit that already passed them, and the UI-test
+  simulator boots only after the build finishes.
 - The TestFlight job is serialized per branch and never cancelled, so two
   deploys never compute the same build number.
 - [`rerun-unacquired.yml`](../.github/workflows/rerun-unacquired.yml) retries
