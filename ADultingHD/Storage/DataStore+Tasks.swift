@@ -329,9 +329,11 @@ extension DataStore {
 
     /// Saves an edit of `original`, the copy the user started from. Whatever
     /// changed on the task since then and the edit left alone is kept.
-    /// Without `original`, the edit is taken to be of the current task.
+    /// Without `original`, that is the task as of this call, before a newer
+    /// iCloud copy loads.
     func updateTask(_ task: HouseholdTask, from original: HouseholdTask? = nil) async {
         let expectedHouseholdID = activeHouseholdId
+        let original = original ?? tasks.first { $0.id == task.id }
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
             await updateTaskWhileSerialized(task, from: original)
         }

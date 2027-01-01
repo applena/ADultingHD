@@ -375,21 +375,32 @@ final class UnloadedCloudChangesTests: XCTestCase {
         var elsewhere = before
         elsewhere.isPersonal = true
         elsewhere.isActive = false
-        elsewhere.frequency = .daily
+        elsewhere.frequency = .weekly
+        elsewhere.scheduledWeekdays = [3]
         elsewhere.supplies = ["Bleach"]
         await devices.mac.updateTask(elsewhere, from: before)
 
         var form = opened
         form.description = "Whites only"
         form.supplies = ["Soap"]
-        await devices.phone.updateTask(form, from: opened)
+        // Without the opening copy, the baseline is the task before the reload.
+        await devices.phone.updateTask(form)
 
         let saved = try task("Laundry", in: devices.phone)
         XCTAssertEqual(saved.description, "Whites only")
         XCTAssertEqual(saved.supplies, ["Soap"], "An edit wins over a change to the same field")
         XCTAssertTrue(saved.isPersonal, "The form must not share a chore made personal meanwhile")
         XCTAssertFalse(saved.isActive)
-        XCTAssertEqual(saved.frequency, .daily)
+        XCTAssertEqual(saved.frequency, .weekly)
+        XCTAssertEqual(saved.scheduledWeekdays, [3])
+
+        // A form still open after the reload has its opening copy.
+        form.description = "Whites and towels"
+        await devices.phone.updateTask(form, from: opened)
+        let savedAgain = try task("Laundry", in: devices.phone)
+        XCTAssertEqual(savedAgain.description, "Whites and towels")
+        XCTAssertTrue(savedAgain.isPersonal)
+        XCTAssertEqual(savedAgain.scheduledWeekdays, [3])
     }
 
     func testAnEditFormOpenedBeforeAnUndoKeepsTheRestoredDate() async throws {

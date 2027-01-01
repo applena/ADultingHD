@@ -291,11 +291,15 @@ extension DataStore {
         return isolated
     }
 
-    private func recordShareWhileSerialized(_ share: CKShare, for householdID: UUID) async {
+    private func recordShareWhileSerialized(_ share: CKShare, for target: Household) async {
         await loadCloudChangesWhileSerialized()
-        guard let index = householdIndex.households.firstIndex(where: { $0.id == householdID }) else { return }
+        // The share belongs to `target`'s zone, which another device may have
+        // replaced since.
+        guard let index = householdIndex.households.firstIndex(where: {
+            $0.id == target.id && $0.zoneName == target.zoneName
+        }) else { return }
         editHouseholdIndex { $0.households[index].shareRecordName = share.recordID.recordName }
-        await saveSharingChangeWhileSerialized(of: householdID)
+        await saveSharingChangeWhileSerialized(of: target.id)
     }
 
     /// Pull latest from CloudKit and merge, preferring higher XP / more recent completions.
@@ -584,12 +588,13 @@ extension DataStore {
         // scripts/test-sharing.sh reads this line to hand the URL to a second simulator.
         logger.info("☁️ Household share URL: \(share.url?.absoluteString ?? "no url", privacy: .public)")
         #endif
-        await recordShareWhileSerialized(share, for: target.id)
+        await recordShareWhileSerialized(share, for: target)
         defaults.set(true, forKey: PrefKey.householdSharingEnabled)
         await ckSync.setupSubscriptions(for: target)
         // Recording the share may have loaded another device's changes. The
-        // upload sends the open home's chores, so it must still be this one.
-        guard activeHouseholdId == target.id else {
+        // upload sends the open home's chores, so it must still be this one,
+        // in the zone that was shared.
+        guard activeHouseholdId == target.id, activeHousehold.zoneName == target.zoneName else {
             throw CloudKitSyncError.shareCreationFailed(detail: "active household changed; try again")
         }
         let sharedTarget = activeHousehold
@@ -614,7 +619,7 @@ extension DataStore {
         if target.shareRecordName == nil {
             guard let share = try await discardUnsharedZone(of: target) else { return }
             // Record the share, so the pull below treats the home as shared.
-            await recordShareWhileSerialized(share, for: target.id)
+            await recordShareWhileSerialized(share, for: target)
             target.shareRecordName = share.recordID.recordName
         } else if try await !ckSync.hasCloudZone(for: target) {
             await forgetZone(of: target.id)
