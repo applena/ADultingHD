@@ -1,19 +1,23 @@
 # Test Apple IDs for CloudKit Sharing
 
-Two real Apple IDs with iCloud enabled are required to run the two-simulator
-sharing test (`scripts/test-sharing.sh`). App Store sandbox accounts do **not**
-work for CloudKit sharing.
+Two disposable Apple IDs with iCloud enabled are required to run the
+two-simulator sharing test (`scripts/test-sharing.sh`). These are regular
+Apple IDs created for testing, not App Store sandbox accounts; sandbox accounts
+do **not** work for CloudKit sharing.
 
 ## Accounts to use
 
-Use any two existing Apple IDs — no new accounts needed:
+Use two disposable Apple IDs that have never been used with ADultingHD. Do not
+use your own or a family member's Apple ID. Debug builds share the iCloud
+Documents folder with the released app, so a personal account exposes real
+household data to the test.
 
 | Role | Account | Simulator |
 |---|---|---|
-| Account 1 (household owner) | Your Apple ID | Simulator A (iPhone 15 Pro) |
-| Account 2 (household member) | A family member's Apple ID | Simulator B (iPhone 17 Pro) |
+| Account 1 (household owner) | Test Apple ID 1 | Simulator A (iPhone 15 Pro) |
+| Account 2 (household member) | Test Apple ID 2 | Simulator B (iPhone 17 Pro) |
 
-> The accounts just need to be different Apple IDs, both with iCloud enabled.
+The two accounts must be different Apple IDs, both with iCloud enabled.
 
 ## Signing into the simulators (one-time per account)
 
