@@ -10,6 +10,7 @@ on:
       - "docs/**"
       - "LICENSE"
       - ".claude/**"
+      - ".quality.json"
   push:
     branches: [main]
     # Keep in step with the pathspecs in "Require the current branch commit".
@@ -18,6 +19,7 @@ on:
       - "docs/**"
       - "LICENSE"
       - ".claude/**"
+      - ".quality.json"
   workflow_dispatch:
     inputs:
       export_only:
@@ -202,7 +204,8 @@ jobs:
             # --no-renames makes a source file renamed into docs show as deleted.
             status=0
             git diff --quiet --no-renames "$EVENT_SHA" "$remote_sha" -- . \
-              ':(exclude)*.md' ':(exclude)docs' ':(exclude)LICENSE' ':(exclude).claude' \
+              ':(exclude)*.md' ':(exclude)docs' ':(exclude)LICENSE' \
+              ':(exclude).claude' ':(exclude).quality.json' \
               || status=$?
             case $status in
               0)

@@ -16,10 +16,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A scheduled run skips the tests when this commit already passed them. The
+  # lookup fails open: if it errors, the tests run. Manual runs always run.
+  gate:
+    runs-on: ubuntu-latest
+    name: Check for an earlier passing run
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run_tests: ${{ steps.check.outputs.run_tests }}
+
+    steps:
+      - name: Decide whether to run the tests
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          run_tests=true
+          if [ "$EVENT_NAME" = schedule ]; then
+            if passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ui-tests.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq .total_count) &&
+              [[ "$passed" =~ ^[0-9]+$ ]]; then
+              if [ "$passed" -gt 0 ]; then
+                run_tests=false
+              fi
+            else
+              echo "::warning::Could not look up passing UI test runs for $GITHUB_SHA; running the tests."
+            fi
+          fi
+          echo "run_tests=$run_tests" >> "$GITHUB_OUTPUT"
+          echo "Run UI tests: $run_tests"
+
   ui-tests:
+    needs: gate
+    # Runs unless the gate found a passing run. If the gate itself failed or
+    # was cancelled, it runs too, so a gate failure never skips the tests.
+    if: ${{ always() && (needs.gate.result != 'success' || needs.gate.outputs.run_tests == 'true') }}
     runs-on: xcode-27
     name: iOS UI tests
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -41,12 +78,30 @@ jobs:
         id: sim
         uses: ./.github/actions/pick-iphone-simulator
 
+      - name: Build UI tests
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          xcodebuild build-for-testing \
+            -project ADultingHD.xcodeproj \
+            -scheme ADultingHD_iOS_UITests \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.device_id }}" \
+            -configuration Debug \
+            -derivedDataPath build-ui \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            | xcbeautify
+
       - name: Run UI tests
         timeout-minutes: 45
         run: |
           set -euo pipefail
-          xcrun simctl boot "${{ steps.sim.outputs.device_id }}" || true
-          xcodebuild test \
+          # Boot only once compiled: a booting simulator's daemons leave the
+          # compiler almost no CPU on the hosted runner (see ci.yml).
+          xcrun simctl bootstatus "${{ steps.sim.outputs.device_id }}" -b
+          xcodebuild test-without-building \
             -project ADultingHD.xcodeproj \
             -scheme ADultingHD_iOS_UITests \
             -skip-testing:ADultingHDUITests/ScreenshotTests \
@@ -54,10 +109,6 @@ jobs:
             -configuration Debug \
             -derivedDataPath build-ui \
             -resultBundlePath ui-tests.xcresult \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
             | xcbeautify
 
       - name: Upload test results
