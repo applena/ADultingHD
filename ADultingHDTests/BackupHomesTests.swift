@@ -103,6 +103,9 @@ final class BackupHomesTests: XCTestCase {
         XCTAssertEqual(backup.householdName, "Flat")
         XCTAssertEqual(backup.otherHouseholds?.map(\.name), ["Cabin"])
         XCTAssertEqual(backup.otherHouseholds?.first?.tasks.map(\.name), ["Cabin"])
+        // Only a restore through DataStore can list the other homes.
+        let imported = await store.importBackup(from: try XCTUnwrap(data), householdId: open.id, mirrors: [:])
+        XCTAssertFalse(imported)
     }
 
     func testAHomeThatCannotBeReadStopsTheExport() async throws {
@@ -139,6 +142,14 @@ final class BackupHomesTests: XCTestCase {
         // A shared home's chores reach this device only once it is opened.
         let neverOpened = await export([other.id: .privateOnly])
         XCTAssertNil(neverOpened)
+
+        // Until iCloud says which homes there are, some may be missing.
+        await store.beginCloudReconciliation()
+        let unreconciled = await export()
+        XCTAssertNil(unreconciled)
+        await store.finishCloudReconciliationIfRemoteEmpty()
+        let reconciled = await export()
+        XCTAssertNotNil(reconciled)
     }
 
     func testBackupWithoutOtherHomesStillImports() async throws {
@@ -201,6 +212,23 @@ final class BackupHomesTests: XCTestCase {
         let again = BackupHomePlan([home], listed: [second], removed: [source, first])
         XCTAssertTrue(again.added.isEmpty)
         XCTAssertEqual(again.completionHomeIDs, [source: second])
+    }
+
+    /// A file holding a home and an earlier restore of it keeps them apart,
+    /// even when the id the first would take has been removed.
+    func testPlanNeverGivesTwoHomesOneId() {
+        let source = UUID()
+        let first = BackupHomePlan.restoredID(for: source)
+        let homes = [source, first].map {
+            TaskStore.HouseholdBackup(id: $0, name: "Cabin", tasks: [], supplyStock: [:])
+        }
+
+        let plan = BackupHomePlan(homes, listed: [], removed: [first])
+
+        XCTAssertEqual(Set(plan.added.map(\.id)).count, 2)
+        let again = BackupHomePlan(homes, listed: Set(plan.added.map(\.id)), removed: [first])
+        XCTAssertTrue(again.added.isEmpty)
+        XCTAssertEqual(again.completionHomeIDs, plan.completionHomeIDs)
     }
 
     // MARK: - Helpers

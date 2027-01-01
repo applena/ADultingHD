@@ -1214,8 +1214,9 @@ actor TaskStore {
     }
 
     /// The open home plus every other home of `households` this user owns.
-    /// Nil if one of them can't be read in full on this device, rather than a
-    /// backup that silently leaves its chores out.
+    /// Nil if one of them can't be read in full on this device, or iCloud
+    /// hasn't said which homes there are, rather than a backup that silently
+    /// leaves chores out.
     func exportBackup(householdId: UUID, mirrors: [UUID: TaskMirror], households: [Household] = []) -> Data? {
         // Nothing read here reaches the open workspace, so it still has to
         // load any newer iCloud copy.
@@ -1227,7 +1228,7 @@ actor TaskStore {
         let pending = ([householdId] + others.map(\.id)).filter {
             isAwaitingDownload($0, mirror: mirrors[$0] ?? .all, isOpen: $0 == householdId)
         }
-        guard pending.isEmpty, let open = backupRecords(of: householdId, mirror: mirrors[householdId] ?? .all) else {
+        guard !isAwaitingCloudReconciliation, pending.isEmpty, let open = backupRecords(of: householdId, mirror: mirrors[householdId] ?? .all) else {
             return nil
         }
         var otherHouseholds: [HouseholdBackup] = []
@@ -1315,7 +1316,8 @@ actor TaskStore {
     }
 
     func importBackup(from data: Data, householdId: UUID, mirrors: [UUID: TaskMirror]) -> Bool {
-        guard let backup = Self.decodeBackup(data) else { return false }
+        // Only `DataStore.importData` can list the other homes.
+        guard let backup = Self.decodeBackup(data), backup.otherHouseholds?.isEmpty ?? true else { return false }
         return (try? importBackup(backup, householdId: householdId, mirrors: mirrors)) != nil
     }
 
