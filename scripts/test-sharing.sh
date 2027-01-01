@@ -239,7 +239,7 @@ Expected behaviour on Simulator B:
 
 If Simulator B shows "Get the latest app from the App Store" instead:
   • The Development CloudKit schema is missing the cloudkit.share type
-  • Run: CLOUDKIT_INTEGRATION_TESTS=1 xcodebuild test … -only-testing .../CloudKitIntegrationTests
+  • Run: TEST_RUNNER_CLOUDKIT_INTEGRATION_TESTS=1 xcodebuild test … -only-testing .../CloudKitIntegrationTests
   • See docs/cloudkit-sharing.md → "App Store Connect submission gate"
 
 If Safari opens instead of the sharing sheet:

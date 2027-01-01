@@ -16,6 +16,9 @@ import CloudKit
 //   Edit Scheme → Test → Arguments tab → Environment Variables
 //   Add:  CLOUDKIT_INTEGRATION_TESTS = 1
 //
+// Enabling on the command line: xcodebuild only forwards variables whose names
+// start with TEST_RUNNER_, so use TEST_RUNNER_CLOUDKIT_INTEGRATION_TESTS=1.
+//
 // What these tests catch:
 //   - CKShare not saved atomically (share URL nil)
 //   - cloudkit.share record type missing from Development (metadata fetch fails)
