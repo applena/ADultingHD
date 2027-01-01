@@ -96,7 +96,7 @@ hosted macOS runners are too scarce: run `scripts/xc.sh test macos` on your Mac
 before opening or updating a PR that changes app code, tests, or `project.yml`.
 A newer push to a PR or to `main` cancels the older run's tests, and closing or
 merging a PR cancels its CI; pushes that only touch Markdown, `docs/`,
-`LICENSE`, or `.claude/` run nothing. Once the iOS tests pass, a current-head
+`LICENSE`, `.claude/`, or `.quality.json` run nothing. Once the iOS tests pass, a current-head
 `main` push is serialized with any other deployment and uploaded to both the
 iOS and macOS TestFlight trains; the two platforms' Apple processing waits run
 concurrently. A superseded push is skipped so an older queued workflow cannot
@@ -112,7 +112,9 @@ For code changes, the CI iOS unit suite and a local macOS run are the expected
 checks before merging. Functional UI tests
 (`ADultingHDUITests`, minus `ScreenshotTests`) run nightly and on demand in
 [`ui-tests.yml`](.github/workflows/ui-tests.yml), which uploads the `.xcresult`
-when they fail. Run those tests locally with the command below. Screenshot
+when they fail. A nightly run skips the tests when that commit already passed
+them; a new commit, a commit that hasn't passed, or a manual run still tests.
+Run those tests locally with the command below. Screenshot
 coverage is separate: `ScreenshotTests` captures App Store images and is
 excluded from functional UI runs and CI; use [Screenshots](#screenshots) to
 regenerate them. There is no macOS UI test target.

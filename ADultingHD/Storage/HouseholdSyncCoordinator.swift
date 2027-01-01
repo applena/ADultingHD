@@ -160,6 +160,9 @@ final class HouseholdSyncCoordinator {
     /// Incremented whenever the baseline is replaced or dropped, so a push
     /// that was already running records nothing.
     private var generations: [UUID: UInt64] = [:]
+    /// Incremented whenever a household's sync state changes: a push or
+    /// deletion landed, a pull was recorded, or the baseline was replaced.
+    private var revisions: [UUID: UInt64] = [:]
     /// Households whose last push was reported as leaving something unsent.
     private var reportedUnsent: Set<UUID> = []
 
@@ -381,8 +384,8 @@ final class HouseholdSyncCoordinator {
     /// absent from both the zone snapshot and `sharedSupplies` are removed
     /// from the baseline so later re-sharing re-uploads them without
     /// recreating deleted stock records during the pull itself.
-    /// Callers hold the workspace lock from waiting for queued pushes until
-    /// this returns, so no older snapshot is compared with the new baseline.
+    /// Callers hold the workspace lock with no push of this household queued
+    /// or running, so no older snapshot is compared with the new baseline.
     func recordPull(
         into householdID: UUID,
         remotelyDeleted: Set<UUID>,
@@ -452,6 +455,7 @@ final class HouseholdSyncCoordinator {
     /// records nothing.
     private func dropPushes(of householdID: UUID) {
         generations[householdID, default: 0] &+= 1
+        revisions[householdID, default: 0] &+= 1
         latest[householdID] = nil
         reportedUnsent.remove(householdID)
     }
@@ -476,6 +480,19 @@ final class HouseholdSyncCoordinator {
         await pushTail?.value
     }
 
+    /// Changes whenever this device learns something new about the
+    /// household's zone. A zone fetched before a change may not include it:
+    /// what landed no longer counts as unsent, so merging would undo it.
+    func revision(of householdID: UUID) -> UInt64 {
+        revisions[householdID, default: 0]
+    }
+
+    /// Whether a push of this household is queued or running. One running may
+    /// have saved records that aren't in the baseline yet.
+    func hasPushInProgress(for householdID: UUID) -> Bool {
+        latest[householdID] != nil
+    }
+
     func syncState(for householdID: UUID) async -> CloudSyncState {
         if let state = syncStates[householdID] { return state }
         let loaded = await store.loadCloudSyncState(for: householdID)
@@ -489,7 +506,9 @@ final class HouseholdSyncCoordinator {
         let before = state
         change(&state)
         syncStates[householdID] = state
-        if state != before { await store.saveCloudSyncState(state, for: householdID) }
+        guard state != before else { return }
+        revisions[householdID, default: 0] &+= 1
+        await store.saveCloudSyncState(state, for: householdID)
     }
 
     /// Remember to delete these records from the household's zone; the next

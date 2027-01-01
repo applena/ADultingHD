@@ -285,6 +285,27 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   land. A pull saves only tasks,
   completions, supply stock, and the household index; it never rewrites
   `profile.json` and never re-uploads pulled records.
+- **Taps don't wait for a pull's download**, except for the last-resort fetch
+  described below. `pullFromCloudKit()` takes the workspace lock twice, and
+  uses the network in between without it:
+  1. With the lock: check that the active home is shared, and queue a push of
+     its unsent changes.
+  2. Without the lock: wait for queued pushes, then fetch the zone. Chores can
+     be completed, edited or deleted, and homes switched, meanwhile.
+  3. With the lock again: merge and save. If the active home was switched,
+     stopped being shared or moved to another zone, the result is dropped,
+     including a failed fetch's error.
+
+  A change uploaded during step 2 may be missing from what was fetched, and no
+  longer counts as unsent, so merging would undo it. The pull therefore starts
+  over if the home's `HouseholdSyncCoordinator.revision(of:)` changed since the
+  fetch began (a push or deletion landed, or another operation recorded the
+  zone), or if a push of that home is still queued or running. A dropped fetch
+  loses nothing: the zone cache already holds it, so the next fetch transfers
+  only newer changes. After three outdated fetches in a row, one more holds the
+  lock throughout, so a pull always ends; a tap waits for that one. Joining a
+  home, preparing or cleaning up a share, and deleting a home still hold the
+  lock during their network work.
 - **Other shared homes retry on resume.** After the active home pulls,
   `resumeHouseholdSharing` reads each other shared home's saved tasks and
   supplies and queues one push for any with unsent work, so a failed upload
@@ -383,8 +404,8 @@ profile, every home's history, and the open home's tasks, planning and supplies.
 If a date differs, the workspace reloads under the same lock and the action
 runs on the result. Otherwise the check costs a few `stat` calls.
 
-- Work that waits on the network while holding the lock (pulls, joining,
-  deleting a home, inviting) checks again before it saves.
+- Work that waits on the network (pulls, joining, deleting a home, inviting)
+  checks again before it saves.
 - A missing file is no change, and each copy asks for one reload only.
 - If a file loaded earlier can't be read now (not downloaded, or damaged), the
   reload is skipped rather than treating it as empty or falling back to an

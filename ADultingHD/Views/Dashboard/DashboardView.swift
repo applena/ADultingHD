@@ -140,7 +140,15 @@ struct DashboardView: View {
         let anytime = dataStore.anytimeTasks
         // Chips come from the tasks Home actually lists, so every chip
         // leads to at least one task.
-        questFilterRow(rooms: HouseholdTask.distinctRooms((due + anytime).map(\.room)))
+        let rooms = HouseholdTask.distinctRooms((due + anytime).map(\.room))
+        questFilterRow(rooms: rooms)
+            // Once the selected room has no listed task left, its chip is gone:
+            // drop the filter rather than showing "caught up" under no chip.
+            // Re-picking the spelling from the list keeps the chip's == match.
+            .onChange(of: rooms) { _, rooms in
+                guard let selectedRoom else { return }
+                self.selectedRoom = rooms.first { HouseholdTask.isSameRoom($0, selectedRoom) }
+            }
         homeQuestList(due: applyingHomeFilters(due), anytime: applyingHomeFilters(anytime))
     }
 

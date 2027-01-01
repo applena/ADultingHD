@@ -17,6 +17,9 @@ struct TaskListView: View {
     @State private var showProUpgrade = false
     @State private var showDuplicateReview = false
     @State private var taskToDelete: HouseholdTask?
+    /// Separate from `taskToDelete`: the review sheet sits over the list, and two
+    /// confirmation dialogs sharing one binding cannot both present.
+    @State private var duplicateToDelete: HouseholdTask?
     @State private var showDoneTasks = false
 
     init(initialTab: TaskTab = .myTasks) {
@@ -203,9 +206,10 @@ struct TaskListView: View {
     }
 
     private var duplicateReview: some View {
-        NavigationStack {
+        let groups = TaskDuplicates.groups(in: dataStore.tasks)
+        return NavigationStack {
             List {
-                ForEach(Array(TaskDuplicates.groups(in: dataStore.tasks).enumerated()), id: \.offset) { entry in
+                ForEach(Array(groups.enumerated()), id: \.offset) { entry in
                     Section(entry.element[0].name) {
                         ForEach(entry.element) { task in
                             HStack {
@@ -217,12 +221,18 @@ struct TaskListView: View {
                                 }
                                 Spacer()
                                 Button("Remove", role: .destructive) {
-                                    taskToDelete = task
+                                    duplicateToDelete = task
                                 }
                                 .buttonStyle(.borderless)
                             }
                         }
                     }
+                }
+            }
+            .overlay {
+                if groups.isEmpty {
+                    ContentUnavailableView("No Duplicates Left", systemImage: "checkmark.circle",
+                                           description: Text("Every chore in your home has a unique name and room."))
                 }
             }
             .navigationTitle("Possible duplicates")
@@ -231,7 +241,7 @@ struct TaskListView: View {
                     Button("Done") { showDuplicateReview = false }
                 }
             }
-            .confirmDeleteTask($taskToDelete)
+            .confirmDeleteTask($duplicateToDelete)
         }
     }
 

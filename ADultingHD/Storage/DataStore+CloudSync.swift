@@ -305,31 +305,95 @@ extension DataStore {
         await saveSharingChangeWhileSerialized(of: target.id)
     }
 
+    /// Fetches that may turn out outdated before a pull holds the workspace
+    /// lock for one more, so it always ends.
+    private static let maxUnlockedFetches = 3
+
     /// Pull latest from CloudKit and merge, preferring higher XP / more recent completions.
+    /// The download doesn't hold the workspace lock, so taps don't wait for
+    /// it. A change uploaded meanwhile may be missing from what was fetched;
+    /// the pull then fetches again, which transfers only what changed since.
+    /// Only when that keeps happening does a last, small fetch hold the lock.
     /// Returns false only when a CloudKit pull was attempted and failed.
     @discardableResult
     func pullFromCloudKit() async -> Bool {
         // A pull that has to wait for the running one reports success; it
         // runs right after.
         await reloads.run(.cloudKit) {
-            await householdWorkspaceStore.withSerializedAccess {
+            for _ in 0..<Self.maxUnlockedFetches {
+                if let succeeded = await pullFetchingWithoutLock() { return succeeded }
+            }
+            return await householdWorkspaceStore.withSerializedAccess {
                 await pullSerializedWorkspaceFromCloudKit(for: activeHousehold)
             }
         } ?? true
     }
 
+    /// One pull of the active home that takes the workspace lock only before
+    /// and after its network work. Returns nil, changing nothing, when what it
+    /// fetched may be older than what this device knows of the zone by now.
+    private func pullFetchingWithoutLock() async -> Bool? {
+        let started = await householdWorkspaceStore.withSerializedAccess { () -> (target: Household, hadBaseline: Bool)? in
+            let target = activeHousehold
+            return await queuePushBeforePull(of: target).map { (target, $0) }
+        }
+        guard let (target, hadBaseline) = started else { return true }
+        await waitForCloudPushes()
+        let revision = cloudSync.revision(of: target.id)
+        let fetched = await fetchZone(of: target)
+        return await householdWorkspaceStore.withSerializedAccess {
+            // The user may have switched homes, or stopped syncing this one or
+            // moved it to another zone. What was fetched, or why it couldn't
+            // be, then says nothing about the home that is open.
+            let current = activeHousehold
+            guard current.id == target.id, current.isCloudBacked, current.zoneName == target.zoneName else { return true }
+            // Only saves made under the lock queue pushes, so without one now
+            // none can land during the merge. A failed fetch merges nothing.
+            if case .success = fetched,
+               cloudSync.revision(of: target.id) != revision || cloudSync.hasPushInProgress(for: target.id) {
+                return nil
+            }
+            return await finishPullWhileSerialized(fetched, for: current, hadBaseline: hadBaseline)
+        }
+    }
+
+    /// A pull that holds the workspace lock throughout.
     @discardableResult
     private func pullSerializedWorkspaceFromCloudKit(for target: Household) async -> Bool {
+        guard let hadBaseline = await queuePushBeforePull(of: target) else { return true }
+        await waitForCloudPushes()
+        return await finishPullWhileSerialized(await fetchZone(of: target), for: target, hadBaseline: hadBaseline)
+    }
+
+    /// Queues what this device still owes the zone, so it lands before the
+    /// zone is read. Returns whether the home had a baseline, or nil when
+    /// there is nothing to pull.
+    private func queuePushBeforePull(of target: Household) async -> Bool? {
         guard activeHouseholdId == target.id,
               target.isCloudBacked,
-              ckSync.isAvailable else { return true }
+              ckSync.isAvailable else { return nil }
         let hadBaseline = await cloudSync.hasBaseline(for: target.id)
         enqueueCloudPush(for: target.id)
-        await waitForCloudPushes()
-        let payload: CloudKitPayload
+        return hadBaseline
+    }
+
+    private func fetchZone(of target: Household) async -> Result<CloudKitPayload, any Error> {
         do {
-            payload = try await ckSync.pullAllRequired(for: target)
+            return .success(try await ckSync.pullAllRequired(for: target))
         } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Merges what a pull fetched, or records why it couldn't.
+    private func finishPullWhileSerialized(
+        _ fetched: Result<CloudKitPayload, any Error>, for target: Household, hadBaseline: Bool
+    ) async -> Bool {
+        let payload: CloudKitPayload
+        switch fetched {
+        case .success(let fetchedPayload):
+            payload = fetchedPayload
+        case .failure(let error):
             if !target.ownerIsCurrentUser, CloudKitSync.meansAccessLost(error) {
                 lostAccessHouseholdIDs.insert(target.id)
             } else {

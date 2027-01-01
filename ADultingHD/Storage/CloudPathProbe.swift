@@ -47,7 +47,9 @@ final class CloudPathProbe: Sendable {
         }
 
         let finished = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .utility).async { [self] in
+        // The caller waits for this, and a semaphore passes on no priority: at
+        // a lower one, a busy device would look like a stalled iCloud.
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
             touch(url)
             let wasStalled = phases.withLock { $0.updateValue(.ready, forKey: folder) == .stalled }
             finished.signal()
