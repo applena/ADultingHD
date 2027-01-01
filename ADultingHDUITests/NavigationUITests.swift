@@ -189,7 +189,7 @@ final class NavigationUITests: XCTestCase {
             let fewer = NSPredicate(format: "count < %d", remaining)
             wait(for: [expectation(for: fewer, evaluatedWith: completeButtons)], timeout: 5)
         }
-        XCTFail("Home still lists due chores after completing 20")
+        XCTAssertFalse(completeButtons.firstMatch.waitForExistence(timeout: 2), "Home still lists due chores after completing 20")
     }
 
     private func openSupplies() {
