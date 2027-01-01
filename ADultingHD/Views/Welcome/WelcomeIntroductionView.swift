@@ -69,7 +69,7 @@ struct WelcomeIntroductionView: View {
             Button("Leave and Create My Own", role: .destructive) { leaveJoinedHousehold() }
             Button("Stay", role: .cancel) {}
         } message: {
-            Text("You'll stop seeing this household's chores on this device. You can be invited again later.")
+            Text("This removes the household, including your personal chores in it, from all your devices. You can be invited again later.")
         }
         .onChange(of: dataStore.pendingOnboardingShare?.id) { _, shareID in
             mergeSourceID = nil

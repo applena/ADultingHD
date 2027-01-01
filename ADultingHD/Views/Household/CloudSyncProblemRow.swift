@@ -44,7 +44,7 @@ struct CloudSyncProblemRow: View {
                 }
             }
             .confirmationDialog(
-                "Remove \(dataStore.activeHousehold.name) from this device?",
+                "Remove \(dataStore.activeHousehold.name)?",
                 isPresented: $confirmRemove, titleVisibility: .visible
             ) {
                 Button("Remove", role: .destructive) {
@@ -58,7 +58,7 @@ struct CloudSyncProblemRow: View {
                     }
                 }
             } message: {
-                Text("Its chores and history are deleted from this device.")
+                Text("Its chores and history are deleted from all your devices. To keep them, choose Keep a private copy instead.")
             }
         }
     }

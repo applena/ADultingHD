@@ -121,7 +121,7 @@ struct SettingsView: View {
                 }
             }
         } message: {
-            Text("This permanently deletes local data and removes every household collaborator from CloudKit. If iCloud is unavailable, the reset may be cancelled to avoid leaving a collaborator with access you can no longer revoke.")
+            Text("This erases your chores, XP, and history from this device, from iCloud, and from your other devices. Households you own are deleted for everyone in them, and you leave any you joined. This can't be undone. If iCloud can't be reached, the reset may stop before deleting anything.")
         }
         .alert("Couldn't reset data", isPresented: Binding(isPresent: $resetError)) {
             Button("OK", role: .cancel) { resetError = nil }
