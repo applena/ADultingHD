@@ -387,7 +387,8 @@ runs on the result. Otherwise the check costs a few `stat` calls.
 - If a file loaded earlier can't be read now (not downloaded, or damaged), the
   reload is skipped rather than treating it as empty or falling back to an
   older local copy. A newer copy the action then has to replace is kept beside
-  it as `.recovery-<id>`.
+  it as `.recovery-<id>`. Once the unreadable file is
+  [held](#files-this-device-hasnt-read), reloading is safe again.
 - Nothing is checked while iCloud Drive is stalled.
 - Saving an edit form applies only the fields changed in it
   (`HouseholdTask.applyingEdit`), so a completion, undo or other edit that
@@ -399,7 +400,8 @@ devices that were both offline still resolve to the newest file.
 ### iCloud Documents recovery
 
 On a clean install, the app skips legacy migration and waits up to eight
-seconds for an undownloaded index. The loading screen says **Looking for
+seconds for an undownloaded index, profile, and the open home's tasks and
+supplies. An empty container adds no wait. The loading screen says **Looking for
 your data in iCloud…** and offers **Start fresh (local only)** to enter
 setup sooner. iCloud recovery continues, and the app switches to the
 existing household when its index arrives. With iCloud configured, a new
@@ -410,14 +412,51 @@ before share acceptance so the user can retry after reconciliation.
 
 A valid downloaded index wins even if older. After the initial metadata
 scan, the store can mirror the local files if it finds no remote index or
-placeholder.
+placeholder. Importing a backup waits for this too, since the synced index
+would replace the home imported into.
+
+#### Files this device hasn't read
+
+A save never writes over an iCloud copy this device hasn't read: one that isn't
+downloaded, one that can't be read, or any while iCloud Drive is stalled. It
+saves locally and records a hold, `.cloud-pending/<path>` in the app's local
+folder, before the local write. The hold survives a relaunch and keeps what this
+device had before its first such save. The first load that can read iCloud's
+copy joins the two (`UnreadCloudMerge`), writes both and ends the hold:
+
+- **Tasks, supplies, history and the index** keep everything in iCloud's copy and
+  add what was added here. If this device already had the file, its edits and
+  deletions apply too. Something it had that is now missing from iCloud counts
+  as deleted elsewhere only if this device had read it from iCloud; after a
+  relaunch without the file it can't tell, and keeps it.
+- **The profile** from iCloud replaces one made up on a new device, which is kept
+  as `profile.json.bootstrap-<id>`. XP earned on the stand-in isn't added; its
+  chores and completions become the user's. If both sides changed the same
+  user's profile, the one with more XP wins.
+- **A damaged copy** is kept as `.recovery-<id>` and this device's copy is used.
+- **Shared homes** hold and join only their `private_*.json` records.
+
+Until the user's own profile arrives, the stand-in isn't added to existing homes
+or sent to CloudKit, and joining a home waits. A home whose files are still
+missing can't be shared and doesn't count as an unused first home. A restored
+backup or Reset All Data replaces unread copies and removes their holds.
+A restore still waits while any home's history is downloading. That history
+has its own rule: new completions stay in the global file until it arrives
+([#275](https://github.com/applena/ADultingHD/issues/275) covers their loss then).
+
+The join writes iCloud first, so a failure leaves the hold and this device's
+copy as they were and the next load starts over. A profile that iCloud hasn't
+even listed yet can't be told from one that doesn't exist; the signed check
+below covers that order of arrival.
 
 When iCloud Drive stalls, `CloudPathProbe` limits the first folder probe
 to two seconds. The app uses local copies until the folder responds, then
 reloads. Loads prefer the newest valid copy and preserve unreadable bytes
-before overwriting them. `ICloudMonitor` debounces changes and defers reloads
+before overwriting them. `ICloudMonitor` requests missing downloads after the
+initial scan and on every later change, debounces changes and defers reloads
 past recent local writes so a simultaneous remote edit still gets picked up.
-See [StorageRecoveryTests](../ADultingHDTests/StorageRecoveryTests.swift)
+See [StorageRecoveryTests](../ADultingHDTests/StorageRecoveryTests.swift),
+[UnreadCloudFilesTests](../ADultingHDTests/UnreadCloudFilesTests.swift)
 and [CloudPathProbeTests](../ADultingHDTests/CloudPathProbeTests.swift).
 
 #### Signed fresh-install check ([#99](https://github.com/applena/ADultingHD/issues/99))

@@ -498,7 +498,7 @@ final class UnloadedCloudChangesTests: XCTestCase {
     }
 
     /// The phone has only ever read iCloud's copies, and one is evicted.
-    func testAnEvictedFileIsNeitherLoadedAsEmptyNorAskedForAgain() async throws {
+    func testAnEvictedFileIsNeitherLoadedAsEmptyNorWrittenOver() async throws {
         let devices = try await devices()
         let tasks = devices.homeFile("tasks.json"), placeholder = devices.homeFile(".tasks.json.icloud")
         try FileManager.default.moveItem(at: tasks, to: placeholder)
@@ -507,14 +507,26 @@ final class UnloadedCloudChangesTests: XCTestCase {
         var player = devices.mac.profile
         player.totalXP = 1_000
         await devices.mac.store.saveProfile(player)
-        let macProfile = try Data(contentsOf: devices.cloudFile("profile.json"))
 
         await devices.phone.addCustomTask(chore("New on phone"))
         XCTAssertEqual(names(devices.phone), ["Dishes", "Laundry", "New on phone"])
-        XCTAssertEqual(try Data(contentsOf: devices.cloudFile("profile.json")), macProfile)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tasks.path), "The evicted copy isn't replaced (#273)")
 
-        // A save that has to replace the copy it couldn't load keeps it.
-        try FileManager.default.removeItem(at: tasks)
+        // Everything in memory is now saved here, so a reload is safe again.
+        await devices.phone.renameActiveProfile(to: "Sam")
+        XCTAssertEqual(names(devices.phone), ["Dishes", "Laundry", "New on phone"])
+        XCTAssertEqual(devices.phone.profile.totalXP, 1_000)
+    }
+
+    /// A save that has to replace a copy it couldn't load keeps it.
+    func testACopyThatCannotBeLoadedBesideAnEvictedFileIsKept() async throws {
+        let devices = try await devices()
+        try FileManager.default.moveItem(at: devices.homeFile("tasks.json"), to: devices.homeFile(".tasks.json.icloud"))
+        var player = devices.mac.profile
+        player.totalXP = 1_000
+        await devices.mac.store.saveProfile(player)
+        let macProfile = try Data(contentsOf: devices.cloudFile("profile.json"))
+
         await devices.phone.renameActiveProfile(to: "Sam")
         let kept = try FileManager.default.contentsOfDirectory(at: devices.cloud, includingPropertiesForKeys: nil)
             .filter { $0.lastPathComponent.hasPrefix("profile.json.recovery-") }

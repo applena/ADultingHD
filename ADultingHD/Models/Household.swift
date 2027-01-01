@@ -117,6 +117,31 @@ struct Household: Identifiable, Codable {
         return household
     }
 
+    /// This household with the changes that turned `original` into `edited`,
+    /// like `HouseholdTask.applyingEdit`. How it is shared is one field.
+    func applyingEdit(from original: Household, to edited: Household) -> Household {
+        var household = self
+        if edited.name != original.name { household.name = edited.name }
+        if edited.isOnboardingBootstrap != original.isOnboardingBootstrap {
+            household.isOnboardingBootstrap = edited.isOnboardingBootstrap
+        }
+        if edited.shareRecordName != original.shareRecordName || edited.ownership != original.ownership
+            || edited.zoneName != original.zoneName {
+            household.shareRecordName = edited.shareRecordName
+            household.ownership = edited.ownership
+            household.zoneName = edited.zoneName
+        }
+        household.formerMemberIDs.formUnion(edited.formerMemberIDs.subtracting(original.formerMemberIDs))
+        household.formerMemberIDs.subtract(original.formerMemberIDs.subtracting(edited.formerMemberIDs))
+        let removed = Set(original.members.map(\.id)).subtracting(edited.members.map(\.id))
+        household.members.removeAll { removed.contains($0.id) }
+        let known = Dictionary(original.members.map { ($0.id, CloudMirror.fingerprint(of: $0)) }, uniquingKeysWith: { first, _ in first })
+        for member in edited.members where known[member.id] != CloudMirror.fingerprint(of: member) {
+            household.upsertMember(member)
+        }
+        return household
+    }
+
     /// Replaces the member with `profile`'s id, or adds it. Returns true
     /// when it was added.
     @discardableResult
@@ -282,6 +307,10 @@ struct HouseholdIndex: Codable {
     mutating func recordRemoval(ofAllIn previous: HouseholdIndex) {
         removedHouseholdIDs.formUnion(previous.removedHouseholdIDs)
         removedHouseholdIDs.formUnion(previous.households.map(\.id))
+    }
+
+    mutating func recordRemoval(of ids: Set<UUID>) {
+        removedHouseholdIDs.formUnion(ids)
     }
 
     /// Every task id an older build's index kept private, in any household

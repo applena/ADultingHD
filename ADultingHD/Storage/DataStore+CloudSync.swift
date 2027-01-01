@@ -71,6 +71,9 @@ extension DataStore {
     }
 
     private func enqueueCloudPush(to target: Household, tasks: [HouseholdTask], supplyStock: [String: SupplyStock]) {
+        // A stand-in profile would reach housemates as another member. The
+        // next push after the user's own loads sends what is still unsent.
+        guard !missingCloudData.profile else { return }
         let sharedTasks = tasks.filter { !$0.isPersonal }
         cloudSync.enqueue(.init(
             target: target,
@@ -575,6 +578,13 @@ extension DataStore {
     private func prepareHouseholdShareWhileSerialized() async throws -> PreparedHouseholdShare {
         guard activeHousehold.ownerIsCurrentUser else {
             throw CloudKitSyncError.shareCreationFailed(detail: "cannot share a household joined from someone else")
+        }
+        // Sharing moves the home to other iCloud files and uploads what is
+        // here, so chores still on their way would be left behind.
+        guard !missingCloudData.any else {
+            throw CloudKitSyncError.shareCreationFailed(
+                detail: "this home is still downloading from iCloud; try again when it finishes"
+            )
         }
         AppDelegate.registerForRemoteNotifications()
         await ckSync.setup()

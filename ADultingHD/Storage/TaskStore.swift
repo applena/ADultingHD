@@ -4,13 +4,14 @@ import os
 private let logger = Logger(subsystem: "net.shadowpuppet.ADultingHD", category: "TaskStore")
 
 enum BackupImportError: LocalizedError {
-    case invalidFile, staleHousehold, downloadingHistory, saveFailed
+    case invalidFile, staleHousehold, downloadingHistory, awaitingHouseholds, saveFailed
 
     var errorDescription: String? {
         switch self {
         case .invalidFile: "That backup is invalid or unsupported. Nothing was changed."
         case .staleHousehold: "The household changed. Nothing was imported. Select the intended household and try again."
         case .downloadingHistory: "iCloud is downloading completion history. Nothing was imported. Try again when it finishes."
+        case .awaitingHouseholds: "iCloud is still checking for your households. Nothing was imported. Try again when they finish loading."
         case .saveFailed: "Couldn’t save the entire backup on this device. Some data may have changed. Check available storage and try again."
         }
     }
@@ -58,6 +59,17 @@ actor TaskStore {
     /// Each file's modification date when this device last read or wrote it.
     /// A different date in iCloud means another device has written since.
     private var knownDates: [URL: Date] = [:]
+    /// Files whose last read failed without returning any bytes, unlike a
+    /// damaged file, which was read.
+    private var failedReads: Set<URL> = []
+    /// Paths whose iCloud copy the last load couldn't read. One that arrives
+    /// since then still hasn't been loaded.
+    private var unreadPaths: Set<String> = []
+    /// iCloud files the last load looked for and didn't find.
+    private var absentPaths: Set<String> = []
+    /// What iCloud's copy held when this device last loaded or wrote it, if
+    /// that is also what the app has in memory.
+    private var syncedData: [String: Data] = [:]
 
     /// Holds the folders of stores that unit tests create without one. Its
     /// first use in a test process deletes what the previous run left.
@@ -122,11 +134,9 @@ actor TaskStore {
     }
 
     private var tasksURL: URL { documentsURL.appendingPathComponent("tasks.json") }
-    private var profileURL: URL { documentsURL.appendingPathComponent("profile.json") }
     private var completionsURL: URL { documentsURL.appendingPathComponent("completions.json") }
     private var supplyStockURL: URL { documentsURL.appendingPathComponent("supply_stock.json") }
     private var householdURL: URL { documentsURL.appendingPathComponent("household.json") }
-    private var householdIndexURL: URL { documentsURL.appendingPathComponent(Self.indexFilename) }
     /// Device-only choices (never mirrored to iCloud), such as which
     /// household this device has open.
     private var deviceStateURL: URL { documentsURL.appendingPathComponent("device_state.json") }
@@ -135,6 +145,26 @@ actor TaskStore {
     private static func householdDir(_ householdId: UUID, in root: URL) -> URL {
         root.appendingPathComponent("households", isDirectory: true)
             .appendingPathComponent(householdId.uuidString, isDirectory: true)
+    }
+
+    /// A file kept on this device and mirrored to iCloud.
+    private struct SyncedFile {
+        let local: URL
+        /// Nil while iCloud is off or not answering.
+        let cloud: URL?
+        /// Its place in the app's iCloud folder.
+        let path: String
+    }
+
+    private func globalFile(_ name: String) -> SyncedFile {
+        SyncedFile(local: documentsURL.appendingPathComponent(name), cloud: cloudURL(for: name), path: name)
+    }
+
+    private func householdFile(_ name: String, householdId: UUID, mirror: TaskMirror) -> SyncedFile {
+        let cloudName = Self.cloudFilename(name, mirror: mirror)
+        return SyncedFile(local: scopedLocal(name, householdId: householdId),
+                          cloud: scopedCloud(cloudName, householdId: householdId),
+                          path: "households/\(householdId.uuidString)/\(cloudName)")
     }
 
     private func scopedLocal(_ filename: String, householdId: UUID) -> URL {
@@ -162,10 +192,13 @@ actor TaskStore {
         // Dated before the reads, so a copy arriving during one still counts
         // as new. The copies passed over count as read too.
         for candidate in candidates { knownDates[candidate.url] = candidate.date }
+        failedReads.subtract([local] + (cloud.map { [$0] } ?? []))
         var recovered = false
         for (url, _) in candidates {
             do {
+                failedReads.insert(url)
                 let data = try Data(contentsOf: url)
+                failedReads.remove(url)
                 let value = try decoder.decode(type, from: data)
                 guard validate(value) else { throw StorageError.invalidData }
                 unreadableFiles.remove(url)
@@ -179,6 +212,39 @@ actor TaskStore {
         return nil
     }
 
+    /// One copy, whichever it is.
+    private func read<Value: Decodable>(
+        _ type: Value.Type, at url: URL, validate: (Value) -> Bool = { _ in true }
+    ) -> (value: Value, data: Data, recovered: Bool, url: URL)? {
+        loadValid(type, local: url, cloud: nil, validate: validate)
+    }
+
+    /// `loadValid`, skipping an iCloud copy that hasn't downloaded rather than
+    /// waiting for it. Remembers whether iCloud's copy was read.
+    private func loadSynced<Value: Decodable>(
+        _ type: Value.Type, _ file: SyncedFile, validate: (Value) -> Bool = { _ in true }
+    ) -> (value: Value, data: Data, recovered: Bool, url: URL)? {
+        let cloud = file.cloud.flatMap { isUndownloaded($0) ? nil : $0 }
+        let loaded = loadValid(type, local: file.local, cloud: cloud, validate: validate)
+        if cloud.map(failedReads.contains) ?? isICloudConfigured {
+            unreadPaths.insert(file.path)
+        } else {
+            unreadPaths.remove(file.path)
+        }
+        if let cloud, !fileManager.fileExists(atPath: cloud.path) {
+            absentPaths.insert(file.path)
+            knownDates[cloud] = nil
+        } else {
+            absentPaths.remove(file.path)
+        }
+        if let loaded, loaded.url == cloud {
+            syncedData[file.path] = loaded.data
+        } else if loaded?.data != syncedData[file.path] {
+            syncedData[file.path] = nil
+        }
+        return loaded
+    }
+
     private func modificationDate(of url: URL) -> Date {
         // A URL caches what it read, which a write since has made stale.
         var url = url
@@ -189,11 +255,13 @@ actor TaskStore {
     private enum StorageError: LocalizedError {
         case invalidData
         case verificationFailed
+        case iCloudUnavailable
 
         var errorDescription: String? {
             switch self {
             case .invalidData: "Saved data contains invalid or duplicate identifiers."
             case .verificationFailed: "The household could not be saved. Please try again."
+            case .iCloudUnavailable: "iCloud Drive isn’t responding."
             }
         }
     }
@@ -231,14 +299,20 @@ actor TaskStore {
         return true
     }
 
-    private func mirrorToCloud(_ data: Data, at cloud: URL?) {
-        guard let cloud else { return }
+    private func writeCloud(_ data: Data, to file: SyncedFile) throws {
+        guard let cloud = file.cloud else { throw StorageError.iCloudUnavailable }
+        if try writeLocal(data, to: cloud), usesSystemICloud {
+            Task { @MainActor in ICloudMonitor.shared.markLocalWrite() }
+        }
+        syncedData[file.path] = data
+    }
+
+    private func mirrorToCloud(_ data: Data, _ file: SyncedFile) {
+        guard file.cloud != nil else { return }
         do {
-            if try writeLocal(data, to: cloud), usesSystemICloud {
-                Task { @MainActor in ICloudMonitor.shared.markLocalWrite() }
-            }
+            try writeCloud(data, to: file)
         } catch {
-            logger.error("Could not mirror \(cloud.lastPathComponent, privacy: .public) to iCloud: \(error.localizedDescription)")
+            logger.error("Could not mirror \(file.path, privacy: .public) to iCloud: \(error.localizedDescription)")
         }
     }
 
@@ -246,31 +320,237 @@ actor TaskStore {
     /// leaves a newer iCloud copy alone: another device wrote it and this
     /// one hasn't loaded it yet, so mirroring would replace that device's
     /// changes with stale ones.
-    private func mirrorToCloud(_ data: Data, at cloud: URL?, after local: URL, changed: Bool) {
-        if let cloud, !changed, modificationDate(of: cloud) > modificationDate(of: local) { return }
-        mirrorToCloud(data, at: cloud)
+    private func mirrorToCloud(_ data: Data, _ file: SyncedFile, changed: Bool) {
+        if let cloud = file.cloud, !changed, modificationDate(of: cloud) > modificationDate(of: file.local) { return }
+        mirrorToCloud(data, file)
     }
 
-    /// Writes `data` locally and to iCloud.
+    /// Writes a flat (non-scoped) file locally and to iCloud: the household
+    /// index, profile, and completions. These are shared by every household,
+    /// so while a fresh-install bootstrap is unreconciled with iCloud they
+    /// stay local-only and cannot replace the user's synced copies.
+    /// `replacing` makes this copy win even over one that wasn't read.
+    private func writeGlobal(_ data: Data, _ name: String, replacing: Bool = false) throws {
+        let file = globalFile(name)
+        guard !isAwaitingCloudReconciliation else {
+            try writeLocal(data, to: file.local)
+            return
+        }
+        try writeFiles([fullWrite(data, to: file)], mirror: .all, replacing: replacing) { false }
+    }
+
     @discardableResult
-    private func dualWriteAt(_ data: Data, local: URL, cloud: URL?) -> Bool {
+    private func saveGlobal(_ data: Data, _ name: String, replacing: Bool = false) -> Bool {
         do {
-            let changed = try writeLocal(data, to: local)
-            mirrorToCloud(data, at: cloud, after: local, changed: changed)
+            try writeGlobal(data, name, replacing: replacing)
             return true
         } catch {
-            logger.error("Could not save \(local.lastPathComponent, privacy: .public): \(error.localizedDescription)")
+            logger.error("Could not save \(name, privacy: .public): \(error.localizedDescription)")
             return false
         }
     }
 
-    /// Convenience overload for flat (non-scoped) files: the household
-    /// index, profile, and completions. These are shared by every household,
-    /// so while a fresh-install bootstrap is unreconciled with iCloud they
-    /// stay local-only and cannot replace the user's synced copies.
-    @discardableResult
-    private func dualWrite(_ data: Data, local: URL, filename: String) -> Bool {
-        dualWriteAt(data, local: local, cloud: isAwaitingCloudReconciliation ? nil : cloudURL(for: filename))
+    // MARK: - iCloud copies this device hasn't read
+
+    // A save never writes over an iCloud copy this device hasn't read: one
+    // not downloaded, one that can't be read, or any while iCloud isn't
+    // answering. It is saved locally and the file is held. The first load
+    // that can read iCloud's copy joins the two (`UnreadCloudMerge`) and ends
+    // the hold.
+
+    /// Stored on this device as `.cloud-pending/<path>`, so a hold outlives a
+    /// relaunch.
+    private struct Hold: Codable {
+        /// What this device held before its first save under the hold; nil
+        /// when it had nothing. Kept for the first of files held together.
+        var base: Data?
+        var baseWasSynced = false
+        /// Fingerprint of the local file before that save, or "" without one.
+        /// While it still matches, the save never landed.
+        var localBefore: String?
+        /// The user replaced the data (a restored backup): this device's copy
+        /// wins and is not joined with iCloud's.
+        var replaces = false
+        /// Stands for a hold whose file can't be read now: it stays.
+        var isUnreadable = false
+
+        enum CodingKeys: CodingKey { case base, baseWasSynced, localBefore, replaces }
+    }
+
+    private enum CloudAccess { case open, held, replace }
+
+    private var isICloudConfigured: Bool { configuredICloudURL != nil }
+
+    private var holdsURL: URL { documentsURL.appendingPathComponent(".cloud-pending", isDirectory: true) }
+
+    private func hold(on path: String) -> Hold? {
+        guard isHeld(path) else { return nil }
+        guard let data = try? Data(contentsOf: holdsURL.appendingPathComponent(path)) else { return Hold(isUnreadable: true) }
+        // A damaged hold still holds.
+        return (try? decoder.decode(Hold.self, from: data)) ?? Hold()
+    }
+
+    private func isHeld(_ path: String) -> Bool {
+        fileManager.fileExists(atPath: holdsURL.appendingPathComponent(path).path) && isICloudConfigured
+    }
+
+    private func setHold(_ hold: Hold, on file: SyncedFile) throws {
+        try writeLocal(encoder.encode(hold), to: holdsURL.appendingPathComponent(file.path))
+    }
+
+    private func release(_ files: [SyncedFile]) {
+        for file in files { try? fileManager.removeItem(at: holdsURL.appendingPathComponent(file.path)) }
+    }
+
+    /// Whether iCloud may hold a copy of `file` that what's in memory isn't
+    /// based on.
+    private func isUnread(_ file: SyncedFile) -> Bool {
+        guard let cloud = file.cloud else { return isICloudConfigured }
+        // The last: listed since the load that didn't find it.
+        return unreadPaths.contains(file.path) || isUndownloaded(cloud)
+            || (absentPaths.contains(file.path) && knownDates[cloud] == nil && fileManager.fileExists(atPath: cloud.path))
+    }
+
+    /// Call before writing `files` locally, which share one iCloud state: a
+    /// crash must not leave a newer local copy without its hold. `sources`
+    /// are the iCloud files a load takes them from, when not the same.
+    private func cloudAccess(
+        for files: [SyncedFile], sources: [SyncedFile]? = nil, replacing: Bool = false
+    ) throws -> CloudAccess {
+        guard let lead = files.first else { return .open }
+        let current = hold(on: lead.path)
+        if current?.replaces == true { return .replace }
+        guard current != nil || (sources ?? files).contains(where: isUnread) else { return .open }
+        // A replacement is recorded only once it is saved here (`writeFiles`).
+        if current != nil { return replacing ? .replace : .held }
+        let local = try? Data(contentsOf: lead.local)
+        try setHold(Hold(base: syncedData[lead.path] ?? local, baseWasSynced: syncedData[lead.path] != nil,
+                         localBefore: local.map(CloudMirror.fingerprint(of:)) ?? ""), on: lead)
+        for file in files.dropFirst() { try setHold(Hold(), on: file) }
+        logger.info("☁️ \(lead.path, privacy: .public) hasn't been read from iCloud; keeping changes on this device")
+        return replacing ? .replace : .held
+    }
+
+    /// Replaces iCloud's copies, read or not, and ends their hold. Until that
+    /// works the hold stays, so the next save or load tries again.
+    private func replaceCloud(_ files: [(file: SyncedFile, data: Data)]) {
+        do {
+            for (file, data) in files {
+                guard let cloud = file.cloud else { return }
+                let placeholder = placeholderURL(of: cloud)
+                if fileManager.fileExists(atPath: placeholder.path) { try fileManager.removeItem(at: placeholder) }
+                // No bytes to keep, and a file written over it would take on
+                // the permissions that made it unreadable.
+                if failedReads.remove(cloud) != nil {
+                    unreadableFiles.remove(cloud)
+                    try fileManager.removeItem(at: cloud)
+                }
+                try writeCloud(data, to: file)
+                unreadPaths.remove(file.path)
+            }
+            release(files.map(\.file))
+        } catch {
+            logger.error("Could not replace an iCloud copy: \(error.localizedDescription)")
+        }
+    }
+
+    /// Loads held `files`, and joins them with iCloud's copy once it can be
+    /// read. Nil when they aren't held. A copy that is gone, damaged or being
+    /// replaced leaves this device's as it is; a damaged one is kept beside
+    /// it as `.recovery-`. `read` takes this device's URLs, then iCloud's.
+    private func loadHeld<Value>(
+        _ files: [SyncedFile], sources: [SyncedFile]? = nil, read: (_ urls: [URL]) -> Value?,
+        join: (_ hold: Hold, _ mine: Value?, _ cloud: Value) -> Value,
+        willSave: (_ joined: Value, _ mine: Value?) throws -> Void = { _, _ in },
+        writes: (Value) throws -> [FileWrite]
+    ) -> Value?? {
+        guard let lead = files.first, var hold = hold(on: lead.path) else { return nil }
+        let sources = sources ?? files
+        let mine = read(files.map(\.local))
+        for file in files { syncedData[file.path] = nil }
+        // Joining without what was saved here would lose it.
+        let canReadLocal = !hold.isUnreadable && !files.contains { failedReads.contains($0.local) }
+        let local = try? Data(contentsOf: lead.local)
+        if canReadLocal, !hold.replaces,
+           hold.base != nil && mine == nil || local.map(CloudMirror.fingerprint(of:)) == hold.localBefore {
+            // The save that began this hold never landed, or its file is
+            // gone: nothing here counts as an edit or a deletion.
+            hold.base = mine == nil ? nil : local
+            hold.localBefore = nil
+            if !isExporting { try? setHold(hold, on: lead) }
+        }
+        var canRead = canReadLocal && !sources.contains { $0.cloud.map(isUndownloaded) ?? true }
+        var joined = mine
+        if canRead, !hold.replaces {
+            if let cloud = read(sources.compactMap(\.cloud)) { joined = join(hold, mine, cloud) }
+            canRead = !sources.contains { $0.cloud.map(failedReads.contains) ?? true }
+        }
+        guard canRead else {
+            unreadPaths.formUnion(sources.map(\.path))
+            return .some(mine)
+        }
+        // Left for the load that puts the result in memory.
+        guard !isExporting else { return .some(joined) }
+        do {
+            if let joined {
+                // iCloud first: until it has the result, this device's copy
+                // must stay comparable with the hold's base.
+                let writes = try writes(joined)
+                for write in writes { try writeCloud(write.cloud, to: write.file) }
+                try willSave(joined, mine)
+                for write in writes { try writeLocal(write.local, to: write.file.local) }
+            }
+            unreadPaths.subtract(sources.map(\.path))
+            release(files)
+            logger.info("☁️ Joined \(lead.path, privacy: .public) with its iCloud copy")
+        } catch {
+            logger.error("Could not join \(lead.path, privacy: .public) with iCloud: \(error.localizedDescription)")
+            for file in files { syncedData[file.path] = nil }
+            unreadPaths.formUnion(sources.map(\.path))
+            return .some(mine)
+        }
+        return .some(joined)
+    }
+
+    private func base<Value: Decodable>(_ type: Value.Type, of hold: Hold) -> Value? {
+        hold.base.flatMap { try? decoder.decode(type, from: $0) }
+    }
+
+    /// Whether this device has none of the user's own copy of `files` yet.
+    private func isMissing(_ files: [SyncedFile], sources: [SyncedFile]? = nil) -> Bool {
+        guard let lead = files.first else { return false }
+        if let hold = hold(on: lead.path) { return hold.base == nil && !hold.replaces }
+        return !fileManager.fileExists(atPath: lead.local.path) && (sources ?? files).contains(where: isUnread)
+    }
+
+    /// What iCloud holds for the open workspace but this device has never had.
+    struct MissingCloudData: Equatable {
+        /// The loaded profile is a stand-in for the user's own.
+        var profile = false
+        /// The open household's chores or supply levels are incomplete.
+        var household = false
+        var any: Bool { profile || household }
+    }
+
+    func missingCloudData(for householdId: UUID, mirror: TaskMirror) -> MissingCloudData {
+        guard isICloudConfigured else { return MissingCloudData() }
+        return MissingCloudData(
+            profile: !isAwaitingCloudReconciliation && isMissing([globalFile(Self.profileFilename)]),
+            household: isMissing(taskFiles(householdId, mirror: mirror))
+                || isMissing([householdFile(Self.supplyStockFilename, householdId: householdId, mirror: mirror)],
+                             sources: [supplyStockSource(householdId, mirror: mirror)])
+        )
+    }
+
+    /// Whether a first launch should wait for these downloads, which this
+    /// requests. Not once anything was saved here instead.
+    func isFirstDownloadPending(for householdId: UUID, mirror: TaskMirror) -> Bool {
+        let files = [globalFile(Self.profileFilename)] + taskFiles(householdId, mirror: mirror)
+            + [supplyStockSource(householdId, mirror: mirror)]
+        // Every one is checked, so that all downloads start.
+        return !files.filter { file in
+            !fileManager.fileExists(atPath: file.local.path) && file.cloud.map(isUndownloaded) ?? false
+        }.isEmpty
     }
 
     // MARK: - Changes from another device
@@ -281,21 +561,25 @@ actor TaskStore {
     /// The iCloud files a workspace load reads, whether or not they exist:
     /// the shared ones, every household's history, and the active
     /// household's tasks and supplies. Empty while iCloud is stalled.
-    private func workspaceCloudFiles(active: UUID, mirrors: [UUID: TaskMirror]) -> [URL] {
-        Self.globalFilenames.compactMap { cloudURL(for: $0) }
+    private func workspaceCloudFiles(active: UUID, mirrors: [UUID: TaskMirror]) -> [(url: URL, path: String)] {
+        cloudCopies(Self.globalFilenames.map(globalFile))
             + mirrors.flatMap { householdCloudFiles([Self.completionsFilename], householdId: $0.key, mirror: $0.value) }
             + householdCloudFiles(Self.openHouseholdFilenames, householdId: active, mirror: mirrors[active] ?? .all)
     }
 
-    private func householdCloudFiles(_ names: [String], householdId: UUID, mirror: TaskMirror) -> [URL] {
-        names.compactMap { scopedCloud(Self.cloudFilename($0, mirror: mirror), householdId: householdId) }
+    private func householdCloudFiles(_ names: [String], householdId: UUID, mirror: TaskMirror) -> [(url: URL, path: String)] {
+        cloudCopies(names.map { householdFile($0, householdId: householdId, mirror: mirror) })
+    }
+
+    private func cloudCopies(_ files: [SyncedFile]) -> [(url: URL, path: String)] {
+        files.compactMap { file in file.cloud.map { ($0, file.path) } }
     }
 
     /// Counts a household's iCloud files under `mirror` as known where this
     /// device never read or wrote them, without loading them.
     func disregardUnreadCloudFiles(of householdId: UUID, mirror: TaskMirror) {
         let names = [Self.completionsFilename] + Self.openHouseholdFilenames
-        for url in householdCloudFiles(names, householdId: householdId, mirror: mirror)
+        for (url, _) in householdCloudFiles(names, householdId: householdId, mirror: mirror)
             where knownDates[url] == nil && fileManager.fileExists(atPath: url.path) {
             knownDates[url] = modificationDate(of: url)
         }
@@ -311,7 +595,7 @@ actor TaskStore {
     func claimUnloadedCloudChanges(active: UUID, mirrors: [UUID: TaskMirror]) -> Bool {
         let files = workspaceCloudFiles(active: active, mirrors: mirrors)
         var changed: [URL: Date] = [:]
-        for url in files where fileManager.fileExists(atPath: url.path) {
+        for (url, _) in files where fileManager.fileExists(atPath: url.path) {
             let date = modificationDate(of: url)
             if date != knownDates[url] { changed[url] = date }
         }
@@ -319,8 +603,11 @@ actor TaskStore {
         // A reload takes every file again, so one loaded before that can't be
         // read now would come back stale or empty. Keep what is in memory,
         // ask again at the next change, and let a save that replaces an
-        // unread copy keep it as a recovery file.
-        let lost = files.filter { knownDates[$0] != nil && !canReload($0, changed: changed[$0] != nil) }
+        // unread copy keep it as a recovery file. A held file is safe: its
+        // local copy has everything that is in memory.
+        let lost = files.filter { url, path in
+            knownDates[url] != nil && !isHeld(path) && !canReload(url, changed: changed[url] != nil)
+        }
         guard lost.isEmpty else {
             unreadableFiles.formUnion(changed.keys)
             return false
@@ -333,7 +620,7 @@ actor TaskStore {
     /// requested; an evicted file that kept its name downloads when read.
     private func canReload(_ url: URL, changed: Bool) -> Bool {
         guard fileManager.fileExists(atPath: url.path) else {
-            return !isUndownloaded(url.lastPathComponent, in: url.deletingLastPathComponent())
+            return !isUndownloaded(url)
         }
         guard changed || !Self.isDownloaded(url) else { return true }
         let date = modificationDate(of: url)
@@ -351,7 +638,8 @@ actor TaskStore {
 
     /// Shared (non-household) files a fresh bootstrap must never mirror over.
     private static let indexFilename = "households.json"
-    private static let globalFilenames = [indexFilename, "profile.json", "completions.json"]
+    private static let profileFilename = "profile.json"
+    private static let globalFilenames = [indexFilename, profileFilename, completionsFilename]
 
     /// Present while a locally created bootstrap index has not yet been
     /// reconciled with iCloud. Persisted so a relaunch keeps the guard.
@@ -369,15 +657,18 @@ actor TaskStore {
     private func cloudEntry(_ name: String, in iCloudURL: URL) -> (file: Bool, placeholder: Bool) {
         (
             fileManager.fileExists(atPath: iCloudURL.appendingPathComponent(name).path),
-            fileManager.fileExists(atPath: iCloudURL.appendingPathComponent(".\(name).icloud").path)
+            fileManager.fileExists(atPath: placeholderURL(of: iCloudURL.appendingPathComponent(name)).path)
         )
     }
 
-    /// Whether iCloud holds `name` in `folder` without a readable copy yet (a
+    private func placeholderURL(of url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).icloud")
+    }
+
+    /// Whether iCloud holds `url` without a readable copy yet (a
     /// placeholder, or a download still in progress). Starts the download.
-    private func isUndownloaded(_ name: String, in folder: URL) -> Bool {
-        let entry = cloudEntry(name, in: folder)
-        let url = folder.appendingPathComponent(name)
+    private func isUndownloaded(_ url: URL) -> Bool {
+        let entry = cloudEntry(url.lastPathComponent, in: url.deletingLastPathComponent())
         guard entry.placeholder || (entry.file && !Self.isDownloaded(url)) else { return false }
         if usesSystemICloud { try? fileManager.startDownloadingUbiquitousItem(at: url) }
         return true
@@ -395,7 +686,7 @@ actor TaskStore {
                 try? fileManager.startDownloadingUbiquitousItem(at: iCloudURL.appendingPathComponent(name))
             }
         }
-        return isUndownloaded(Self.indexFilename, in: iCloudURL)
+        return isUndownloaded(iCloudURL.appendingPathComponent(Self.indexFilename))
     }
 
     private static func isDownloaded(_ url: URL) -> Bool {
@@ -429,26 +720,53 @@ actor TaskStore {
         guard isAwaitingCloudReconciliation, let iCloudURL else { return }
         let remote = cloudEntry(Self.indexFilename, in: iCloudURL)
         guard !remote.file, !remote.placeholder else { return }
-        clearReconciliationMarker()
-        for name in Self.globalFilenames {
-            let local = documentsURL.appendingPathComponent(name)
-            if let data = try? Data(contentsOf: local) { mirrorToCloud(data, at: cloudURL(for: name)) }
+        let files = Self.globalFilenames.map(globalFile).filter { fileManager.fileExists(atPath: $0.local.path) }
+        let unread = files.filter { file in
+            isUnread(file) || file.cloud.map {
+                fileManager.fileExists(atPath: $0.path) && knownDates[$0] != modificationDate(of: $0)
+            } ?? true
         }
+        do {
+            for file in unread { try setHold(Hold(), on: file) }
+        } catch {
+            logger.error("Could not finish iCloud reconciliation: \(error.localizedDescription)")
+            return
+        }
+        for file in files where !isHeld(file.path) {
+            if let data = try? Data(contentsOf: file.local) { mirrorToCloud(data, file) }
+        }
+        clearReconciliationMarker()
         logger.info("☁️ No remote household index; mirrored the local bootstrap to iCloud")
     }
 
     /// A remote index wins over an unmirrored bootstrap regardless of file
     /// dates. The bootstrap's shared files are kept as recovery copies so the
-    /// remote profile and completions load instead.
+    /// remote profile and completions load instead. Its profile stays in use,
+    /// held, until the user's own can be read. If that can't be recorded, the
+    /// bootstrap stays unreconciled and the next load tries again.
     private func adoptRemoteIndexOverBootstrap() {
-        clearReconciliationMarker()
-        for name in Self.globalFilenames {
-            let local = documentsURL.appendingPathComponent(name)
-            guard fileManager.fileExists(atPath: local.path),
-                  let cloud = cloudURL(for: name), fileManager.fileExists(atPath: cloud.path) else { continue }
-            try? fileManager.moveItem(at: local, to: local.appendingPathExtension("bootstrap-\(UUID().uuidString)"))
+        do {
+            for name in Self.globalFilenames {
+                let file = globalFile(name)
+                guard fileManager.fileExists(atPath: file.local.path), let root = iCloudURL else { continue }
+                let remote = cloudEntry(name, in: root)
+                guard remote.file || remote.placeholder else { continue }
+                if name == Self.profileFilename {
+                    try setHold(Hold(), on: file)
+                } else {
+                    try setAside(file.local)
+                }
+            }
+        } catch {
+            logger.error("Could not set the first-launch files aside: \(error.localizedDescription)")
+            return
         }
+        clearReconciliationMarker()
         logger.info("☁️ Adopted the synced household index over a fresh-install bootstrap")
+    }
+
+    private func setAside(_ local: URL) throws {
+        try fileManager.moveItem(at: local, to: local.appendingPathExtension("bootstrap-\(UUID().uuidString)"))
     }
 
     private func clearReconciliationMarker() {
@@ -483,7 +801,7 @@ actor TaskStore {
 
     func loadTasksLegacy() -> [HouseholdTask]? {
         loadValid([HouseholdTask].self, local: tasksURL, cloud: cloudURL(for: "tasks.json"),
-                  validate: { Set($0.map(\.id)).count == $0.count })?.value
+                  validate: Self.uniqueIDs)?.value
     }
 
     // MARK: - Tasks (per-household scoped)
@@ -517,8 +835,15 @@ actor TaskStore {
         let local = read(false)?.values
         guard let newest = read(true) ?? local.map({ ($0, false) }) else { return nil }
         let privateRecords = (newest.fromCloud ? newest.values.map(fromPrivateCopy) : newest.values).filter(isPrivate)
+        return replacingPrivate(in: local ?? [], with: privateRecords, isPrivate: isPrivate)
+    }
+
+    /// `records` with these private ones, which win over a shared copy.
+    private func replacingPrivate<Value: Identifiable>(
+        in records: [Value], with privateRecords: [Value], isPrivate: (Value) -> Bool
+    ) -> [Value] where Value.ID == UUID {
         let privateIDs = Set(privateRecords.map(\.id))
-        return (local ?? []).filter { !isPrivate($0) && !privateIDs.contains($0.id) } + privateRecords
+        return records.filter { !isPrivate($0) && !privateIDs.contains($0.id) } + privateRecords
     }
 
     /// Whether `current`'s private records are the ones the previous local
@@ -534,8 +859,8 @@ actor TaskStore {
         return old != nil && old == fingerprint(current)
     }
 
-    /// Writes one household's `files` locally and their `mirror` share to
-    /// iCloud (under `cloudFilename`). A `.privateOnly` save whose private
+    /// Writes `files`, one household's or a shared one, locally and their
+    /// `mirror` share to iCloud (under `cloudFilename`). A `.privateOnly` save whose private
     /// records are unchanged (`samePrivate`) leaves a newer private iCloud
     /// copy alone, even when its shared records changed: another device on
     /// this Apple ID wrote that copy, say by making a task personal, which a
@@ -546,60 +871,108 @@ actor TaskStore {
     ///
     /// `forceCloudMirror` replaces the iCloud copy whatever its date: the
     /// caller changed what belongs in it without necessarily changing the
-    /// local bytes.
-    private func writeHouseholdFiles(
-        _ files: [(name: String, local: Data, cloud: Data)],
-        householdId: UUID, mirror: TaskMirror, forceCloudMirror: Bool = false, samePrivate: () -> Bool
+    /// local bytes. It doesn't replace a copy this device hasn't read, unless
+    /// the save is `replacing` the household's data (see `CloudAccess`).
+    private func writeFiles(
+        _ files: [FileWrite], sources: [SyncedFile]? = nil, mirror: TaskMirror,
+        forceCloudMirror: Bool = false, replacing: Bool = false, samePrivate: () -> Bool
     ) throws {
-        let urls = files.map {
-            (local: scopedLocal($0.name, householdId: householdId),
-             cloud: scopedCloud(Self.cloudFilename($0.name, mirror: mirror), householdId: householdId))
+        switch try cloudAccess(for: files.map(\.file), sources: sources, replacing: replacing) {
+        case .held:
+            for write in files { try writeLocal(write.local, to: write.file.local) }
+            return
+        case .replace:
+            for write in files { try writeLocal(write.local, to: write.file.local) }
+            for write in files where hold(on: write.file.path)?.replaces != true {
+                try setHold(Hold(replaces: true), on: write.file)
+            }
+            replaceCloud(files.map { ($0.file, $0.cloud) })
+            return
+        case .open: break
         }
-        let defersToCloud = !forceCloudMirror && mirror == .privateOnly && urls.first.map { first in
-            first.cloud.map { modificationDate(of: $0) > modificationDate(of: first.local) } ?? false
+        let forced = forceCloudMirror || replacing
+        let defersToCloud = !forced && mirror == .privateOnly && files.first.map { first in
+            first.file.cloud.map { modificationDate(of: $0) > modificationDate(of: first.file.local) } ?? false
         } == true && samePrivate()
-        for (file, url) in zip(files, urls) {
+        for write in files {
+            let local = write.file.local
             if defersToCloud {
-                let date = modificationDate(of: url.local)
-                if try writeLocal(file.local, to: url.local) {
-                    try fileManager.setAttributes([.modificationDate: date], ofItemAtPath: url.local.path)
+                let date = modificationDate(of: local)
+                if try writeLocal(write.local, to: local) {
+                    try fileManager.setAttributes([.modificationDate: date], ofItemAtPath: local.path)
                 }
             } else {
-                let changed = try writeLocal(file.local, to: url.local)
-                mirrorToCloud(file.cloud, at: url.cloud, after: url.local, changed: changed || forceCloudMirror)
+                let changed = try writeLocal(write.local, to: local)
+                mirrorToCloud(write.cloud, write.file, changed: changed || forced)
             }
         }
     }
 
+    private typealias FileWrite = (file: SyncedFile, local: Data, cloud: Data)
+
+    private func fullWrite(_ data: Data, to file: SyncedFile) -> FileWrite { (file, data, data) }
+
+    /// Joins records under `mirror`. Only private ones are joined with the
+    /// private iCloud copy, as in `loadMirrored`.
+    private func joinRecords<Value: Codable & Identifiable>(
+        _ hold: Hold, mine: [Value]?, cloud: [Value], mirror: TaskMirror, isPrivate: (Value) -> Bool,
+        fromPrivateCopy: (Value) -> Value = { $0 },
+        combine: (Value, Value, Value) -> Value = { _, mine, _ in mine }
+    ) -> [Value] where Value.ID == UUID {
+        let mine = mine ?? [], original = base([Value].self, of: hold) ?? []
+        let joined = UnreadCloudMerge.records(
+            base: .init(value: original.filter(isPrivate), wasSynced: hold.baseWasSynced),
+            mine: mine.filter(isPrivate),
+            cloud: mirror == .all ? cloud : cloud.map(fromPrivateCopy).filter(isPrivate),
+            combine: combine
+        )
+        return replacingPrivate(in: mine, with: joined, isPrivate: isPrivate)
+    }
+
     func loadTasks(for householdId: UUID, mirror: TaskMirror) -> [HouseholdTask] {
-        let local = localTaskFiles(householdId)
-        let cloud = scopedCloud(Self.cloudFilename("tasks.json", mirror: mirror), householdId: householdId).map {
-            (tasks: $0, planning: scopedCloud(Self.cloudFilename("task_planning.json", mirror: mirror),
-                                              householdId: householdId) ?? $0)
+        let files = taskFiles(householdId, mirror: mirror)
+        let held = loadHeld(
+            files,
+            read: { readTasks($0[0], planning: $0[1]) },
+            join: { hold, mine, cloud in
+                joinRecords(hold, mine: mine, cloud: cloud, mirror: mirror, isPrivate: mirror.carries,
+                            combine: UnreadCloudMerge.task)
+            },
+            writes: { try taskFileWrites($0, for: householdId, mirror: mirror) }
+        )
+        let loaded = held ?? loadMirrored(mirror: mirror, isPrivate: mirror.carries) { includeCloud in
+            guard includeCloud else { return readTasks(files[0].local, planning: files[1].local).map { ($0, false) } }
+            return loadTaskFiles(loadSynced([HouseholdTask].self, files[0], validate: Self.uniqueIDs),
+                                 planning: loadSynced([TaskPlanningMetadata].self, files[1])?.value)
+                .map { ($0.tasks, $0.url != files[0].local) }
         }
-        let loaded = loadMirrored(mirror: mirror, isPrivate: mirror.carries) { includeCloud in
-            loadTaskFiles(local, cloud: includeCloud ? cloud : nil).map { ($0.tasks, $0.url != local.tasks) }
-        } ?? []
-        logger.info("Loaded \(loaded.count) tasks for household \(householdId.uuidString, privacy: .public)")
-        return loaded
+        var tasks = loaded ?? []
+        if let adopted = adoptingReplacedProfile(tasks) {
+            tasks = adopted
+            if !isExporting { saveTasks(tasks, for: householdId, mirror: mirror) }
+        }
+        logger.info("Loaded \(tasks.count) tasks for household \(householdId.uuidString, privacy: .public)")
+        return tasks
     }
 
-    /// The newest readable copy of `tasks.json`, with its planning sidecar
-    /// restored, and where it was read from.
+    /// A copy of `tasks.json` with its planning sidecar restored, and where
+    /// it was read from.
     private func loadTaskFiles(
-        _ local: (tasks: URL, planning: URL), cloud: (tasks: URL, planning: URL)?
+        _ loaded: (value: [HouseholdTask], data: Data, recovered: Bool, url: URL)?, planning: [TaskPlanningMetadata]?
     ) -> (tasks: [HouseholdTask], url: URL)? {
-        guard let loaded = loadValid([HouseholdTask].self, local: local.tasks, cloud: cloud?.tasks,
-                                     validate: { Set($0.map(\.id)).count == $0.count }) else {
-            return nil
-        }
+        guard let loaded else { return nil }
         let sourceFields = (try? decoder.decode([StoredTaskPlanningFields].self, from: loaded.data)) ?? []
-        let metadata = loadValid([TaskPlanningMetadata].self, local: local.planning, cloud: cloud?.planning)?.value ?? []
-        return (Self.restoringPlanningMetadata(loaded.value, sourceFields: sourceFields, metadata: metadata), loaded.url)
+        return (Self.restoringPlanningMetadata(loaded.value, sourceFields: sourceFields, metadata: planning ?? []), loaded.url)
     }
 
-    private func localTaskFiles(_ householdId: UUID) -> (tasks: URL, planning: URL) {
-        (scopedLocal("tasks.json", householdId: householdId), scopedLocal("task_planning.json", householdId: householdId))
+    private func readTasks(_ tasks: URL, planning: URL) -> [HouseholdTask]? {
+        loadTaskFiles(read([HouseholdTask].self, at: tasks, validate: Self.uniqueIDs),
+                      planning: read([TaskPlanningMetadata].self, at: planning)?.value)?.tasks
+    }
+
+    /// `tasks.json` and its planning sidecar, which are read and held together.
+    private func taskFiles(_ householdId: UUID, mirror: TaskMirror) -> [SyncedFile] {
+        ["tasks.json", "task_planning.json"].map { householdFile($0, householdId: householdId, mirror: mirror) }
     }
 
     private func encodedTaskFiles(_ tasks: [HouseholdTask]) throws -> (tasks: Data, planning: Data) {
@@ -618,13 +991,13 @@ actor TaskStore {
         return (try encoder.encode(tasks), try encoder.encode(metadata))
     }
 
-    /// Each task file's name, its local bytes, and its iCloud bytes.
     private func taskFileWrites(
-        _ tasks: [HouseholdTask], mirror: TaskMirror
-    ) throws -> [(name: String, local: Data, cloud: Data)] {
+        _ tasks: [HouseholdTask], for householdId: UUID, mirror: TaskMirror
+    ) throws -> [FileWrite] {
         let local = try encodedTaskFiles(tasks)
         let cloud = mirror == .all ? local : try encodedTaskFiles(tasks.filter(mirror.carries))
-        return [("tasks.json", local.tasks, cloud.tasks), ("task_planning.json", local.planning, cloud.planning)]
+        let files = taskFiles(householdId, mirror: mirror)
+        return [(files[0], local.tasks, cloud.tasks), (files[1], local.planning, cloud.planning)]
     }
 
     @discardableResult
@@ -639,10 +1012,14 @@ actor TaskStore {
         }
     }
 
-    private func writeTaskFiles(_ tasks: [HouseholdTask], for householdId: UUID, mirror: TaskMirror) throws {
-        try writeHouseholdFiles(taskFileWrites(tasks, mirror: mirror), householdId: householdId, mirror: mirror) {
+    private func writeTaskFiles(
+        _ tasks: [HouseholdTask], for householdId: UUID, mirror: TaskMirror, replacing: Bool = false
+    ) throws {
+        try writeFiles(taskFileWrites(tasks, for: householdId, mirror: mirror), mirror: mirror, replacing: replacing) {
             samePrivateRecords(tasks.filter(mirror.carries),
-                               asIn: loadTaskFiles(localTaskFiles(householdId), cloud: nil)?.tasks.filter(mirror.carries))
+                               asIn: readTasks(scopedLocal("tasks.json", householdId: householdId),
+                                               planning: scopedLocal("task_planning.json", householdId: householdId))?
+                                   .filter(mirror.carries))
         }
     }
 
@@ -695,14 +1072,30 @@ actor TaskStore {
     // MARK: - Profile
 
     func loadProfile() -> UserProfile {
-        let cloud = cloudURL(for: "profile.json")
-        guard let loaded = loadValid(UserProfile.self, local: profileURL, cloud: cloud) else {
+        let file = globalFile(Self.profileFilename)
+        let held = loadHeld(
+            [file],
+            read: { read(UserProfile.self, at: $0[0])?.value },
+            join: { hold, mine, cloud in
+                mine.map { UnreadCloudMerge.profile(base: base(UserProfile.self, of: hold), mine: $0, cloud: cloud) } ?? cloud
+            },
+            willSave: { profile, mine in
+                guard let mine, mine.id != profile.id else { return }
+                try recordReplacedProfile(mine.id, by: profile.id)
+                try setAside(file.local)
+            },
+            writes: { [fullWrite(try encoder.encode($0), to: file)] }
+        )
+        let loaded = held.map { $0.map { (value: $0, recovered: false) } }
+            ?? loadSynced(UserProfile.self, file).map { (value: $0.value, recovered: $0.recovered) }
+        guard let loaded else {
             var profile = UserProfile()
             profile.name = UserProfile.defaultPlayerName()
             // Missing data is a fresh install; unreadable data needs recovery.
-            // Do not replace the latter with a newly generated identity.
-            if !fileManager.fileExists(atPath: profileURL.path),
-               cloud.map({ !fileManager.fileExists(atPath: $0.path) }) ?? true {
+            // Do not replace the latter with a newly generated identity. One
+            // iCloud hasn't delivered yet only stands in for the user's own.
+            if !fileManager.fileExists(atPath: file.local.path),
+               isUnread(file) || file.cloud.map({ !fileManager.fileExists(atPath: $0.path) }) ?? true {
                 saveProfile(profile)
             }
             return profile
@@ -719,9 +1112,45 @@ actor TaskStore {
     }
 
     @discardableResult
-    func saveProfile(_ profile: UserProfile) -> Bool {
+    func saveProfile(_ profile: UserProfile, replacing: Bool = false) -> Bool {
         guard let data = try? encoder.encode(profile) else { return false }
-        return dualWrite(data, local: profileURL, filename: "profile.json")
+        return saveGlobal(data, Self.profileFilename, replacing: replacing)
+    }
+
+    /// The stand-in profile's chores and completions become the user's own,
+    /// and the next load takes it out of the households.
+    private func recordReplacedProfile(_ standIn: UUID, by id: UUID) throws {
+        var state = loadDeviceState()
+        state.replacedProfileIDs = (state.replacedProfileIDs ?? [:]).merging([standIn: id]) { $1 }
+        state.pendingRemovedProfileIDs = (state.pendingRemovedProfileIDs ?? []).union([standIn])
+        guard writeDeviceState(state) else { throw StorageError.verificationFailed }
+    }
+
+    private var replacedProfileIDs: [UUID: UUID]? { exportedProfileIDs ?? loadDeviceState().replacedProfileIDs }
+
+    /// `tasks` with the stand-in's ids replaced; nil when none has one. The
+    /// caller saves the result: other devices don't know the stand-in.
+    private func adoptingReplacedProfile(_ tasks: [HouseholdTask]) -> [HouseholdTask]? {
+        guard let replaced = replacedProfileIDs, tasks.contains(where: {
+            $0.createdBy.map { replaced[$0] != nil } ?? false || $0.defaultAssigneeId.map { replaced[$0] != nil } ?? false
+        }) else { return nil }
+        return tasks.map { task in
+            var task = task
+            if let id = task.createdBy.flatMap({ replaced[$0] }) { task.createdBy = id }
+            if let id = task.defaultAssigneeId.flatMap({ replaced[$0] }) { task.defaultAssigneeId = id }
+            return task
+        }
+    }
+
+    private func adoptingReplacedProfile(_ completions: [TaskCompletion]) -> [TaskCompletion]? {
+        guard let replaced = replacedProfileIDs, completions.contains(where: {
+            $0.profileId.map { replaced[$0] != nil } ?? false
+        }) else { return nil }
+        return completions.map { completion in
+            var completion = completion
+            if let id = completion.profileId.flatMap({ replaced[$0] }) { completion.profileId = id }
+            return completion
+        }
     }
 
     // MARK: - Completions
@@ -734,36 +1163,55 @@ actor TaskStore {
     // once as `completions.json.pre-split`); its next save moves it.
 
     private static let completionsFilename = "completions.json"
-    private static func uniqueIDs(_ completions: [TaskCompletion]) -> Bool { Set(completions.map(\.id)).count == completions.count }
+    private static func uniqueIDs<Value: Identifiable>(_ values: [Value]) -> Bool { Set(values.map(\.id)).count == values.count }
 
     /// Bytes last written per household history file, so an unchanged
     /// household costs no disk read on save.
     private var writtenCompletions: [UUID: Data] = [:]
 
     private func loadHouseholdCompletions(_ householdId: UUID, mirror: TaskMirror) -> [TaskCompletion]? {
-        let local = scopedLocal(Self.completionsFilename, householdId: householdId)
-        let cloud = scopedCloud(Self.cloudFilename(Self.completionsFilename, mirror: mirror), householdId: householdId)
-        return loadMirrored(mirror: mirror, isPrivate: mirror.carries, fromPrivateCopy: \.asPersonal) {
-            loadValid([TaskCompletion].self, local: local, cloud: $0 ? cloud : nil, validate: Self.uniqueIDs)
-                .map { ($0.value, $0.url != local) }
+        let file = householdFile(Self.completionsFilename, householdId: householdId, mirror: mirror)
+        if let held = loadHeldCompletions(file, mirror: mirror) { return held }
+        return loadMirrored(mirror: mirror, isPrivate: mirror.carries, fromPrivateCopy: \.asPersonal) { includeCloud in
+            let loaded = includeCloud
+                ? loadSynced([TaskCompletion].self, file, validate: Self.uniqueIDs)
+                : read([TaskCompletion].self, at: file.local, validate: Self.uniqueIDs)
+            return loaded.map { ($0.value, $0.url != file.local) }
         }
+    }
 
+    private func loadHeldCompletions(_ file: SyncedFile, mirror: TaskMirror) -> [TaskCompletion]?? {
+        loadHeld(
+            [file],
+            read: { read([TaskCompletion].self, at: $0[0], validate: Self.uniqueIDs)?.value },
+            join: { hold, mine, cloud in
+                joinRecords(hold, mine: mine, cloud: cloud, mirror: mirror, isPrivate: mirror.carries, fromPrivateCopy: \.asPersonal)
+            },
+            writes: { [try completionsWrite($0, to: file, mirror: mirror)] }
+        )
+    }
+
+    private func completionsWrite(_ completions: [TaskCompletion], to file: SyncedFile, mirror: TaskMirror) throws -> FileWrite {
+        let data = try compactEncoder.encode(completions)
+        return (file, data, mirror == .all ? data : try compactEncoder.encode(completions.filter(mirror.carries)))
     }
 
     /// A household whose history iCloud holds but has not downloaded yet.
     /// Its history stays in the global file until it can be read, so a save
-    /// can't replace it with an empty list.
+    /// can't replace it with an empty list. Already held history needs no
+    /// such detour.
     private func isDownloadingCompletions(_ householdId: UUID, mirror: TaskMirror) -> Bool {
-        guard let root = iCloudURL else { return false }
-        return isUndownloaded(Self.cloudFilename(Self.completionsFilename, mirror: mirror),
-                              in: Self.householdDir(householdId, in: root))
+        let file = householdFile(Self.completionsFilename, householdId: householdId, mirror: mirror)
+        guard let cloud = file.cloud, !isHeld(file.path) else { return false }
+        return isUndownloaded(cloud)
     }
 
     /// Every completion: each listed household's own file, plus the global
     /// file's history for households without one yet and for none.
     func loadCompletions(mirrors: [UUID: TaskMirror]) -> [TaskCompletion] {
-        let global = loadValid([TaskCompletion].self, local: completionsURL,
-                               cloud: cloudURL(for: Self.completionsFilename), validate: Self.uniqueIDs)?.value ?? []
+        let globalFile = globalFile(Self.completionsFilename)
+        let global = (loadHeldCompletions(globalFile, mirror: .all)
+            ?? loadSynced([TaskCompletion].self, globalFile, validate: Self.uniqueIDs)?.value) ?? []
         var split = Set<UUID>()
         var loaded: [TaskCompletion] = []
         writtenCompletions = [:]
@@ -778,7 +1226,10 @@ actor TaskStore {
             let copy = completionsURL.appendingPathExtension("pre-split")
             if !fileManager.fileExists(atPath: copy.path) { try? fileManager.copyItem(at: completionsURL, to: copy) }
         }
-        return loaded + fromGlobal
+        let all = loaded + fromGlobal
+        guard let adopted = adoptingReplacedProfile(all) else { return all }
+        if !isExporting { saveCompletions(adopted, mirrors: mirrors) }
+        return adopted
     }
 
     @discardableResult
@@ -790,19 +1241,19 @@ actor TaskStore {
         // The history grows without bound; skip pretty-printing it.
         for (householdId, mirror) in writable {
             let own = byHousehold[householdId] ?? []
-            let local = scopedLocal(Self.completionsFilename, householdId: householdId)
+            let file = householdFile(Self.completionsFilename, householdId: householdId, mirror: mirror)
             do {
                 let data = try compactEncoder.encode(own)
                 // A restore must verify even a cached file and explicitly
                 // replace history that exists only in iCloud with an empty list.
                 if !restoring {
                     guard writtenCompletions[householdId] != data else { continue }
-                    if own.isEmpty, !fileManager.fileExists(atPath: local.path) { continue }
+                    if own.isEmpty, !fileManager.fileExists(atPath: file.local.path) { continue }
                 }
                 let cloud = mirror == .all ? data : try compactEncoder.encode(own.filter(mirror.carries))
-                try writeHouseholdFiles([(Self.completionsFilename, data, cloud)], householdId: householdId, mirror: mirror) {
+                try writeFiles([(file, data, cloud)], mirror: mirror, replacing: restoring) {
                     samePrivateRecords(own.filter(mirror.carries),
-                                       asIn: loadValid([TaskCompletion].self, local: local, cloud: nil)?.value.filter(mirror.carries))
+                                       asIn: loadValid([TaskCompletion].self, local: file.local, cloud: nil)?.value.filter(mirror.carries))
                 }
                 writtenCompletions[householdId] = data
             } catch {
@@ -812,7 +1263,7 @@ actor TaskStore {
         }
         let global = completions.filter { $0.householdId.map { writable[$0] == nil } ?? true }
         guard let data = try? compactEncoder.encode(global) else { return false }
-        return dualWrite(data, local: completionsURL, filename: Self.completionsFilename) && savedAll
+        return saveGlobal(data, Self.completionsFilename, replacing: restoring) && savedAll
     }
 
     // MARK: - Supply Stock (legacy flat — migration only)
@@ -837,35 +1288,56 @@ actor TaskStore {
         mirror: TaskMirror,
         sharedSupplies: Set<String> = []
     ) -> [String: SupplyStock] {
-        let local = scopedLocal(Self.supplyStockFilename, householdId: householdId)
-        let legacyCloud = scopedCloud(Self.supplyStockFilename, householdId: householdId)
+        let file = householdFile(Self.supplyStockFilename, householdId: householdId, mirror: mirror)
+        let source = supplyStockSource(householdId, mirror: mirror)
+        let isPrivate: (String) -> Bool = { mirror == .all || !sharedSupplies.contains($0) }
+        let held = loadHeld(
+            [file], sources: [source],
+            read: { read([String: SupplyStock].self, at: $0[0])?.value },
+            join: { hold, mine, cloud in
+                var mine = mine ?? [:]
+                let original = base([String: SupplyStock].self, of: hold) ?? [:]
+                if source.path != file.path {
+                    mine.merge(cloud.filter { !isPrivate($0.key) }) { kept, _ in kept }
+                }
+                return mine.filter { !isPrivate($0.key) }.merging(UnreadCloudMerge.supplyStock(
+                    base: .init(value: original.filter { isPrivate($0.key) }, wasSynced: hold.baseWasSynced),
+                    mine: mine.filter { isPrivate($0.key) },
+                    cloud: cloud.filter { isPrivate($0.key) }
+                )) { $1 }
+            },
+            writes: { [try supplyStockWrite($0, to: file, mirror: mirror, sharedSupplies: sharedSupplies)] }
+        )
+        if let held { return held ?? [:] }
         guard mirror == .privateOnly else {
-            return loadValid([String: SupplyStock].self, local: local, cloud: legacyCloud)?.value ?? [:]
+            return loadSynced([String: SupplyStock].self, file)?.value ?? [:]
         }
-        let privateName = Self.cloudFilename(Self.supplyStockFilename, mirror: .privateOnly)
-        let privateCloud = scopedCloud(privateName, householdId: householdId)
-        let localStock = loadValid([String: SupplyStock].self, local: local, cloud: nil)?.value ?? [:]
-        let hasPrivateCloud = iCloudURL.map { root in
-            let entry = cloudEntry(privateName, in: Self.householdDir(householdId, in: root))
-            return entry.file || entry.placeholder
-        } ?? false
-        guard hasPrivateCloud else {
-            // Upgrade path: before any `.privateOnly` save writes
-            // `private_supply_stock.json`, read legacy `supply_stock.json` once
-            // for private supplies and any shared supply missing locally, while
-            // preserving existing local values for shared supplies.
-            let newest = loadValid([String: SupplyStock].self, local: local, cloud: legacyCloud)?.value ?? localStock
-            let legacyOnlyShared = newest.filter { sharedSupplies.contains($0.key) && localStock[$0.key] == nil }
-            let sharedStock = localStock.filter { sharedSupplies.contains($0.key) }
-            let privateStock = newest.filter { !sharedSupplies.contains($0.key) }
-            return legacyOnlyShared
-                .merging(sharedStock) { _, localValue in localValue }
-                .merging(privateStock) { _, privateValue in privateValue }
+        let localStock = read([String: SupplyStock].self, at: file.local)?.value ?? [:]
+        let newest = loadSynced([String: SupplyStock].self, source)?.value ?? localStock
+        // Upgrade path: a shared supply missing locally is taken from the
+        // legacy copy; the private one holds none.
+        let legacyOnlyShared = source.path == file.path ? [:] : newest.filter {
+            sharedSupplies.contains($0.key) && localStock[$0.key] == nil
         }
-        let newest = loadValid([String: SupplyStock].self, local: local, cloud: privateCloud)?.value ?? localStock
-        let sharedStock = localStock.filter { sharedSupplies.contains($0.key) }
-        let privateStock = newest.filter { !sharedSupplies.contains($0.key) }
-        return sharedStock.merging(privateStock) { _, privateValue in privateValue }
+        return legacyOnlyShared
+            .merging(localStock.filter { sharedSupplies.contains($0.key) }) { $1 }
+            .merging(newest.filter { !sharedSupplies.contains($0.key) }) { $1 }
+    }
+
+    /// The iCloud file a household's supply levels load from. Before any
+    /// `.privateOnly` save writes `private_supply_stock.json`, that is the
+    /// legacy `supply_stock.json`.
+    private func supplyStockSource(_ householdId: UUID, mirror: TaskMirror) -> SyncedFile {
+        let usesLegacy = mirror == .privateOnly && !hasPrivateSupplyStockMirror(for: householdId)
+        return householdFile(Self.supplyStockFilename, householdId: householdId, mirror: usesLegacy ? .all : mirror)
+    }
+
+    private func supplyStockWrite(
+        _ stock: [String: SupplyStock], to file: SyncedFile, mirror: TaskMirror, sharedSupplies: Set<String>
+    ) throws -> FileWrite {
+        let local = try encoder.encode(stock)
+        let cloud = mirror == .all ? local : try encoder.encode(stock.filter { !sharedSupplies.contains($0.key) })
+        return (file, local, cloud)
     }
 
     /// Local only: see `CloudSyncState`.
@@ -884,18 +1356,20 @@ actor TaskStore {
         for householdId: UUID,
         mirror: TaskMirror,
         sharedSupplies: Set<String>,
-        forceMirrorUpdate: Bool = false
+        forceMirrorUpdate: Bool = false,
+        replacing: Bool = false
     ) throws {
-        let localData = try encoder.encode(stock)
-        let privateStock = stock.filter { !sharedSupplies.contains($0.key) }
-        let cloudData = mirror == .all ? localData : try encoder.encode(privateStock)
-        let localURL = scopedLocal(Self.supplyStockFilename, householdId: householdId)
-        try writeHouseholdFiles([(Self.supplyStockFilename, localData, cloudData)],
-                                householdId: householdId, mirror: mirror, forceCloudMirror: forceMirrorUpdate) {
-            guard let previous = loadValid([String: SupplyStock].self, local: localURL, cloud: nil)?.value else {
+        let file = householdFile(Self.supplyStockFilename, householdId: householdId, mirror: mirror)
+        try writeFiles(
+            [supplyStockWrite(stock, to: file, mirror: mirror, sharedSupplies: sharedSupplies)],
+            sources: [supplyStockSource(householdId, mirror: mirror)], mirror: mirror,
+            forceCloudMirror: forceMirrorUpdate, replacing: replacing
+        ) {
+            guard let previous = read([String: SupplyStock].self, at: file.local)?.value else {
                 return false
             }
-            return previous.filter { !sharedSupplies.contains($0.key) } == privateStock
+            let isPersonal: (String, SupplyStock) -> Bool = { name, _ in !sharedSupplies.contains(name) }
+            return previous.filter(isPersonal) == stock.filter(isPersonal)
         }
     }
 
@@ -905,7 +1379,8 @@ actor TaskStore {
         for householdId: UUID,
         mirror: TaskMirror,
         sharedSupplies: Set<String> = [],
-        forceMirrorUpdate: Bool = false
+        forceMirrorUpdate: Bool = false,
+        replacing: Bool = false
     ) -> Bool {
         do {
             try writeSupplyStock(
@@ -913,7 +1388,8 @@ actor TaskStore {
                 for: householdId,
                 mirror: mirror,
                 sharedSupplies: sharedSupplies,
-                forceMirrorUpdate: forceMirrorUpdate
+                forceMirrorUpdate: forceMirrorUpdate,
+                replacing: replacing
             )
             return true
         } catch {
@@ -929,6 +1405,9 @@ actor TaskStore {
     private struct DeviceState: Codable {
         var activeHouseholdId: UUID?
         var pendingRemovedProfileIDs: Set<UUID>?
+        /// Profiles that stood in for the user's own while it was downloading,
+        /// by the id that replaced them.
+        var replacedProfileIDs: [UUID: UUID]?
     }
 
     private func loadDeviceState() -> DeviceState {
@@ -990,7 +1469,21 @@ actor TaskStore {
             adoptRemoteIndexOverBootstrap()
             return remote.value
         }
-        return loadValid(HouseholdIndex.self, local: householdIndexURL, cloud: cloudURL(for: Self.indexFilename), validate: validate)?.value
+        let file = globalFile(Self.indexFilename)
+        // While the bootstrap waits, its own rules keep it off iCloud.
+        let held = isAwaitingCloudReconciliation ? nil : loadHeld(
+            [file],
+            read: { read(HouseholdIndex.self, at: $0[0], validate: validate)?.value },
+            join: { hold, mine, cloud in
+                mine.map {
+                    UnreadCloudMerge.index(
+                        base: .init(value: base(HouseholdIndex.self, of: hold), wasSynced: hold.baseWasSynced), mine: $0, cloud: cloud
+                    )
+                } ?? cloud
+            },
+            writes: { [fullWrite(try encoder.encode($0), to: file)] }
+        )
+        return held ?? loadSynced(HouseholdIndex.self, file, validate: validate)?.value
     }
 
     #if DEBUG
@@ -1013,13 +1506,14 @@ actor TaskStore {
         #endif
         saveDeviceState(activeHouseholdId: index.activeHouseholdId)
         guard let data = try? encoder.encode(index) else { return false }
-        return dualWrite(data, local: householdIndexURL, filename: Self.indexFilename)
+        return saveGlobal(data, Self.indexFilename)
     }
 
     /// A pending index can be replaced wholesale by the downloaded one.
     /// Check before accepting an invitation and again at the commit boundary.
+    /// Joining as a stand-in profile would leave it in the other household.
     func requireReconciledIndexForInvitation() throws {
-        if isAwaitingCloudReconciliation {
+        if isAwaitingCloudReconciliation || isMissing([globalFile(Self.profileFilename)]) {
             throw IncomingHouseholdShareError.awaitingHouseholdIndex
         }
     }
@@ -1028,10 +1522,8 @@ actor TaskStore {
     /// active home; otherwise a relaunch can lose an apparently successful join.
     func saveHouseholdIndexReliably(_ index: HouseholdIndex) throws {
         try requireReconciledIndexForInvitation()
-        let data = try encoder.encode(index)
-        let changed = try writeLocal(data, to: householdIndexURL)
+        try writeGlobal(encoder.encode(index), Self.indexFilename)
         saveDeviceState(activeHouseholdId: index.activeHouseholdId)
-        mirrorToCloud(data, at: cloudURL(for: Self.indexFilename), after: householdIndexURL, changed: changed)
     }
 
     /// Erases a removed household's folders, here and in iCloud, and its
@@ -1046,6 +1538,7 @@ actor TaskStore {
             if answering(cloud) { folders.append(cloud) } else { reachesICloud = false }
         }
         for folder in folders { try? fileManager.removeItem(at: folder) }
+        try? fileManager.removeItem(at: Self.householdDir(householdId, in: holdsURL))
         let foldersErased = !folders.contains { fileManager.fileExists(atPath: $0.path) }
         let copiesErased = eraseFromKeptCompletions(householdId)
         let erased = reachesICloud && foldersErased && copiesErased
@@ -1198,11 +1691,26 @@ actor TaskStore {
         }
     }
 
+    private var isExporting = false
+    /// The replacement an export sees before a load has recorded it.
+    private var exportedProfileIDs: [UUID: UUID]?
+
     func exportBackup(householdId: UUID, mirrors: [UUID: TaskMirror]) -> Data? {
         // Nothing read here reaches the open workspace, so it still has to
         // load any newer iCloud copy.
-        let known = knownDates
-        defer { knownDates = known }
+        let known = (knownDates, failedReads, unreadPaths, absentPaths, syncedData)
+        isExporting = true
+        defer {
+            (knownDates, failedReads, unreadPaths, absentPaths, syncedData) = known
+            isExporting = false
+            exportedProfileIDs = nil
+        }
+        let profileFile = globalFile(Self.profileFilename)
+        let standIn = isHeld(profileFile.path) ? read(UserProfile.self, at: profileFile.local)?.value.id : nil
+        let profile = loadProfile()
+        if let standIn, standIn != profile.id {
+            exportedProfileIDs = (loadDeviceState().replacedProfileIDs ?? [:]).merging([standIn: profile.id]) { $1 }
+        }
         let mirror = mirrors[householdId] ?? .all
         let exportedTasks = loadTasks(for: householdId, mirror: mirror)
         let sharedSupplies = DataStore.sharedSupplyNames(in: exportedTasks)
@@ -1210,7 +1718,7 @@ actor TaskStore {
             version: AppBackup.currentVersion,
             exported: ISO8601DateFormatter().string(from: Date()),
             tasks: exportedTasks,
-            profile: loadProfile(),
+            profile: profile,
             completions: loadCompletions(mirrors: mirrors),
             householdId: householdId,
             supplyStock: loadSupplyStock(for: householdId, mirror: mirror, sharedSupplies: sharedSupplies)
@@ -1244,6 +1752,8 @@ actor TaskStore {
 
     func importBackup(_ backup: AppBackup, householdId: UUID, mirrors: [UUID: TaskMirror]) throws {
         guard backup.isValid else { throw BackupImportError.invalidFile }
+        // The synced index would replace the household imported into.
+        guard !isAwaitingCloudReconciliation else { throw BackupImportError.awaitingHouseholds }
         // Ordinary saves defer pending history to the global file, but the
         // downloaded file would later take precedence over a restore.
         guard !mirrors.contains(where: { isDownloadingCompletions($0.key, mirror: $0.value) }) else {
@@ -1258,12 +1768,12 @@ actor TaskStore {
         let destinationMirror = mirrors[householdId] ?? .all
         let destinationSharedSupplies = DataStore.sharedSupplyNames(in: sanitized.tasks)
         do {
-            try writeTaskFiles(sanitized.tasks, for: householdId, mirror: destinationMirror)
+            try writeTaskFiles(sanitized.tasks, for: householdId, mirror: destinationMirror, replacing: true)
         } catch {
             logger.error("Could not restore tasks: \(error.localizedDescription)")
             throw BackupImportError.saveFailed
         }
-        guard saveProfile(sanitized.profile),
+        guard saveProfile(sanitized.profile, replacing: true),
               saveCompletions(rescopedCompletions, mirrors: mirrors, restoring: true),
               sanitized.supplyStock.map({
                   saveSupplyStock(
@@ -1271,7 +1781,8 @@ actor TaskStore {
                       for: householdId,
                       mirror: destinationMirror,
                       sharedSupplies: destinationSharedSupplies,
-                      forceMirrorUpdate: true
+                      forceMirrorUpdate: true,
+                      replacing: true
                   )
               }) ?? true else {
             throw BackupImportError.saveFailed
@@ -1286,7 +1797,11 @@ actor TaskStore {
         let localCleared = removeAllItems(in: documentsURL)
         let cloudCleared = iCloudURL.map { removeAllItems(in: $0) } ?? (configuredICloudURL == nil)
         unreadableFiles.removeAll()
+        absentPaths = []
         knownDates = [:]
+        failedReads = []
+        unreadPaths = []
+        syncedData = [:]
         writtenCompletions = [:]
         lastSavedActiveHouseholdId = nil
         reconciliationMarkerExists = false

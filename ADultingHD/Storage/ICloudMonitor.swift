@@ -40,6 +40,7 @@ final class ICloudMonitor {
     private let isRunningUnitTests: () -> Bool
     private let queryFactory: @Sendable () -> any MetadataQuerying
     private let checkICloudAvailability: @Sendable () -> Bool
+    private let requestDownload: @Sendable (URL) -> Void
     private let notificationCenter: NotificationCenter
     private let debounceInterval: TimeInterval
     private let writeSuppressionWindow: TimeInterval
@@ -64,6 +65,9 @@ final class ICloudMonitor {
         checkICloudAvailability: @escaping @Sendable () -> Bool = {
             FileManager.default.url(forUbiquityContainerIdentifier: CloudConfig.containerID) != nil
         },
+        requestDownload: @escaping @Sendable (URL) -> Void = {
+            try? FileManager.default.startDownloadingUbiquitousItem(at: $0)
+        },
         notificationCenter: NotificationCenter = .default,
         debounceInterval: TimeInterval = 2.0,
         writeSuppressionWindow: TimeInterval = 5.0
@@ -71,6 +75,7 @@ final class ICloudMonitor {
         self.isRunningUnitTests = isRunningUnitTests
         self.queryFactory = queryFactory
         self.checkICloudAvailability = checkICloudAvailability
+        self.requestDownload = requestDownload
         self.notificationCenter = notificationCenter
         self.debounceInterval = debounceInterval
         self.writeSuppressionWindow = writeSuppressionWindow
@@ -131,13 +136,7 @@ final class ICloudMonitor {
                 object: query,
                 queue: queryQueue
             ) { [weak self] _ in
-                guard let query = self?.query else { return }
-                query.disableUpdates()
-                // Trigger download for any evicted iCloud placeholders — covers
-                // fresh installs where files exist in iCloud but haven't been
-                // downloaded to this device yet.
-                Self.triggerEvictedDownloads(from: query.results)
-                query.enableUpdates()
+                self?.requestMissingDownloads()
                 Task { @MainActor in
                     self?.queryDidFinishGathering()
                 }
@@ -148,6 +147,8 @@ final class ICloudMonitor {
                 object: query,
                 queue: queryQueue
             ) { [weak self] _ in
+                // A file can be listed only after the initial gather.
+                self?.requestMissingDownloads()
                 Task { @MainActor in
                     self?.queryDidUpdate()
                 }
@@ -170,15 +171,20 @@ final class ICloudMonitor {
         }
     }
 
-    private nonisolated static func triggerEvictedDownloads(from results: [Any]) {
-        guard let items = results as? [NSMetadataItem] else { return }
-        let fm = FileManager.default
+    /// Starts downloading the files iCloud lists but hasn't put on this
+    /// device, as on a fresh install. Call on `queryQueue`.
+    private nonisolated func requestMissingDownloads() {
+        guard let query else { return }
+        query.disableUpdates()
+        defer { query.enableUpdates() }
+        guard let items = query.results as? [NSMetadataItem] else { return }
         for item in items {
             let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String
             guard status == NSMetadataUbiquitousItemDownloadingStatusNotDownloaded,
+                  item.value(forAttribute: NSMetadataUbiquitousItemIsDownloadingKey) as? Bool != true,
                   let path = item.value(forAttribute: NSMetadataItemPathKey) as? String else { continue }
             let url = URL(fileURLWithPath: path)
-            try? fm.startDownloadingUbiquitousItem(at: url)
+            requestDownload(url)
             logger.info("☁️ triggered download for evicted iCloud file: \(url.lastPathComponent, privacy: .public)")
         }
     }

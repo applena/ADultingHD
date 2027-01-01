@@ -118,10 +118,12 @@ final class HouseholdWorkspaceStore {
         next.resume()
     }
 
+    /// `profile` is added to the household that opens; nil leaves its members
+    /// alone while the user's own profile hasn't loaded.
     func commit(
         _ transition: Transition,
         to currentIndex: HouseholdIndex,
-        profile: UserProfile
+        profile: UserProfile?
     ) async -> Snapshot {
         var index = currentIndex
         var removedIDs: [UUID] = []
@@ -204,11 +206,11 @@ final class HouseholdWorkspaceStore {
     /// Returns true when the household was inserted rather than updated.
     private func upsert(
         _ household: Household,
-        profile: UserProfile,
+        profile: UserProfile?,
         in index: inout HouseholdIndex
     ) -> Bool {
         var household = household
-        household.upsertMember(profile)
+        if let profile { household.upsertMember(profile) }
 
         if let householdIndex = index.households.firstIndex(where: { $0.id == household.id }) {
             index.households[householdIndex] = household
@@ -219,11 +221,11 @@ final class HouseholdWorkspaceStore {
     }
 
     private func upsert(
-        profile: UserProfile,
+        profile: UserProfile?,
         in index: inout HouseholdIndex,
         householdID: UUID
     ) {
-        guard let householdIndex = index.households.firstIndex(where: { $0.id == householdID }) else { return }
+        guard let profile, let householdIndex = index.households.firstIndex(where: { $0.id == householdID }) else { return }
         index.households[householdIndex].upsertMember(profile)
     }
 
