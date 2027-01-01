@@ -546,6 +546,7 @@ final class TaskMirrorTests: XCTestCase {
         try FileManager.default.removeItem(at: privateURL)
         await pull(adding: "Bleach", level: .out)
 
-        XCTAssertEqual(try privateStock(in: cloud, household: household.id), ["Journal ink": .inStock])
+        XCTAssertEqual(try privateStock(in: cloud, household: household.id), ["Journal ink": .out],
+                       "The first pull took in the level the other device set")
     }
 }

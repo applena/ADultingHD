@@ -10,12 +10,13 @@ extension DataStore {
     /// Run a user-initiated mutation only if the household that originated
     /// the action is still active when its serialized turn begins. Reloads or
     /// switches queued ahead of the action can otherwise redirect a stale
-    /// task/supply value into a different household.
+    /// task/supply value into a different household. The mutation may find
+    /// newer data than the caller saw, so it looks up its records itself.
     func mutateActiveWorkspace(
         expectedHouseholdID: UUID,
         _ mutation: @MainActor () async -> Void
     ) async {
-        await householdWorkspaceStore.withSerializedAccess {
+        await withCurrentWorkspace {
             guard activeHouseholdId == expectedHouseholdID else { return }
             await mutation()
         }
@@ -193,7 +194,8 @@ extension DataStore {
     /// milestones shouldn't bury the screen in celebrations. Does nothing
     /// before the workspace loads; loading runs it itself.
     func unlockEarnedAchievements() async {
-        await householdWorkspaceStore.withSerializedAccess {
+        guard isLoaded else { return }
+        await withCurrentWorkspace {
             await unlockEarnedAchievementsWhileSerialized()
         }
     }
@@ -235,13 +237,15 @@ extension DataStore {
     func toggleTask(_ task: HouseholdTask) async {
         let expectedHouseholdID = activeHouseholdId
         await mutateActiveWorkspace(expectedHouseholdID: expectedHouseholdID) {
-            await toggleTaskWhileSerialized(task)
+            // The opposite of what the user saw: if another device already
+            // paused the chore, tapping "Pause" must not resume it.
+            await setTaskActiveWhileSerialized(!task.isActive, id: task.id)
         }
     }
 
-    private func toggleTaskWhileSerialized(_ task: HouseholdTask) async {
-        if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
-            tasks[idx].isActive.toggle()
+    private func setTaskActiveWhileSerialized(_ isActive: Bool, id: UUID) async {
+        if let idx = tasks.firstIndex(where: { $0.id == id }) {
+            tasks[idx].isActive = isActive
             syncReminder(for: tasks[idx])
             await persistActiveTasksWhileSerialized(pendingEditTaskID: tasks[idx].isPersonal ? nil : tasks[idx].id)
         }
@@ -336,6 +340,7 @@ extension DataStore {
             let previousIsPersonal = previousTask.isPersonal
             let previousSupplies = previousTask.supplies
             var updated = normalizePersonalAssignment(task)
+            keepCompletionProgress(of: previousTask, in: &updated)
             if previousTask.recurrenceRule != updated.recurrenceRule {
                 // Editing the recurrence rule of a task that's never been
                 // completed gives it a fresh start instead of re-anchoring to
@@ -377,6 +382,27 @@ extension DataStore {
                 await persistActiveTasksWhileSerialized()
             }
         }
+    }
+
+    /// An edit form saves the whole task it was opened with. Only completing
+    /// and undoing change `lastCompleted`, so one that happened meanwhile
+    /// stays, and so does its effect on the one-off date it used up or
+    /// restored. A date chosen in the form wins.
+    private func keepCompletionProgress(of current: HouseholdTask, in edited: inout HouseholdTask) {
+        guard edited.lastCompleted != current.lastCompleted else { return }
+        let wasUndone = (edited.lastCompleted ?? .distantPast) > (current.lastCompleted ?? .distantPast)
+        edited.lastCompleted = current.lastCompleted
+        if wasUndone {
+            edited.scheduledOverrideDate = edited.scheduledOverrideDate ?? current.scheduledOverrideDate
+            return
+        }
+        guard let date = edited.scheduledOverrideDate,
+              let completion = completions.first(where: {
+                  $0.taskId == current.id && $0.completedAt == current.lastCompleted
+              }),
+              let usedDate = completion.oneTimeDueDate,
+              Calendar.current.isDate(date, inSameDayAs: usedDate) else { return }
+        edited.scheduledOverrideDate = current.scheduledOverrideDate
     }
 
     /// Moving a supply into or out of the shared set changes what the private
@@ -521,7 +547,7 @@ extension DataStore {
     /// Owns and equips an item without debiting coins. The single place avatar
     /// acquisition happens, so any future side effect applies to every path.
     func grantAvatarItem(_ item: AvatarItem) async {
-        await householdWorkspaceStore.withSerializedAccess {
+        await withCurrentWorkspace {
             await grantAvatarItemWhileSerialized(item)
         }
     }
@@ -533,15 +559,18 @@ extension DataStore {
     }
 
     func purchaseAvatarItem(_ item: AvatarItem) async {
-        await householdWorkspaceStore.withSerializedAccess {
-            guard profile.coins >= item.cost else { return }
-            profile.coins -= item.cost
+        await withCurrentWorkspace {
+            // Another device may have bought it, or spent the coins.
+            if !profile.avatarState.owns(item.id) {
+                guard profile.coins >= item.cost else { return }
+                profile.coins -= item.cost
+            }
             await grantAvatarItemWhileSerialized(item)
         }
     }
 
     func equipAvatarItem(_ item: AvatarItem) async {
-        await householdWorkspaceStore.withSerializedAccess {
+        await withCurrentWorkspace {
             profile.avatarState.equip(item)
             await saveCurrentWorkspaceWhileSerialized()
         }
