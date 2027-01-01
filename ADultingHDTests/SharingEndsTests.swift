@@ -9,13 +9,9 @@ final class SharingEndsTests: XCTestCase {
     private let owned = FakeRecordDatabase()
     private let joined = FakeRecordDatabase()
 
-    private func chore(_ name: String, personal: Bool = false, supplies: [String] = []) -> HouseholdTask {
-        var task = HouseholdTask(
-            id: UUID(), name: name, description: "", room: nil, frequency: .daily,
-            estimatedMinutes: 10, difficulty: .easy, supplies: supplies, isActive: true
-        )
-        task.isPersonal = personal
-        return task
+    private func completion(_ name: String, taskID: UUID, in home: UUID) -> TaskCompletion {
+        TaskCompletion(id: UUID(), taskId: taskID, taskName: name, completedAt: Date(), xpEarned: 10,
+                       streakBonus: 0, notes: nil, householdId: home)
     }
 
     /// A phone with a shared home open, holding a shared and a personal
@@ -61,6 +57,9 @@ final class SharingEndsTests: XCTestCase {
         await seed.saveProfile(player)
         await seed.saveTasks([chore("Chop wood")], for: cabin.id, mirror: .all)
 
+        owned.zoneNames.insert(home.zoneName)
+        owned.persistSavesToStored = true
+        joined.persistSavesToStored = true
         let phone = try await device(
             root.appendingPathComponent("phone"), cloud: cloud, sync: CloudKitSync(owned: owned, joined: joined)
         )
@@ -83,7 +82,7 @@ final class SharingEndsTests: XCTestCase {
         let store = TaskStore(directory: fixture.root.appendingPathComponent("old"), cloudDirectory: fixture.cloud)
         await store.saveTasks([old], for: id, mirror: .all)
         await store.saveSupplyStock(["Bleach": .out], for: id, mirror: .all)
-        let done = TaskCompletion(taskId: old.id, taskName: old.name, xpEarned: 10, householdId: id)
+        let done = completion("Before sharing", taskID: old.id, in: id)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         try encoder.encode([done]).write(to: fixture.file("completions.json"))
@@ -183,7 +182,7 @@ final class SharingEndsTests: XCTestCase {
         let root = try temporaryDirectory()
         let cloud = root.appendingPathComponent("cloud"), id = UUID()
         let store = TaskStore(directory: root.appendingPathComponent("phone"), cloudDirectory: cloud)
-        let history = [TaskCompletion(taskId: UUID(), taskName: "Dishes", xpEarned: 10, householdId: id)]
+        let history = [completion("Dishes", taskID: UUID(), in: id)]
 
         await store.saveCompletions(history, mirrors: [id: .privateOnly])
         await store.saveCompletions(history, mirrors: [id: .all])

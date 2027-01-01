@@ -10,15 +10,6 @@ final class UnloadedCloudChangesTests: XCTestCase {
     private let cat = avatarShopItems.first { $0.id == "cat" }!
     private let dog = avatarShopItems.first { $0.id == "dog" }!
 
-    private func chore(_ name: String, personal: Bool = false, supplies: [String] = []) -> HouseholdTask {
-        var task = HouseholdTask(
-            id: UUID(), name: name, description: "", room: nil, frequency: .daily,
-            estimatedMinutes: 10, difficulty: .easy, supplies: supplies, isActive: true
-        )
-        task.isPersonal = personal
-        return task
-    }
-
     /// A phone and a Mac that have both loaded the same iCloud folder: an open
     /// home with "Dishes" and "Laundry", a second home "Cabin", 900 XP and
     /// enough coins for one avatar.

@@ -1043,14 +1043,16 @@ actor TaskStore {
         tasks: [HouseholdTask],
         supplyStock: [String: SupplyStock],
         for householdId: UUID,
-        mirror: TaskMirror
+        mirror: TaskMirror,
+        replacing: Bool = false
     ) throws {
-        try writeTaskFiles(tasks, for: householdId, mirror: mirror)
+        try writeTaskFiles(tasks, for: householdId, mirror: mirror, replacing: replacing)
         try writeSupplyStock(
             supplyStock,
             for: householdId,
             mirror: mirror,
-            sharedSupplies: DataStore.sharedSupplyNames(in: tasks)
+            sharedSupplies: DataStore.sharedSupplyNames(in: tasks),
+            replacing: replacing
         )
     }
 
@@ -1072,12 +1074,11 @@ actor TaskStore {
             return
         }
         do {
-            try writeTaskFiles(records.tasks, for: householdId, mirror: .all, replacing: true)
-            try writeSupplyStock(records.supplyStock, for: householdId, mirror: .all, sharedSupplies: [], replacing: true)
-            let file = householdFile(Self.completionsFilename, householdId: householdId, mirror: .all)
-            let write = try completionsWrite(completions.filter { $0.householdId == householdId }, to: file, mirror: .all)
-            try writeFiles([write], mirror: .all, replacing: true) { false }
-            writtenCompletions[householdId] = WrittenCompletions(data: write.local, mirror: .all)
+            try saveWorkspaceReliably(
+                tasks: records.tasks, supplyStock: records.supplyStock, for: householdId, mirror: .all, replacing: true
+            )
+            let own = completions.filter { $0.householdId == householdId }
+            try writeCompletions(own, encoded: compactEncoder.encode(own), for: householdId, mirror: .all, replacing: true)
         } catch {
             logger.error("Could not save all of household \(householdId.uuidString, privacy: .public) to iCloud: \(error.localizedDescription)")
         }
@@ -1309,22 +1310,15 @@ actor TaskStore {
         // The history grows without bound; skip pretty-printing it.
         for (householdId, mirror) in writable {
             let own = byHousehold[householdId] ?? []
-            let file = householdFile(Self.completionsFilename, householdId: householdId, mirror: mirror)
             do {
                 let data = try compactEncoder.encode(own)
-                let written = WrittenCompletions(data: data, mirror: mirror)
                 // A restore must verify even a cached file and explicitly
                 // replace history that exists only in iCloud with an empty list.
                 if !restoring {
-                    guard writtenCompletions[householdId] != written else { continue }
-                    if own.isEmpty, !fileManager.fileExists(atPath: file.local.path) { continue }
+                    guard writtenCompletions[householdId] != WrittenCompletions(data: data, mirror: mirror) else { continue }
+                    if own.isEmpty, !fileManager.fileExists(atPath: scopedLocal(Self.completionsFilename, householdId: householdId).path) { continue }
                 }
-                let cloud = mirror == .all ? data : try compactEncoder.encode(own.filter(mirror.carries))
-                try writeFiles([(file, data, cloud)], mirror: mirror, replacing: restoring) {
-                    samePrivateRecords(own.filter(mirror.carries),
-                                       asIn: loadValid([TaskCompletion].self, local: file.local, cloud: nil)?.value.filter(mirror.carries))
-                }
-                writtenCompletions[householdId] = written
+                try writeCompletions(own, encoded: data, for: householdId, mirror: mirror, replacing: restoring)
             } catch {
                 logger.error("Could not save completions for household \(householdId.uuidString, privacy: .public): \(error.localizedDescription)")
                 failed.insert(householdId)
@@ -1335,6 +1329,19 @@ actor TaskStore {
         let global = completions.filter { $0.householdId.map { writable[$0] == nil } ?? true }
         guard let data = try? compactEncoder.encode(global) else { return false }
         return saveGlobal(data, Self.completionsFilename, replacing: restoring) && recorded && deferred.isEmpty && failed.isEmpty
+    }
+
+    /// Writes one household's history, already encoded as `data`.
+    private func writeCompletions(
+        _ own: [TaskCompletion], encoded data: Data, for householdId: UUID, mirror: TaskMirror, replacing: Bool
+    ) throws {
+        let file = householdFile(Self.completionsFilename, householdId: householdId, mirror: mirror)
+        let cloud = mirror == .all ? data : try compactEncoder.encode(own.filter(mirror.carries))
+        try writeFiles([(file, data, cloud)], mirror: mirror, replacing: replacing) {
+            samePrivateRecords(own.filter(mirror.carries),
+                               asIn: loadValid([TaskCompletion].self, local: file.local, cloud: nil)?.value.filter(mirror.carries))
+        }
+        writtenCompletions[householdId] = WrittenCompletions(data: data, mirror: mirror)
     }
 
     /// A deferred household's own file, once downloaded, takes precedence over
