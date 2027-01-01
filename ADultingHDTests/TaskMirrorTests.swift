@@ -469,6 +469,27 @@ final class TaskMirrorTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testATaskChangeKeepsPersonalLevelsAnotherDeviceSet() async throws {
+        let dishes = makeTask("Dishes", supplies: ["Dish soap"])
+        let journal = makeTask("Journal", personal: true, supplies: ["Journal ink"])
+        let (dataStore, household, _, cloud) = try await sharedHousehold(
+            tasks: [dishes, journal], stock: ["Dish soap": .low, "Journal ink": .inStock]
+        )
+        let privateURL = file("private_supply_stock.json", in: cloud, household: household.id)
+        try JSONEncoder().encode(["Journal ink": SupplyStock.out]).write(to: privateURL)
+        try touch(privateURL, secondsAgo: 100)
+        var madePersonal = dishes
+        madePersonal.isPersonal = true
+
+        await dataStore.updateTask(madePersonal)
+
+        let expected: [String: SupplyStock] = ["Dish soap": .low, "Journal ink": .out]
+        XCTAssertEqual(try privateStock(in: cloud, household: household.id), expected)
+        await dataStore.load()
+        XCTAssertEqual(dataStore.supplyStock, expected)
+    }
+
     func testImportingABackupReplacesANewerPrivateStockCopy() async throws {
         let (store, local, cloud) = try stores()
         let id = UUID()

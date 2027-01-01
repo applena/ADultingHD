@@ -327,9 +327,9 @@ ADultingHDApp.handleIncomingHouseholdShare(metadata)
   newest copy wins. A save that
   changes nothing locally never replaces a newer iCloud copy, so switching
   households or joining can't roll back XP earned on another device. The
-  exception is supply stock after a local task edit changes which supplies are
-  shared, or after a backup restore: both replace
-  `private_supply_stock.json` even if it is newer. A CloudKit pull never does.
+  exception is `private_supply_stock.json`. A local task edit that changes
+  which supplies are shared updates those supplies in a newer copy and keeps
+  its other levels. A backup restore replaces it. A CloudKit pull does neither.
 - **Personal tasks across the user's devices.** Making a shared task personal
   on device A deletes it from the zone, so device B (same Apple ID) pulls it as
   deleted and removes it with its completions. B's next save changes its

@@ -392,7 +392,8 @@ extension DataStore {
             for: activeHouseholdId,
             mirror: .privateOnly,
             sharedSupplies: sharedSupplies,
-            forceMirrorUpdate: true
+            forceMirrorUpdate: true,
+            movedSupplies: sharedSupplies.symmetricDifference(previousSharedSupplies)
         )
     }
 

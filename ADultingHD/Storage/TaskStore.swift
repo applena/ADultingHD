@@ -780,17 +780,29 @@ actor TaskStore {
         _ = try? writeLocal(data, to: scopedLocal("cloud_state.json", householdId: householdId))
     }
 
+    /// A forced update replaces the private iCloud copy. With `movedSupplies`
+    /// it takes only those levels from `stock` when that copy is newer, so a
+    /// personal level set on another device and not loaded here yet survives.
     private func writeSupplyStock(
         _ stock: [String: SupplyStock],
         for householdId: UUID,
         mirror: TaskMirror,
         sharedSupplies: Set<String>,
-        forceMirrorUpdate: Bool = false
+        forceMirrorUpdate: Bool = false,
+        movedSupplies: Set<String>? = nil
     ) throws {
         let localData = try encoder.encode(stock)
-        let privateStock = stock.filter { !sharedSupplies.contains($0.key) }
-        let cloudData = mirror == .all ? localData : try encoder.encode(privateStock)
         let localURL = scopedLocal(Self.supplyStockFilename, householdId: householdId)
+        var privateStock = stock.filter { !sharedSupplies.contains($0.key) }
+        if forceMirrorUpdate, mirror == .privateOnly, let movedSupplies,
+           let cloudURL = scopedCloud(Self.cloudFilename(Self.supplyStockFilename, mirror: mirror), householdId: householdId),
+           modificationDate(of: cloudURL) > modificationDate(of: localURL),
+           let newer = loadValid([String: SupplyStock].self, local: cloudURL, cloud: nil)?.value {
+            privateStock = newer
+                .filter { !sharedSupplies.contains($0.key) && !movedSupplies.contains($0.key) }
+                .merging(privateStock.filter { movedSupplies.contains($0.key) }) { _, moved in moved }
+        }
+        let cloudData = mirror == .all ? localData : try encoder.encode(privateStock)
         try writeHouseholdFiles([(Self.supplyStockFilename, localData, cloudData)],
                                 householdId: householdId, mirror: mirror, forceCloudMirror: forceMirrorUpdate) {
             guard let previous = loadValid([String: SupplyStock].self, local: localURL, cloud: nil)?.value else {
@@ -806,7 +818,8 @@ actor TaskStore {
         for householdId: UUID,
         mirror: TaskMirror,
         sharedSupplies: Set<String> = [],
-        forceMirrorUpdate: Bool = false
+        forceMirrorUpdate: Bool = false,
+        movedSupplies: Set<String>? = nil
     ) -> Bool {
         do {
             try writeSupplyStock(
@@ -814,7 +827,8 @@ actor TaskStore {
                 for: householdId,
                 mirror: mirror,
                 sharedSupplies: sharedSupplies,
-                forceMirrorUpdate: forceMirrorUpdate
+                forceMirrorUpdate: forceMirrorUpdate,
+                movedSupplies: movedSupplies
             )
             return true
         } catch {
