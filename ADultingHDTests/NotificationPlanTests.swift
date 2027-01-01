@@ -109,14 +109,10 @@ final class NotificationPlanTests: XCTestCase {
 
     @MainActor
     func testTaskAlertsDefaultOffForNewInstallsAndOnForExistingOnes() throws {
-        let newSuite = "test-\(UUID().uuidString)"
-        let newInstall = try XCTUnwrap(UserDefaults(suiteName: newSuite))
-        defer { newInstall.removePersistentDomain(forName: newSuite) }
+        let newInstall = try freshPreferences()
         XCTAssertFalse(NotificationManager.initialTaskDueAlertsEnabled(defaults: newInstall))
 
-        let oldSuite = "test-\(UUID().uuidString)"
-        let existing = try XCTUnwrap(UserDefaults(suiteName: oldSuite))
-        defer { existing.removePersistentDomain(forName: oldSuite) }
+        let existing = try freshPreferences()
         existing.set(true, forKey: PrefKey.hasCompletedOnboarding)
         XCTAssertTrue(NotificationManager.initialTaskDueAlertsEnabled(defaults: existing))
         // Decided once: a later onboarding flag change doesn't flip it.

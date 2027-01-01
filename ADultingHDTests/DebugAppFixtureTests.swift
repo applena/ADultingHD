@@ -63,6 +63,10 @@ final class DebugAppFixtureTests: XCTestCase {
         XCTAssertFalse(onboarding.defaults.bool(forKey: PrefKey.hasCompletedOnboarding))
         onboarding.defaults.set("Alex", forKey: PrefKey.onboardingPlayerName)
         XCTAssertNil(demo.defaults.string(forKey: PrefKey.onboardingPlayerName))
+
+        // The next launch of a mode reuses its suite, emptied.
+        let relaunch = DebugAppFixture(arguments: ["-onboarding"]).makeDataStore(directory: directory)
+        XCTAssertNil(relaunch.defaults.string(forKey: PrefKey.onboardingPlayerName))
     }
 }
 #endif

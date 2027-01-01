@@ -3,20 +3,13 @@ import XCTest
 
 @MainActor
 final class WidgetSnapshotTests: XCTestCase {
-    private func makeDefaults() throws -> (name: String, values: UserDefaults) {
-        let name = "net.shadowpuppet.ADultingHD.WidgetSnapshotTests.\(UUID())"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
-        return (name, defaults)
-    }
-
     private func makeStore(
         widgetDefaults: UserDefaults,
         reload: @escaping @MainActor () -> Void
     ) throws -> DataStore {
         DataStore(
             store: TaskStore(directory: try temporaryDirectory()),
-            defaults: try makeDefaults().values,
+            defaults: try freshPreferences(),
             widgetDefaults: widgetDefaults,
             reloadWidgetTimelines: reload
         )
@@ -29,7 +22,7 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     func testDefaultSnapshotDoesNotWriteAndChangedSnapshotClearsNextTask() throws {
-        let (suite, defaults) = try makeDefaults()
+        let (suite, defaults) = TestFixtures.scratchPreferences()
 
         func publish(nextTaskName: String?) -> Bool {
             SharedDefaults.updateWidgetData(
@@ -49,7 +42,7 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     func testLoadAndReloadPublishPersistedTasksOnlyWhenSnapshotChanges() async throws {
-        let (_, defaults) = try makeDefaults()
+        let (_, defaults) = TestFixtures.scratchPreferences()
         var reloadCount = 0
         let dataStore = try makeStore(widgetDefaults: defaults) { reloadCount += 1 }
         let index = TestFixtures.householdIndex(named: "Kitchen")
@@ -74,7 +67,7 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     func testOnboardingAndTaskEditsRefreshOnlyWidgetVisibleChanges() async throws {
-        let (_, defaults) = try makeDefaults()
+        let (_, defaults) = TestFixtures.scratchPreferences()
         var reloadCount = 0
         let dataStore = try makeStore(widgetDefaults: defaults) { reloadCount += 1 }
         await dataStore.load()
@@ -119,7 +112,7 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     func testCompletionHouseholdSwitchAndResetPublishCurrentWorkspace() async throws {
-        let (_, defaults) = try makeDefaults()
+        let (_, defaults) = TestFixtures.scratchPreferences()
         var reloadCount = 0
         let dataStore = try makeStore(widgetDefaults: defaults) { reloadCount += 1 }
         await dataStore.load()

@@ -56,6 +56,15 @@ actor TaskStore {
     private let cloudProbe: CloudPathProbe?
     private var unreadableFiles: Set<URL> = []
 
+    /// Holds the folders of stores that unit tests create without one. Its
+    /// first use in a test process deletes what the previous run left.
+    private static let testRoot: URL = {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ADultingHDTests", isDirectory: true)
+        try? FileManager.default.removeItem(at: root)
+        return root
+    }()
+
     /// Unit tests, including DataStore's internal TaskStore, must never reach
     /// application Documents or iCloud. Explicit roots also make recovery tests
     /// independent of the host's account and filesystem state.
@@ -64,9 +73,7 @@ actor TaskStore {
         if let directory {
             self.directory = directory
         } else if isTesting {
-            self.directory = FileManager.default.temporaryDirectory
-                .appendingPathComponent("ADultingHDTests", isDirectory: true)
-                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            self.directory = Self.testRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
         } else {
             self.directory = (FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
                 ?? FileManager.default.temporaryDirectory)

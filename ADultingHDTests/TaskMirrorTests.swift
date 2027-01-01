@@ -358,7 +358,7 @@ final class TaskMirrorTests: XCTestCase {
     @MainActor
     func testDataStoreReloadAfterCloudKitPullKeepsSharedSupplyLevelOverStaleICloudCopy() async throws {
         let (store, _, cloud) = try stores()
-        let defaults = UserDefaults(suiteName: "TaskMirrorTests.\(UUID().uuidString)")!
+        let defaults = try freshPreferences()
         let profile = UserProfile(name: "Alex")
         var household = Household.newLocal(name: "Shared Home", members: [profile])
         household.shareRecordName = "share-record"

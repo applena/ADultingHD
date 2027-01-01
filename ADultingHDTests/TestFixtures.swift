@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import ADultingHD
 
@@ -43,6 +44,22 @@ enum TestFixtures {
         defaults.removePersistentDomain(forName: name)
         return defaults
     }()
+
+    private static let scratchCount = OSAllocatedUnfairLock(initialState: 0)
+
+    /// An empty preferences suite no other caller in this test process has.
+    /// Names count up from 0, so each run reuses the last one's `.plist` files
+    /// instead of adding more to the developer's Mac.
+    static func scratchPreferences() -> (name: String, values: UserDefaults) {
+        let number = scratchCount.withLock { count in
+            defer { count += 1 }
+            return count
+        }
+        let name = "net.shadowpuppet.ADultingHD.tests.scratch-\(number)"
+        let values = UserDefaults(suiteName: name)!
+        values.removePersistentDomain(forName: name)
+        return (name, values)
+    }
 }
 
 extension DataStore {
@@ -79,10 +96,8 @@ extension XCTestCase {
         return url
     }
 
-    /// Empty preferences for one test, removed when it ends.
+    /// Empty preferences for one test.
     func freshPreferences() throws -> UserDefaults {
-        let suite = UUID().uuidString
-        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        return try XCTUnwrap(UserDefaults(suiteName: suite))
+        TestFixtures.scratchPreferences().values
     }
 }
