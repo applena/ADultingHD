@@ -11,7 +11,11 @@ final class BackupHomesTests: XCTestCase {
         let backup = try await export(app)
 
         try await app.resetAll()
-        XCTAssertEqual(app.homesAdded(by: backup), ["Cabin"])
+        XCTAssertEqual(app.homesAdded(by: backup).map(\.name), ["Cabin"])
+        do {
+            try await app.importData(backup, into: app.activeHousehold, adding: [])
+            XCTFail("A home the confirmation didn't name must not be added")
+        } catch BackupImportError.staleHousehold {}
         try await app.importData(backup, into: app.activeHousehold)
         try await assertBothHomes(app, store: store)
 
@@ -22,7 +26,7 @@ final class BackupHomesTests: XCTestCase {
         try await assertBothHomes(reloaded, store: reloadedStore)
 
         // The same file again, then after removing the restored home.
-        XCTAssertEqual(reloaded.homesAdded(by: backup), [])
+        XCTAssertTrue(reloaded.homesAdded(by: backup).isEmpty)
         try await reloaded.importData(backup, into: reloaded.activeHousehold)
         try await assertBothHomes(reloaded, store: reloadedStore)
 
@@ -59,7 +63,7 @@ final class BackupHomesTests: XCTestCase {
         await app.setSupplyStock("Oil", stock: .out)
         await app.switchHousehold(to: flat.id)
 
-        XCTAssertEqual(app.homesAdded(by: backup), [])
+        XCTAssertTrue(app.homesAdded(by: backup).isEmpty)
         try await app.importData(backup, into: app.activeHousehold)
 
         XCTAssertEqual(app.householdIndex.households.map(\.id), [flat.id, cabin.id])
@@ -150,6 +154,31 @@ final class BackupHomesTests: XCTestCase {
         await store.finishCloudReconciliationIfRemoteEmpty()
         let reconciled = await export()
         XCTAssertNotNil(reconciled)
+    }
+
+    func testOnlyAHomeWithNoReadableCopyStopsTheExport() async throws {
+        let local = try temporaryDirectory()
+        let cloud = try temporaryDirectory()
+        let store = TaskStore(directory: local, cloudDirectory: cloud)
+        let home = Household.newLocal(name: "Flat", members: [])
+        await store.saveTasks([], for: home.id, mirror: .all)
+        let file = "households/\(home.id)/tasks.json"
+        try Data("not json".utf8).write(to: cloud.appendingPathComponent(file))
+
+        let readable = await store.exportBackup(householdId: home.id, mirrors: [:], households: [home])
+        XCTAssertNotNil(readable)
+
+        // A shared home's chores are only in the local copy.
+        try Data("not json".utf8).write(to: local.appendingPathComponent(file))
+        var journal = task("Journal")
+        journal.isPersonal = true
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode([journal]).write(to: cloud.appendingPathComponent("households/\(home.id)/private_tasks.json"))
+        let shared = await store.exportBackup(
+            householdId: home.id, mirrors: [home.id: .privateOnly], households: [home]
+        )
+        XCTAssertNil(shared)
     }
 
     func testBackupWithoutOtherHomesStillImports() async throws {

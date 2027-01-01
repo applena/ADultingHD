@@ -857,9 +857,9 @@ final class DataStore {
         )
     }
 
-    /// Names of the homes importing `backup` would add to this device.
-    func homesAdded(by backup: TaskStore.AppBackup) -> [String] {
-        homePlan(for: backup).added.map(\.name)
+    /// The homes importing `backup` would add to this device.
+    func homesAdded(by backup: TaskStore.AppBackup) -> [TaskStore.HouseholdBackup] {
+        homePlan(for: backup).added
     }
 
     /// The index after a restore, or nil when the restore doesn't change it:
@@ -885,7 +885,10 @@ final class DataStore {
 
     /// Recheck the destination and sharing warning the user saw after any
     /// queued household transitions, then publish before releasing the workspace.
-    func importData(_ backup: TaskStore.AppBackup, into destination: Household) async throws {
+    /// `confirmedHomes` are the ids of the added homes the user was shown.
+    func importData(
+        _ backup: TaskStore.AppBackup, into destination: Household, adding confirmedHomes: [UUID]? = nil
+    ) async throws {
         try await withCurrentWorkspace {
             guard let current = householdIndex.activeHousehold,
                   current.id == destination.id, current.name == destination.name,
@@ -893,6 +896,7 @@ final class DataStore {
                 throw BackupImportError.staleHousehold
             }
             let homes = homePlan(for: backup)
+            if let confirmedHomes, confirmedHomes != homes.added.map(\.id) { throw BackupImportError.staleHousehold }
             // The downloading index would replace this one, dropping the homes.
             if !homes.added.isEmpty, await store.isAwaitingCloudReconciliation {
                 throw BackupImportError.awaitingHouseholdIndex

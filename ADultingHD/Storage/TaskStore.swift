@@ -1252,32 +1252,30 @@ actor TaskStore {
         return try? encoder.encode(backup)
     }
 
-    /// Nil when a saved file is damaged and nothing could stand in for it.
+    /// Nil when a saved file is damaged and nothing can stand in for it.
     private func backupRecords(
         of householdId: UUID, mirror: TaskMirror
     ) -> (tasks: [HouseholdTask], supplyStock: [String: SupplyStock])? {
+        guard !isDamaged([HouseholdTask].self, "tasks.json", householdId: householdId, mirror: mirror),
+              !isDamaged([String: SupplyStock].self, Self.supplyStockFilename, householdId: householdId, mirror: mirror)
+        else { return nil }
         let tasks = loadTasks(for: householdId, mirror: mirror)
-        if tasks.isEmpty, hasDamagedCopy([HouseholdTask].self, "tasks.json", householdId: householdId, mirror: mirror) {
-            return nil
-        }
         let stock = loadSupplyStock(
             for: householdId, mirror: mirror, sharedSupplies: DataStore.sharedSupplyNames(in: tasks)
         )
-        if stock.isEmpty, hasDamagedCopy(
-            [String: SupplyStock].self, Self.supplyStockFilename, householdId: householdId, mirror: mirror
-        ) {
-            return nil
-        }
         return (tasks, stock)
     }
 
-    private func hasDamagedCopy<Value: Decodable>(
+    /// Whether a home's file is saved but no copy of it decodes. A shared
+    /// home's chores come from the local copy alone, so only that one counts.
+    private func isDamaged<Value: Decodable>(
         _ type: Value.Type, _ name: String, householdId: UUID, mirror: TaskMirror
     ) -> Bool {
-        let cloud = scopedCloud(Self.cloudFilename(name, mirror: mirror), householdId: householdId)
-        return [scopedLocal(name, householdId: householdId), cloud].compactMap { $0 }.contains { url in
-            fileManager.fileExists(atPath: url.path)
-                && (try? Data(contentsOf: url)).flatMap { try? decoder.decode(type, from: $0) } == nil
+        let cloud = mirror == .all ? scopedCloud(name, householdId: householdId) : nil
+        let copies = [scopedLocal(name, householdId: householdId), cloud].compactMap { $0 }
+            .filter { fileManager.fileExists(atPath: $0.path) }
+        return !copies.isEmpty && copies.allSatisfy { url in
+            (try? Data(contentsOf: url)).flatMap { try? decoder.decode(type, from: $0) } == nil
         }
     }
 
@@ -1316,17 +1314,20 @@ actor TaskStore {
     }
 
     func importBackup(from data: Data, householdId: UUID, mirrors: [UUID: TaskMirror]) -> Bool {
-        // Only `DataStore.importData` can list the other homes.
-        guard let backup = Self.decodeBackup(data), backup.otherHouseholds?.isEmpty ?? true else { return false }
+        guard let backup = Self.decodeBackup(data) else { return false }
         return (try? importBackup(backup, householdId: householdId, mirrors: mirrors)) != nil
     }
 
-    /// `homes` are written under their new ids. The caller lists them in the
-    /// household index once this succeeds.
+    /// `homes` are written under their new ids; the caller lists them in the
+    /// household index once this succeeds. Without a plan, a backup holding
+    /// other homes is refused rather than restored without them.
     func importBackup(
-        _ backup: AppBackup, householdId: UUID, mirrors: [UUID: TaskMirror], homes: BackupHomePlan = BackupHomePlan()
+        _ backup: AppBackup, householdId: UUID, mirrors: [UUID: TaskMirror], homes: BackupHomePlan? = nil
     ) throws {
-        guard backup.isValid else { throw BackupImportError.invalidFile }
+        guard backup.isValid, homes != nil || backup.otherHouseholds?.isEmpty ?? true else {
+            throw BackupImportError.invalidFile
+        }
+        let homes = homes ?? BackupHomePlan()
         let knownHouseholdIds = Set(mirrors.keys)
         let mirrors = mirrors.merging(homes.added.map { ($0.id, TaskMirror.all) }) { current, _ in current }
         // Ordinary saves defer pending history to the global file, but the

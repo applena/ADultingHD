@@ -572,7 +572,9 @@ struct SettingsView: View {
                 guard let backup = decoded else {
                     throw BackupImportError.invalidFile
                 }
-                pendingImport = PendingImport(backup: backup, destination: destination)
+                pendingImport = PendingImport(
+                    backup: backup, destination: destination, addedHomes: dataStore.homesAdded(by: backup)
+                )
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError),
                       (error as? CocoaError)?.code != .userCancelled,
@@ -588,7 +590,9 @@ struct SettingsView: View {
         Task {
             defer { isRestoring = false }
             do {
-                try await dataStore.importData(pending.backup, into: pending.destination)
+                try await dataStore.importData(
+                    pending.backup, into: pending.destination, adding: pending.addedHomes.map(\.id)
+                )
                 importOutcome = .success(taskCount: pending.backup.tasks.count)
             } catch {
                 importOutcome = .failure(error.localizedDescription)
@@ -604,9 +608,8 @@ struct SettingsView: View {
             message += ", saved on \(date.formatted(date: .abbreviated, time: .shortened))"
         }
         message += ". This replaces the tasks in “\(household.name)” and your profile, XP, and completion history across all households."
-        let added = dataStore.homesAdded(by: backup)
-        if !added.isEmpty {
-            message += " It also adds \(added.map { "“\($0)”" }.formatted(.list(type: .and)))."
+        if !pending.addedHomes.isEmpty {
+            message += " It also adds \(pending.addedHomes.map { "“\($0.name)”" }.formatted(.list(type: .and)))."
         }
         if household.isCloudBacked {
             message += " Changes to shared tasks affect everyone in this household."
@@ -618,6 +621,7 @@ struct SettingsView: View {
 private struct PendingImport {
     let backup: TaskStore.AppBackup
     let destination: Household
+    let addedHomes: [TaskStore.HouseholdBackup]
 }
 
 private enum ImportOutcome {
