@@ -284,6 +284,10 @@ struct HouseholdIndex: Codable {
         removedHouseholdIDs.formUnion(previous.households.map(\.id))
     }
 
+    mutating func recordRemoval(of ids: Set<UUID>) {
+        removedHouseholdIDs.formUnion(ids)
+    }
+
     /// Every task id an older build's index kept private, in any household
     /// or in none. Completion history used to be global, so these apply to
     /// every household's completions.

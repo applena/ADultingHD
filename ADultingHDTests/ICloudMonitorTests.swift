@@ -353,4 +353,48 @@ final class ICloudMonitorTests: XCTestCase {
         XCTAssertEqual(firstQuery.snapshot.startCount, 1)
         XCTAssertEqual(secondQuery.snapshot.startCount, 1)
     }
+
+    private final class NotDownloadedItem: NSMetadataItem, @unchecked Sendable {
+        private let path: String
+        init(path: String) {
+            self.path = path
+            super.init()
+        }
+        override func value(forAttribute key: String) -> Any? {
+            switch key {
+            case NSMetadataUbiquitousItemDownloadingStatusKey: NSMetadataUbiquitousItemDownloadingStatusNotDownloaded
+            case NSMetadataItemPathKey: path
+            default: nil
+            }
+        }
+    }
+
+    /// A file can be listed after the initial gather, for example on a new
+    /// device whose index arrives first.
+    func testDownloadsAreRequestedForFilesListedByALaterUpdate() {
+        let center = NotificationCenter()
+        let startFinished = expectation(description: "query.start() finished")
+        let requested = expectation(description: "download requested")
+        let query = FakeMetadataQuery(onStartFinished: { startFinished.fulfill() })
+        query.results = [NotDownloadedItem(path: "/cloud/profile.json")]
+        let monitor = ICloudMonitor(
+            isRunningUnitTests: { false },
+            queryFactory: { query },
+            checkICloudAvailability: { false },
+            requestDownload: {
+                XCTAssertEqual($0.path, "/cloud/profile.json")
+                requested.fulfill()
+            },
+            notificationCenter: center,
+            debounceInterval: 0.05
+        )
+        monitor.start()
+        wait(for: [startFinished], timeout: 2.0)
+
+        query.operationQueue?.addOperation {
+            center.post(name: .NSMetadataQueryDidUpdate, object: query)
+        }
+
+        wait(for: [requested], timeout: 2.0)
+    }
 }
