@@ -42,8 +42,11 @@ final class DuplicateReviewUITests: XCTestCase {
         removeLabels.element(boundBy: 0).tap()
         let confirm = app.buttons["Delete Take out trash"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Remove should ask for confirmation over the review screen")
-        // The confirmation has no Cancel button; tapping outside dismisses it.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        // The confirmation has no Cancel button; tapping above it dismisses it.
+        let window = app.windows.firstMatch
+        let outside = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        XCTAssertLessThan(outside.screenPoint.y, confirm.frame.minY, "The dismissal tap should land above the confirmation")
+        outside.tap()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5), "Tapping outside should dismiss the confirmation")
         XCTAssertTrue(navBar.waitForExistence(timeout: 2), "Cancelling should keep the review screen open")
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Remove")).count, 2, "Cancelling should keep both chores")
