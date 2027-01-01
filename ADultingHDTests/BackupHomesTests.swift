@@ -233,7 +233,7 @@ final class BackupHomesTests: XCTestCase {
         let source = UUID()
         let home = TaskStore.HouseholdBackup(id: source, name: "Cabin", tasks: [], supplyStock: [:])
         let first = BackupHomePlan.restoredID(for: source)
-        let second = BackupHomePlan.restoredID(for: first)
+        let second = BackupHomePlan.restoredID(for: source, attempt: 2)
 
         XCTAssertTrue(BackupHomePlan([home], open: nil, listed: [source], removed: []).added.isEmpty)
         XCTAssertEqual(BackupHomePlan([home], open: nil, listed: [], removed: []).added.map(\.id), [first])
@@ -258,6 +258,13 @@ final class BackupHomesTests: XCTestCase {
         let again = BackupHomePlan(homes, open: nil, listed: Set(plan.added.map(\.id)), removed: [first])
         XCTAssertTrue(again.added.isEmpty)
         XCTAssertEqual(again.completionHomeIDs, plan.completionHomeIDs)
+
+        // Removing one of the two brings back only that one.
+        let kept = plan.added[1].id
+        let afterRemoval = BackupHomePlan(homes, open: nil, listed: [kept], removed: [first, plan.added[0].id])
+        XCTAssertEqual(afterRemoval.completionHomeIDs[first], kept)
+        XCTAssertEqual(afterRemoval.added.count, 1)
+        XCTAssertEqual(afterRemoval.added.first?.id, afterRemoval.completionHomeIDs[source])
     }
 
     /// The home open at export may be an earlier restore of another home in
@@ -269,7 +276,7 @@ final class BackupHomesTests: XCTestCase {
 
         let plan = BackupHomePlan([home], open: open, listed: [open], removed: [])
 
-        let id = BackupHomePlan.restoredID(for: open)
+        let id = BackupHomePlan.restoredID(for: source, attempt: 2)
         XCTAssertEqual(plan.added.map(\.id), [id])
         XCTAssertEqual(plan.completionHomeIDs, [source: id])
     }
@@ -300,6 +307,12 @@ final class BackupHomesTests: XCTestCase {
         }
         let restored = await export()
         XCTAssertNotNil(restored)
+
+        // The shared file may hold history from before homes had their own.
+        for copy in [local, cloud] { try FileManager.default.removeItem(at: copy.appendingPathComponent("completions.json")) }
+        try Data().write(to: cloud.appendingPathComponent(".completions.json.icloud"))
+        let downloading = await export()
+        XCTAssertNil(downloading)
     }
 
     // MARK: - Helpers

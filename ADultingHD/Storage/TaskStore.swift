@@ -1805,13 +1805,14 @@ actor TaskStore {
     /// Whether `loadCompletions` would leave out history that is still
     /// downloading or damaged. A restore replaces every home's.
     private func isHistoryIncomplete(mirrors: [UUID: TaskMirror]) -> Bool {
-        isDamaged([TaskCompletion].self, globalFile(Self.completionsFilename), mirror: .all, validate: Self.uniqueIDs)
-            || mirrors.contains { id, mirror in
-                isDownloadingCompletions(id, mirror: mirror) || isDamaged(
-                    [TaskCompletion].self, householdFile(Self.completionsFilename, householdId: id, mirror: mirror),
-                    mirror: mirror, validate: Self.uniqueIDs
-                )
-            }
+        let files = [(globalFile(Self.completionsFilename), TaskMirror.all)] + mirrors.map { id, mirror in
+            (householdFile(Self.completionsFilename, householdId: id, mirror: mirror), mirror)
+        }
+        // Every one is checked, so that all downloads start.
+        return !files.filter { file, mirror in
+            file.cloud.map(isUndownloaded) ?? false
+                || isDamaged([TaskCompletion].self, file, mirror: mirror, validate: Self.uniqueIDs)
+        }.isEmpty
     }
 
     /// Whether some of a home's records haven't reached this device. A home

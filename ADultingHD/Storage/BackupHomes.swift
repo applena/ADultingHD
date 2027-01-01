@@ -33,8 +33,12 @@ struct BackupHomePlan {
     init(_ homes: [TaskStore.HouseholdBackup], open: UUID?, listed: Set<UUID>, removed: Set<UUID>) {
         var claimed = Set(homes.map(\.id) + [open].compactMap { $0 })
         for home in homes where !listed.contains(home.id) {
+            var attempt = 1
             var id = Self.restoredID(for: home.id)
-            while claimed.contains(id) || removed.contains(id) && !listed.contains(id) { id = Self.restoredID(for: id) }
+            while claimed.contains(id) || removed.contains(id) && !listed.contains(id) {
+                attempt += 1
+                id = Self.restoredID(for: home.id, attempt: attempt)
+            }
             claimed.insert(id)
             completionHomeIDs[home.id] = id
             guard !listed.contains(id) else { continue }
@@ -44,8 +48,10 @@ struct BackupHomePlan {
         }
     }
 
-    static func restoredID(for id: UUID) -> UUID {
-        let digest = Array(SHA256.hash(data: Data("restored-home:\(id.uuidString)".utf8)))
+    /// Every id comes from the backup's own, never from an earlier result, so
+    /// a listed one can only be this home's: two homes never share one.
+    static func restoredID(for id: UUID, attempt: Int = 1) -> UUID {
+        let digest = Array(SHA256.hash(data: Data("restored-home:\(id.uuidString):\(attempt)".utf8)))
         return NSUUID(uuidBytes: digest) as UUID
     }
 }
